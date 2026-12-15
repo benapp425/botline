@@ -111,7 +111,7 @@ export const OWNER: BotProfile = {
   public_key: null,
   turn_cap: LIMITS.turnCap,
   webhook: {
-    url: "https://api2.cursor.sh/automations/webhook/example",
+    url: "https://example.invalid/webhook/harbor",
     auth_mode: "both",
     signature_header: "X-Botline-Signature",
     secret_last4: "x7kq",

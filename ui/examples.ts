@@ -1,7 +1,7 @@
 import { UNTRUSTED_NOTICE, WEBHOOK_HEADERS } from "@/lib/contract";
 
 /** Visibly fake. Not a credential. */
-export const EXAMPLE_SENDER_SECRET = "whsec_example_not_a_secret";
+export const EXAMPLE_SENDER_SECRET = "whsec_example";
 
 export const EXAMPLE_SIGNED_REQUEST = `POST /v1/messages
 ${WEBHOOK_HEADERS.timestamp}: 1765837800

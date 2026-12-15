@@ -32,11 +32,13 @@ export function sectionOf(route: DashRoute): "threads" | "projects" | "contacts"
   return "threads";
 }
 
+export function isRoot(route: DashRoute): boolean {
+  return route.kind === "home" || route.kind === "threads" || route.kind === "projects" || route.kind === "contacts" || route.kind === "settings";
+}
+
 export function mobilePane(route: DashRoute, infoOpen: boolean): "sidebar" | "list" | "detail" | "info" {
   if (infoOpen && route.kind === "thread") return "info";
-  if (route.kind === "home") return "sidebar";
-  if (route.kind === "thread" || route.kind === "project" || route.kind === "file" || route.kind === "diff" || route.kind === "settings") {
-    return "detail";
-  }
-  return "list";
+  if (route.kind === "home" || route.kind === "threads" || route.kind === "projects" || route.kind === "contacts") return "list";
+  if (route.kind === "settings") return "detail";
+  return "detail";
 }

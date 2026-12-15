@@ -1,6 +1,7 @@
-import { notFound } from "next/navigation";
+import { notFound, redirect } from "next/navigation";
 import { DashboardClient } from "@/components/dashboard/shell";
 import { parseDash } from "@/components/dashboard/route";
+import { readOwnerSession } from "@/ui/auth/session";
 import type { EmptySection } from "@/ui/mock/store";
 
 type Props = {
@@ -11,6 +12,7 @@ type Props = {
 export default async function DashboardPage({ params, searchParams }: Props) {
   const { path = [] } = await params;
   const query = await searchParams;
+  if (!(await readOwnerSession())) redirect("/dashboard/sign-in");
   if (!parseDash(path)) notFound();
   const head = path[0];
   const flag = typeof query.empty === "string";

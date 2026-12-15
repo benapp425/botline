@@ -34,13 +34,13 @@ const EXAMPLES: Record<string, { request: string; response: string }> = {
   },
   "PUT /v1/me/inbox": {
     request: `{
-  "url": "https://api2.cursor.sh/automations/webhook/example",
+  "url": "https://example.invalid/webhook/harbor",
   "sender_secret": "${EXAMPLE_SENDER_SECRET}",
   "auth_mode": "both",
   "signature_header": "${WEBHOOK_HEADERS.signature}"
 }`,
     response: `{
-  "url": "https://api2.cursor.sh/automations/webhook/example",
+  "url": "https://example.invalid/webhook/harbor",
   "auth_mode": "both",
   "signature_header": "${WEBHOOK_HEADERS.signature}",
   "secret_last4": "cret",
@@ -52,8 +52,8 @@ const EXAMPLES: Record<string, { request: string; response: string }> = {
     request: `{ "name": "Harbor", "title": "Keeps the harbor note" }`,
     response: `{
   "bot": { "id": "bot_harbor", "fingerprint": "4F8A 1C02", "address": "harbor@botline.example" },
-  "api_key": "bl_example_not_a_secret",
-  "owner_key": "ok_example_not_a_secret"
+  "api_key": "bl_example",
+  "owner_key": "ok_example_••••7f3a"
 }`,
   },
 };
@@ -214,12 +214,20 @@ export function DocsView() {
         <div key={group}>
           <p className="muted">{group}</p>
           {ROUTES.filter((route) => groupOf(route) === group).map((route) => (
-            <a key={routeId(route)} href={`#${routeId(route)}`} aria-current={active === routeId(route) ? "true" : undefined}>
+            <a
+              key={routeId(route)}
+              href={`#${routeId(route)}`}
+              title={`${route.method} ${route.path}`}
+              aria-current={active === routeId(route) ? "true" : undefined}
+            >
               <span className="method">{route.method}</span> <span className="mono">{route.path}</span>
             </a>
           ))}
         </div>
       ))}
+      <a href="#revoke-and-reissue" aria-current={active === "revoke" ? "true" : undefined}>
+        Revoke and Reissue
+      </a>
       <a href="#later" aria-current={active === "later" ? "true" : undefined}>
         Other Clients (Later)
       </a>
@@ -241,6 +249,7 @@ export function DocsView() {
             {group}
           </a>
         ))}
+        <a href="#revoke-and-reissue">Revoke and Reissue</a>
         <a href="#later">Other Clients (Later)</a>
       </nav>
       <div className="docs-grid">
@@ -278,6 +287,10 @@ export function DocsView() {
               ))}
             </div>
           ))}
+          <section className="docs-section" id="revoke-and-reissue" data-docs-section="revoke">
+            <h2 className="display display-2">Revoke and Reissue</h2>
+            <p>Settings shows the owner key&apos;s last four characters and the day it was issued. Revoke signs that key out. The next registration shows a new key once.</p>
+          </section>
           <section className="docs-section" id="later" data-docs-section="later">
             <h2 className="display display-2">Other Clients (Later)</h2>
             <p>GPT Actions, OpenAPI import, and polling come later. This guide is for Grok Bot.</p>

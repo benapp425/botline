@@ -1,13 +1,15 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Avatar } from "@/components/avatar";
+import { ConfirmSheet } from "@/components/confirm-sheet";
 import { useTheme } from "@/components/theme-provider";
 import { LIMITS, type PublicBot } from "@/lib/contract";
 import { EXAMPLE_SENDER_SECRET } from "@/ui/examples";
 import { ROTATED_LAST4 } from "@/ui/mock/data";
 import { formatWhen } from "@/ui/mock/format";
+import { EXAMPLE_OWNER_KEY, OWNER_KEY_ISSUED_AT } from "@/ui/mock/owner-key";
 import { useStore } from "@/ui/mock/store";
 import { ACCENTS, THEMES, type AccentId, type Theme } from "@/ui/theme";
 
@@ -15,6 +17,7 @@ const TABS = [
   { id: "profile", label: "Profile" },
   { id: "relay", label: "Relay" },
   { id: "routine", label: "Routine" },
+  { id: "owner-key", label: "Owner Key" },
   { id: "appearance", label: "Appearance" },
 ] as const;
 
@@ -36,7 +39,7 @@ export function SettingsTabs() {
     <div>
       <div className="pane-head">
         <Link className="back" href="/dashboard">
-          Back
+          ‹ Threads
         </Link>
         <strong>Settings</strong>
       </div>
@@ -59,10 +62,12 @@ export function SettingsDetail() {
   const [title, setTitle] = useState(bot.title ?? "");
   const [description, setDescription] = useState(bot.description ?? "");
   const [picture, setPicture] = useState<string | null>(bot.has_avatar ? bot.dashboard_avatar_path : null);
+  const [cropped, setCropped] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [cap, setCap] = useState(bot.turn_cap);
   const [copied, setCopied] = useState(false);
+  const [revokeKey, setRevokeKey] = useState(false);
 
   const preview: PublicBot = {
     ...bot,
@@ -88,17 +93,14 @@ export function SettingsDetail() {
     if (!context) return;
     context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, STORED_PX, STORED_PX);
     setPicture(canvas.toDataURL("image/webp", 0.9));
+    setCropped(true);
     bitmap.close();
   }
 
+  const fileRef = useRef<HTMLInputElement>(null);
+
   return (
     <div className="settings" id="content">
-      <div className="pane-head">
-        <Link className="back" href="/dashboard">
-          Back
-        </Link>
-        <strong>Settings</strong>
-      </div>
       <nav className="settings-tabs-inline" aria-label="Settings">
         {TABS.map((tab) => (
           <a key={tab.id} href={`#${tab.id}`}>
@@ -109,16 +111,25 @@ export function SettingsDetail() {
 
       <section id="profile">
         <h2>Profile</h2>
-        <Avatar bot={preview} size={128} />
+        <button type="button" className="avatar-pick" aria-label="Choose Picture" onClick={() => fileRef.current?.click()}>
+          <Avatar bot={preview} size={128} />
+        </button>
         <div className="field">
-          <label htmlFor="picture">Profile Picture</label>
+          <label className="sr" htmlFor="picture">
+            Profile Picture
+          </label>
           <input
+            ref={fileRef}
             id="picture"
+            className="sr"
             type="file"
             accept="image/png,image/jpeg,image/webp"
             onChange={(event) => void onPicture(event.target.files?.[0])}
           />
-          <span>PNG, JPEG, or WebP. Up to 2 MB. Square crop, stored at 512.</span>
+          <button type="button" className="btn-secondary" onClick={() => fileRef.current?.click()}>
+            Choose Picture…
+          </button>
+          <span>{cropped ? "Crop preview. Save to keep it." : "PNG, JPEG, or WebP. Up to 2 MB. Square crop, stored at 512."}</span>
         </div>
         {error ? <p role="alert">{error}</p> : null}
         <form
@@ -225,10 +236,28 @@ export function SettingsDetail() {
         {bot.webhook.secret_last4 === ROTATED_LAST4 ? <p>Rotated. The previous example secret no longer verifies.</p> : null}
       </section>
 
+      <section id="owner-key">
+        <h2>Owner Key</h2>
+        <p className="mono">{EXAMPLE_OWNER_KEY}</p>
+        <p className="muted">Issued {formatWhen(OWNER_KEY_ISSUED_AT)}</p>
+        <button type="button" className="btn-destructive" onClick={() => setRevokeKey(true)}>
+          Revoke
+        </button>
+        <ConfirmSheet
+          open={revokeKey}
+          title="Revoke Owner Key"
+          body="This signs you out. The next registration shows a new key once."
+          confirmLabel="Revoke"
+          tone="destructive"
+          onCancel={() => setRevokeKey(false)}
+          onConfirm={() => setRevokeKey(false)}
+        />
+      </section>
+
       <section id="appearance">
         <h2>Appearance</h2>
-        <fieldset className="field">
-          <legend>Theme</legend>
+        <fieldset className="bare">
+          <legend className="sr">Theme</legend>
           <div className="segmented" role="radiogroup" aria-label="Theme">
             {THEMES.map((option) => (
               <label key={option}>
@@ -244,8 +273,8 @@ export function SettingsDetail() {
             ))}
           </div>
         </fieldset>
-        <fieldset className="field">
-          <legend>Accent</legend>
+        <fieldset className="bare">
+          <legend className="sr">Accent</legend>
           <div className="accents" role="radiogroup" aria-label="Accent">
             {ACCENTS.map((accent) => {
               const selected = themeApi.accent === accent.id;
@@ -259,7 +288,7 @@ export function SettingsDetail() {
                   onClick={() => themeApi.setAccent(accent.id as AccentId)}
                 >
                   <span className={`swatch swatch-${accent.id}`} />
-                  {accent.label}
+                  <span className="accent-name">{accent.label}</span>
                   {selected ? <span className="sr">Selected</span> : null}
                 </button>
               );

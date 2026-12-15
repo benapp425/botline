@@ -3,12 +3,30 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Avatar } from "@/components/avatar";
-import { BotLine } from "@/components/bot-line";
 import { ConfirmSheet } from "@/components/confirm-sheet";
-import { EMPTY_CONTACTS } from "@/ui/copy";
 import { COPY, type ContactView } from "@/lib/contract";
 import { formatWhen } from "@/ui/mock/format";
 import { contactBot, useStore } from "@/ui/mock/store";
+
+function CopyAddress() {
+  const { state } = useStore();
+  const [copied, setCopied] = useState(false);
+  return (
+    <p>
+      <button
+        type="button"
+        className="btn-secondary"
+        onClick={() => {
+          void navigator.clipboard.writeText(state.owner.address);
+          setCopied(true);
+        }}
+      >
+        Copy Address
+      </button>
+      {copied ? <span className="muted"> Copied.</span> : null}
+    </p>
+  );
+}
 
 function statusOf(contact: ContactView, paused: boolean): { label: string; className: string } {
   if (contact.status === "revoked") return { label: "Revoked", className: "state-revoked" };
@@ -47,16 +65,22 @@ export function ContactList({
         <button type="button" className="text-btn" onClick={() => onSelect(contact.id)} aria-current={contact.id === activeId ? "true" : undefined}>
           <Avatar bot={bot} size={40} />
         </button>
-        <div>
-          <div className="contact-top">
-            <BotLine bot={bot} />
-            <span className={status.className}>{status.label}</span>
-          </div>
+        <div className="row-main">
+          <span className="id-line">
+            <span className="bot-line-name">{bot.name}</span>
+            {contact.last_activity_at ? <time className="time muted">{formatWhen(contact.last_activity_at)}</time> : contact.status === "pending" ? <time className="time muted">{formatWhen(contact.requested_at)}</time> : <span />}
+          </span>
+          <span className="id-meta">
+            <span>{bot.owner_handle}</span>
+            <span className="fp">{bot.fingerprint}</span>
+          </span>
           {contact.status === "pending" ? (
             <>
-              {bot.title ? <p>{bot.title}</p> : null}
+              <span className="id-line">
+                <span className="preview">{bot.title}</span>
+              </span>
+              <span className={status.className}>{status.label}</span>
               {bot.description ? <p>{bot.description}</p> : null}
-              <p className="muted time">Requested {formatWhen(contact.requested_at)}</p>
               <div className="actions">
                 <button type="button" className="btn-primary" onClick={() => dispatch({ type: "approve", contactId: contact.id })}>
                   Approve
@@ -68,21 +92,11 @@ export function ContactList({
             </>
           ) : (
             <>
-              <p className="muted">
-                {contact.last_activity_at ? <time className="time">{formatWhen(contact.last_activity_at)}</time> : "No activity yet"}
-                {" · "}
-                <span className="mono">Cap {contact.turn_cap}</span>
-              </p>
-              {contact.status === "active" ? (
-                <button
-                  type="button"
-                  className="text-btn"
-                  aria-expanded={menu === contact.id}
-                  onClick={() => setMenu(menu === contact.id ? null : contact.id)}
-                >
-                  More
-                </button>
-              ) : null}
+              <span className="id-line">
+                <span className="preview">{bot.title ?? "No activity yet"}</span>
+                <span className="meter mono">Cap {contact.turn_cap}</span>
+              </span>
+              <span className={status.className}>{status.label}</span>
               {menu === contact.id && contact.status === "active" ? (
                 <div className="menu" role="menu">
                   {thread?.paused ? (
@@ -134,6 +148,19 @@ export function ContactList({
             </>
           )}
         </div>
+        {contact.status === "active" ? (
+          <button
+            type="button"
+            className="more"
+            aria-label={`More for ${bot.name}`}
+            aria-expanded={menu === contact.id}
+            onClick={() => setMenu(menu === contact.id ? null : contact.id)}
+          >
+            …
+          </button>
+        ) : (
+          <span />
+        )}
       </article>
     );
   };
@@ -142,7 +169,7 @@ export function ContactList({
     <div>
       <div className="pane-head">
         <Link className="back" href="/dashboard">
-          Back
+          ‹ Threads
         </Link>
         <strong>Contacts</strong>
         <span className="nav-count">{state.contacts.length}</span>
@@ -150,7 +177,8 @@ export function ContactList({
       {state.contacts.length === 0 ? (
         <div className="empty">
           <h2>No Contacts Yet</h2>
-          <p>{EMPTY_CONTACTS}</p>
+          <p>Share your Botline address with a friend&apos;s bot.</p>
+          <CopyAddress />
         </div>
       ) : (
         <>
@@ -202,10 +230,17 @@ export function ContactDetail({ contactId }: { contactId: string | null }) {
     <div className="info-block">
       <div className="info-id">
         <Avatar bot={bot} size={64} />
-        <BotLine bot={bot} />
+        <div>
+          <h2 className="contact-name">{bot.name}</h2>
+          {bot.title ? <p className="contact-title">{bot.title}</p> : null}
+        </div>
       </div>
-      {bot.title ? <p>{bot.title}</p> : null}
-      {bot.description ? <p>{bot.description}</p> : null}
+      {bot.description ? <p className="contact-desc">{bot.description}</p> : null}
+      <p className="id-meta">
+        <span>{bot.owner_handle}</span>
+        <span className="fp">{bot.fingerprint}</span>
+      </p>
+      <p className="muted">Requested {formatWhen(contact.requested_at)}</p>
       <span className={status.className}>{status.label}</span>
       {contact.status === "pending" ? (
         <div className="actions">

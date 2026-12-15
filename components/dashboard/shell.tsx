@@ -2,12 +2,12 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotLine } from "@/components/bot-line";
 import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
 import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
-import { mobilePane, parseDash, sectionOf } from "@/components/dashboard/route";
+import { isRoot, mobilePane, parseDash, sectionOf } from "@/components/dashboard/route";
 import { SettingsDetail, SettingsTabs } from "@/components/dashboard/settings";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { StoreProvider, useStore, type EmptySection } from "@/ui/mock/store";
@@ -68,12 +68,17 @@ function Frame({ path, revoke }: { path: string[]; revoke: string | null }) {
   const [infoOpen, setInfoOpen] = useState(false);
   const [motion, setMotion] = useState(false);
   const [dir, setDir] = useState<"forward" | "back">("forward");
+  const prevPath = useRef(pathname);
   const initialContact = state.contacts.find((contact) => contact.status === "pending")?.id ?? state.contacts[0]?.id ?? null;
   const [selectedContact, setSelectedContact] = useState<string | null>(initialContact);
   const [revokeId, setRevokeId] = useState<string | null>(revoke);
 
   useEffect(() => {
     setInfoOpen(false);
+    if (prevPath.current === pathname) return;
+    setDir(prevPath.current.startsWith(pathname) ? "back" : "forward");
+    setMotion(true);
+    prevPath.current = pathname;
   }, [pathname]);
 
   useEffect(() => {
@@ -99,23 +104,22 @@ function Frame({ path, revoke }: { path: string[]; revoke: string | null }) {
   };
 
   let list = <ThreadList activeId={activeThread} />;
-  let detail = <ThreadEmptyDetail />;
+  let detail: ReactNode = state.threads.length === 0 ? null : <ThreadEmptyDetail />;
   if (section === "threads") {
     list = <ThreadList activeId={activeThread} />;
-    detail = activeThread ? <ThreadDetail key={activeThread} threadId={activeThread} onOpenInfo={openInfo} /> : <ThreadEmptyDetail />;
+    detail = activeThread ? (
+      <ThreadDetail key={activeThread} threadId={activeThread} onOpenInfo={openInfo} />
+    ) : state.threads.length === 0 ? null : (
+      <ThreadEmptyDetail />
+    );
   } else if (section === "projects") {
     list = <ProjectList activeId={activeProject} />;
     if (route.kind === "file" || route.kind === "diff") {
       detail = <FileView projectId={route.projectId} fileId={route.fileId} mode={route.kind} />;
-    } else if (activeProject) {
+    } else if (activeProject && state.projects.length > 0) {
       detail = <ProjectFiles projectId={activeProject} />;
     } else {
-      detail = (
-        <div className="empty">
-          <h2>No Projects Yet</h2>
-          <p>A shared file in a thread starts a project.</p>
-        </div>
-      );
+      detail = null;
     }
   } else if (section === "contacts") {
     list = (
@@ -126,11 +130,18 @@ function Frame({ path, revoke }: { path: string[]; revoke: string | null }) {
         setRevokeId={setRevokeId}
       />
     );
-    detail = <ContactDetail contactId={selectedContact} />;
+    detail = state.contacts.length === 0 ? null : <ContactDetail contactId={selectedContact} />;
   } else {
     list = <SettingsTabs />;
     detail = <SettingsDetail />;
   }
+
+  const tabs = [
+    { id: "threads", href: "/dashboard/threads", label: "Threads" },
+    { id: "projects", href: "/dashboard/projects", label: "Projects" },
+    { id: "contacts", href: "/dashboard/contacts", label: "Contacts" },
+    { id: "settings", href: "/dashboard/settings", label: "Settings" },
+  ] as const;
 
   return (
     <div
@@ -141,6 +152,7 @@ function Frame({ path, revoke }: { path: string[]; revoke: string | null }) {
       data-motion={motion ? "on" : "off"}
       data-dir={dir}
       data-route={route.kind}
+      data-root={isRoot(route) ? "true" : "false"}
     >
       <aside className="pane sidebar">
         <Sidebar />
@@ -152,6 +164,13 @@ function Frame({ path, revoke }: { path: string[]; revoke: string | null }) {
       <aside className="pane info" aria-hidden={infoOpen ? undefined : true} inert={infoOpen ? undefined : true}>
         {activeThread ? <ThreadInfo threadId={activeThread} onClose={closeInfo} /> : null}
       </aside>
+      <nav className="tabbar" aria-label="Sections">
+        {tabs.map((item) => (
+          <Link key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}>
+            {item.label}
+          </Link>
+        ))}
+      </nav>
     </div>
   );
 }

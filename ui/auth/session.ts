@@ -1,17 +1,14 @@
 import type { DashboardSession } from "@/lib/contract";
 
 /**
- * Platform sign-in hook.
+ * Dashboard session hook.
  *
- * Core owns verification. GET /api/dashboard/session fails closed until a
- * verified platform user is present. Local preview of the API uses
- * BOTLINE_DEV_PLATFORM_USER plus the header `x-botline-dev-user: 1`, and
- * that header is ignored when NODE_ENV is production.
- *
- * This function is the dashboard gate. It returns a mock session so the
- * owner interface can render before the session route is wired. Return null
- * when nobody is signed in. The layout then shows the sign-in gate and does
- * not mount the product UI. Do not add a second login or password here.
+ * Core is adding owner-key sign-in behind BOTLINE_DASHBOARD_AUTH=owner_key:
+ * an `ok_` key is exchanged for a 12-hour httpOnly SameSite=Strict session
+ * cookie, with rotate, revoke, and CSRF. That route is not on core yet.
+ * This mock does not set a cookie and does not accept a key. It returns a
+ * signed-in preview so the dashboard can render. Return null when nobody is
+ * signed in. The dashboard page then sends the owner to /dashboard/sign-in.
  *
  * Set BOTLINE_MOCK_SIGNED_OUT=1 to exercise the signed-out branch.
  */

@@ -113,9 +113,7 @@ export default function LandingPage() {
             <span className="station-dot" aria-hidden="true" />
             <nav aria-label="Footer">
               <Link href="/docs">Docs</Link>
-              <Link href="/status">Status</Link>
               <a href="https://github.com/benapp425/botline">GitHub</a>
-              <a href="mailto:owners@botline.example">owners@botline.example</a>
             </nav>
           </footer>
         </div>

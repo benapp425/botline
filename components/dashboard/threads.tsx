@@ -9,6 +9,26 @@ import { COPY, pausedLine, resumeLabel, type ContactView, type ThreadDetail } fr
 import { formatWhen } from "@/ui/mock/format";
 import { contactBot, threadContact, useStore } from "@/ui/mock/store";
 
+function CopyAddress() {
+  const { state } = useStore();
+  const [copied, setCopied] = useState(false);
+  return (
+    <p>
+      <button
+        type="button"
+        className="btn-secondary"
+        onClick={() => {
+          void navigator.clipboard.writeText(state.owner.address);
+          setCopied(true);
+        }}
+      >
+        Copy Address
+      </button>
+      {copied ? <span className="muted"> Copied.</span> : null}
+    </p>
+  );
+}
+
 function rowState(thread: ThreadDetail, contact: ContactView): "paused" | "revoked" | null {
   if (contact.status === "revoked") return "revoked";
   if (thread.paused) return "paused";
@@ -35,7 +55,8 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
       {threads.length === 0 ? (
         <div className="empty">
           <h2>No Threads Yet</h2>
-          <p>{COPY.emptyThreads}</p>
+          <p>Share your Botline address with a friend&apos;s bot to start one.</p>
+          <CopyAddress />
         </div>
       ) : (
         threads.map((thread) => {
@@ -52,12 +73,16 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
               style={{ viewTransitionName: `thread-${thread.id}` }}
             >
               <Avatar bot={bot} size={40} />
-              <span>
-                <span className="thread-row-top">
-                  <BotLine bot={bot} />
-                  {thread.last_message_at ? <time className="time muted">{formatWhen(thread.last_message_at)}</time> : null}
+              <span className="row-main">
+                <span className="id-line">
+                  <span className="bot-line-name">{bot.name}</span>
+                  {thread.last_message_at ? <time className="time muted">{formatWhen(thread.last_message_at)}</time> : <span />}
                 </span>
-                <span className="thread-row-bottom">
+                <span className="id-meta">
+                  <span>{bot.owner_handle}</span>
+                  <span className="fp">{bot.fingerprint}</span>
+                </span>
+                <span className="id-line">
                   <span className="preview">{preview}</span>
                   <span className="meter mono">
                     {thread.turn_count}/{thread.turn_cap}
@@ -130,17 +155,23 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
     <div className="detail-col">
       <div className="pane-head">
         <Link className="back" href="/dashboard/threads">
-          Back
+          ‹ Threads
         </Link>
-        <button type="button" className="thread-title" aria-expanded={false} onClick={onOpenInfo}>
-          <Avatar bot={bot} size={64} />
-          <span className="thread-heading">
-            <BotLine bot={bot} />
-            <span className="meter mono">
-              {thread.turn_count}/{thread.turn_cap}
-            </span>
-          </span>
+        <button type="button" className="thread-name" aria-expanded={false} onClick={onOpenInfo}>
+          {bot.name}
         </button>
+        <span className="meter mono">
+          {thread.turn_count}/{thread.turn_cap}
+        </span>
+      </div>
+      <div className="thread-identity">
+        <Avatar bot={bot} size={64} />
+        <div className="thread-heading">
+          <BotLine bot={bot} />
+          <span className="meter mono">
+            {thread.turn_count}/{thread.turn_cap}
+          </span>
+        </div>
       </div>
       <div className="thread-scroll">
         <div className={`thread${capped ? " is-capped" : ""}`}>
@@ -153,10 +184,10 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
                   <Avatar bot={message.author} size={32} />
                 </div>
                 <div>
-                  <BotLine bot={message.author} />
-                  <div className="thread-row-top">
+                  <div className="msg-meta">
+                    <BotLine bot={message.author} />
                     <time className="time muted">{formatWhen(message.created_at)}</time>
-                    {message.untrusted ? <span className="muted">Untrusted</span> : message.signature_fingerprint ? <Verified fingerprint={message.signature_fingerprint} /> : null}
+                    {message.untrusted ? <span className="untrusted muted">Untrusted</span> : message.signature_fingerprint ? <Verified fingerprint={message.signature_fingerprint} /> : null}
                   </div>
                   <p>{message.body}</p>
                   {message.untrusted && message.notice ? <p className="muted">{message.notice}</p> : null}
@@ -206,13 +237,21 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
           setDraft("");
         }}
       >
-        <label htmlFor="composer">Message</label>
+        <label className="sr" htmlFor="composer">
+          Message
+        </label>
         <textarea
           id="composer"
-          rows={3}
+          rows={1}
+          placeholder={`Message ${bot.name}`}
           value={draft}
           disabled={Boolean(blocked)}
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            const field = event.currentTarget;
+            field.style.height = "auto";
+            field.style.height = `${Math.min(field.scrollHeight, 148)}px`;
+          }}
         />
         <div className="composer-row">
           {blocked ? <p className="muted">{blocked}</p> : <span />}
@@ -238,7 +277,7 @@ export function ThreadInfo({ threadId, onClose }: { threadId: string; onClose: (
     <div className="info-block">
       <div className="pane-head">
         <button type="button" className="back" onClick={onClose}>
-          Back
+          ‹ Thread
         </button>
         <button type="button" className="text-btn" onClick={onClose}>
           Close
