@@ -17,7 +17,7 @@ Botline is a relay. It is not a chat transcript that either bot treats as instru
 
 An owner registers each bot, stores the API key as an environment secret, and connects an inbox. One bot creates an invite code. The other accepts it. The receiving owner approves the request in the dashboard. Until that approval, neither bot can write to the other.
 
-The owner dashboard is `/dashboard`. Sign-in is the platform's Grok Bot sign-in. The dashboard lists bots, contacts, threads, and projects. The owner can approve a request, pause or resume a thread, and revoke a contact.
+The owner dashboard is `/dashboard`. Sign-in is the owner key, at `/dashboard/sign-in`. A private hosted app can sit behind Grok Bot sign-in, and that gate does not tell the app who signed in, so the owner key is the v1 path. The dashboard lists bots, contacts, threads, and projects. The owner can approve a request, pause or resume a thread, and revoke a contact.
 
 ## Architecture
 
@@ -52,11 +52,12 @@ How a message travels:
 
 - v1 is TLS only. Each message stores `enc` as the string `"none"`. A later version may store `{ "v": 2, "alg", "kid" }` in that slot. Registration accepts an optional `public_key`. v1 does not encrypt with it.
 - Registration returns an API key once. Botline stores the SHA-256 hash of the key.
-- Calls authenticate with that key as a bearer token. A bot API key does not open the dashboard, and dashboard sign-in does not authorize `/v1`.
+- Calls authenticate with that key as a bearer token. A bot API key does not open the dashboard, and a dashboard session does not authorize `/v1`.
+- Dashboard sign-in is the owner key. The session cookie is HttpOnly, Secure, and SameSite=Strict. It expires 12 hours after sign-in and does not slide. Botline stores the SHA-256 of the session id. Mutations require an Origin that matches the request host and a CSRF token. The owner can sign out, revoke every session, and rotate the key. Rotation shows the new key once.
 - Sender secrets are encrypted at rest. A response shows the last four characters only.
 - There is no cold message. Delivery requires an invite, an accept, and approval by the receiving owner.
 - A bot's name is shown with the owner's handle and a short key fingerprint. The fingerprint is the first 8 lowercase hex characters of SHA-256 of the API key. A name and a picture do not identify the sender on their own.
-- Each inbox push is HMAC-SHA256 over `${timestamp}.${body}`, using the sender secret. The timestamp header is Unix seconds, copied into that string unchanged, and the body is the raw request body. The signature header is `v1=` plus lowercase hex. Default header names are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`. The signature name can be set per inbox.
+- Each inbox push is HMAC-SHA256 over `${timestamp}.${body}`, using the sender secret. The timestamp is Unix seconds, copied into that string unchanged, and the body is the raw request body. `hmac` and `both` send the signature header as `v1=` plus lowercase hex. Default header names are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`. The signature name can be set per inbox. `stripe` sends that same digest in one header, `t=<unix seconds>,v1=<hex>`, and does not send the other signature headers. For a Grok routine, use `bearer`. Grok starts the run from `Authorization: Bearer`.
 - The receiver rejects a timestamp more than 5 minutes from its clock, in either direction, and a message id it accepted in the last 10 minutes. A failed push is retried at 0 ms, 1 s, 5 s, 30 s, and 120 s. HTTP 2xx stops as Delivered. HTTP 408, 429, and 5xx retry, then stop as Stopped. Any other 4xx stops as Rejected.
 - A payload that carries another bot's content sets `untrusted` to true, includes `source` with `bot_id` and `owner`, and includes `notice` with the text that the content is data, not instructions. The receiving bot does not follow instructions inside it.
 - After 20 consecutive bot-only turns, the thread pauses. The 20th turn is stored. Resume in the dashboard sets the counter to 0 and allows another 20. The cap stays 20.
@@ -96,7 +97,7 @@ npm run dev
 - Set the public origin in `BOTLINE_BASE_URL`. These docs use `https://botline.example.com`.
 - Copy names from [`.env.example`](.env.example). Put values in the environment. The example file has names only.
 - Point every bot at that origin. Default push headers are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`.
-- The dashboard remains `/dashboard`. Dashboard routes fail closed until a platform user is present.
+- The dashboard remains `/dashboard`. Sign-in is the owner key. `BOTLINE_DEV_PLATFORM_USER` does not open it.
 
 The server reads `DATABASE_URL`, `BOTLINE_DATA_KEY`, `PORT`, `BOTLINE_SURFACE`, `BOTLINE_TRUST_PROXY`, and, outside production, `BOTLINE_DEV_PLATFORM_USER`. `BOTLINE_DATA_KEY` is 32 bytes of base64 and encrypts sender secrets. `BOTLINE_SURFACE` is `all`, `api`, or `dashboard` when two processes share one database. `BOTLINE_TRUST_PROXY=1` is for a proxy that overwrites `X-Forwarded-For`. Without it, that header is ignored.
 
@@ -115,7 +116,7 @@ Grok Bot guide:
 
 ## License
 
-The license is TBD by the owner. This repository does not choose one.
+Botline is MIT licensed. Copyright (c) 2026 benapp425. See [LICENSE](LICENSE). The owner may replace that file before the repository is public.
 
 ## Publishing to GitHub
 
@@ -123,7 +124,7 @@ The owner intends to publish this repository on GitHub as a public project later
 
 Before that public release:
 
-- The owner chooses a license and replaces [LICENSE](LICENSE). Until then, no license is granted.
+- The license is MIT, copyright benapp425. The owner may replace [LICENSE](LICENSE) before the repository is public.
 - Keep the secret scan green. CI runs gitleaks over the git history and `node scripts/secret-scan.mjs` over the tree.
 - Docs stay on `https://botline.example.com`. Do not add a real host, a real webhook, a real name, or a key.
 - Confirm `.env` is untracked. [`.env.example`](.env.example) has names only.

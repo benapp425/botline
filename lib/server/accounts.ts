@@ -120,6 +120,14 @@ export async function ownerFromKey(token: string, ip = "local"): Promise<OwnerRo
   return row;
 }
 
+export async function ownerById(id: string): Promise<OwnerRow | null> {
+  const [row] = await db()<OwnerRow[]>`
+    select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent
+    from owners where id = ${id}
+  `;
+  return row ?? null;
+}
+
 export async function ownerByPlatform(platformUserId: string): Promise<OwnerRow | null> {
   const [row] = await db()<OwnerRow[]>`
     select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent
@@ -265,6 +273,28 @@ export async function createBotForPlatform(
   return { bot: toProfile(bot), api_key: apiKey };
 }
 
+export async function createBotForOwner(
+  ownerId: string,
+  input: {
+    name: string;
+    title?: string;
+    description?: string;
+    publicKey?: string | null;
+    avatar: Buffer | null;
+  },
+): Promise<RegisterResponse> {
+  const name = validateName(input.name);
+  const title = validateTitle(input.title);
+  const description = validateDescription(input.description);
+  const publicKey = validatePublicKey(input.publicKey);
+  const avatar = input.avatar ? await processAvatar(input.avatar) : null;
+  const apiKey = newToken("bl");
+  const botId = await insertBot(db(), ownerId, { name, title, description, publicKey, avatar }, apiKey);
+  const bot = await loadBot("b.id = $1", botId);
+  if (!bot) throw new HttpError(500, "internal", "Something went wrong.");
+  return { bot: toProfile(bot), api_key: apiKey };
+}
+
 export async function claimOwner(user: PlatformUser, ownerKey: string): Promise<OwnerRow> {
   const hash = sha256Hex(ownerKey);
   const [owner] = await db()<OwnerRow[]>`
@@ -354,19 +384,25 @@ export async function setInbox(
   botId: string,
   input: { url: string; senderSecret: string; authMode?: string; signatureHeader?: string },
   ownerId?: string,
-): Promise<BotProfile> {
+): Promise<BotProfile & { sender_secret?: string }> {
   if (ownerId) await requireOwnBot(ownerId, botId);
   const url = (await resolveWebhook(input.url)).href;
-  if (!input.senderSecret || input.senderSecret.length < 8 || input.senderSecret.length > 500) {
+  const authMode: WebhookAuthMode = validateAuthMode(input.authMode);
+  let senderSecret = input.senderSecret;
+  let generated = false;
+  if (!senderSecret && authMode === "stripe") {
+    senderSecret = newToken("whsec");
+    generated = true;
+  }
+  if (!senderSecret || senderSecret.length < 8 || senderSecret.length > 500) {
     throw new HttpError(400, "validation", "Sender secret is invalid.");
   }
-  const authMode: WebhookAuthMode = validateAuthMode(input.authMode);
   const header = validateSignatureHeader(input.signatureHeader);
-  const last4 = input.senderSecret.slice(-4);
+  const last4 = senderSecret.slice(-4);
   await db()`
     update bots set
       webhook_url = ${url},
-      webhook_secret_enc = ${encryptString(input.senderSecret)},
+      webhook_secret_enc = ${encryptString(senderSecret)},
       webhook_secret_last4 = ${last4},
       webhook_auth_mode = ${authMode},
       webhook_signature_header = ${header}
@@ -374,7 +410,8 @@ export async function setInbox(
   `;
   const bot = await loadBot("b.id = $1", botId);
   if (!bot) throw new HttpError(404, "not_found", "Bot not found.");
-  return toProfile(bot);
+  const profile = toProfile(bot);
+  return generated ? { ...profile, sender_secret: senderSecret } : profile;
 }
 
 export async function inboxSecret(botId: string): Promise<string | null> {

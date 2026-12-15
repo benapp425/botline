@@ -1,23 +1,24 @@
-import { ACCENTS, THEMES, type AccentId, type Theme } from "../contract";
+import { ACCENTS, COPY, THEMES, type AccentId, type Theme } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString } from "../validate";
 import {
   assertOwnerBot,
   avatarBytes,
   avatarColumn,
-  claimOwner,
   clearAvatar,
-  createBotForPlatform,
-  ownerByPlatform,
+  createBotForOwner,
+  ownerById,
   setAppearance,
   setAvatar,
   setInbox,
   updateProfile,
+  type OwnerRow,
 } from "./accounts";
 import { db } from "./db";
 import { diffVersions, getProject, history, listProjects, readVersion, restoreVersion } from "./files";
-import { assertSurface, bytesFromImage, guard, json, readJson, requireUser } from "./http";
+import { assertSurface, bytesFromImage, guard, json, readJson } from "./http";
 import { toProfile, type BotRow } from "./rows";
+import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
   approveContact,
   createInvite,
@@ -30,32 +31,33 @@ import {
   revokeContact,
 } from "./relay";
 
-async function ownerOrThrow(userId: string) {
-  const owner = await ownerByPlatform(userId);
-  if (!owner) throw new HttpError(404, "not_found", "Claim this account or add a bot first.");
-  return owner;
+function mutation(method: string): boolean {
+  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
 }
 
 export function handleDashboard(req: Request, parts: string[]): Promise<Response> {
   return guard(async () => {
     assertSurface("dashboard");
-    const user = requireUser(req);
     const method = req.method;
     const path = parts.map((part) => decodeURIComponent(part));
+    if (method === "POST" && path[0] === "session" && path[1] === "sign-out") return signOut(req);
+    if (method === "POST" && path[0] === "session" && path[1] === "revoke") return revokeOwnerSessions(req);
+    if (method === "POST" && path[0] === "session" && path[1] === "rotate") return rotateOwnerKey(req);
+    const session = await requireOwnerSession(req);
+    if (mutation(method)) await assertDashboardCsrf(req, session);
+    const owner = await ownerById(session.ownerId);
+    if (!owner) throw new HttpError(401, "sign_in_required", COPY.ownerSignIn);
     if (method === "GET" && path.length === 1 && path[0] === "session") {
-      const owner = await ownerByPlatform(user.id);
       return json({
-        platform_user: user,
-        owner: owner ? { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent } : null,
+        platform_user: null,
+        auth: "owner_key",
+        owner: { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent },
       });
     }
     if (method === "POST" && path.length === 1 && path[0] === "claim") {
-      const body = await readJson(req);
-      const owner = await claimOwner(user, reqString(body.owner_key, "Owner key"));
-      return json({ owner: { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent } });
+      throw new HttpError(409, "conflict", "This dashboard signs in with the owner key.");
     }
     if (method === "PATCH" && path.length === 1 && path[0] === "appearance") {
-      const owner = await ownerOrThrow(user.id);
       const body = await readJson(req);
       const theme = reqString(body.theme, "Theme");
       const accent = reqString(body.accent, "Accent");
@@ -65,14 +67,14 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       await setAppearance(owner.id, theme as Theme, accent as AccentId);
       return json({ theme, accent });
     }
-    if (method === "GET" && path.length === 0) return json(await home(user.id, user));
+    if (method === "GET" && path.length === 0) return json(await home(owner));
     if (method === "POST" && path.length === 1 && path[0] === "bots") {
       const type = req.headers.get("content-type") ?? "";
       if (type.includes("multipart/form-data")) {
         const form = await req.formData();
         const file = form.get("avatar");
         return json(
-          await createBotForPlatform(user, {
+          await createBotForOwner(owner.id, {
             name: typeof form.get("name") === "string" ? String(form.get("name")) : "",
             title: typeof form.get("title") === "string" ? String(form.get("title")) : undefined,
             description: typeof form.get("description") === "string" ? String(form.get("description")) : undefined,
@@ -84,7 +86,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       const body = await readJson(req);
       const encoded = optString(body.avatar_base64);
       return json(
-        await createBotForPlatform(user, {
+        await createBotForOwner(owner.id, {
           name: reqString(body.name, "Name"),
           title: optString(body.title),
           description: optString(body.description),
@@ -94,7 +96,6 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
         201,
       );
     }
-    const owner = await ownerOrThrow(user.id);
     if (path[0] === "bots" && path.length === 2 && method === "GET") {
       return json(toProfile(await assertOwnerBot(owner.id, path[1] ?? "")));
     }
@@ -128,7 +129,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
           path[1] ?? "",
           {
             url: reqString(body.url, "URL"),
-            senderSecret: reqString(body.sender_secret, "Sender secret"),
+            senderSecret: optString(body.sender_secret) ?? "",
             authMode: optString(body.auth_mode),
             signatureHeader: optString(body.signature_header),
           },
@@ -214,13 +215,12 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
   });
 }
 
-async function home(userId: string, user: { id: string; handle: string; display_name: string | null }) {
-  const owner = await ownerByPlatform(userId);
+async function home(owner: OwnerRow) {
   const session = {
-    platform_user: user,
-    owner: owner ? { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent } : null,
+    platform_user: null,
+    auth: "owner_key" as const,
+    owner: { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent },
   };
-  if (!owner) return { session, bots: [] };
   const rows = await db()<
     (BotRow & { thread_count: number; request_count: number; project_count: number })[]
   >`

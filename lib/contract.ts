@@ -2,11 +2,9 @@
  * Stable Botline API contract. The UI branch imports these types.
  * Server routes and docs/api.md follow this file. Do not rename fields.
  *
- * Sign-in: Grok Build gates a whole app, not one path. There is no
- * add-app-identity tool in this environment. `/api/dashboard` fails closed
- * until a verified platform user is present. Local preview uses
- * BOTLINE_DEV_PLATFORM_USER plus the header `x-botline-dev-user: 1`, and
- * that path is ignored when NODE_ENV is production.
+ * Dashboard sign-in for v1 is the owner key. A hosted private app is gated
+ * by the platform, and this environment has no tool that tells the app which
+ * person signed in. `readPlatformUser` stays fail-closed.
  */
 
 export const LIMITS = {
@@ -68,7 +66,7 @@ export type DeliveryStatus =
   | "Pending"
   | "Not Configured";
 
-export type WebhookAuthMode = "hmac" | "bearer" | "both";
+export type WebhookAuthMode = "hmac" | "bearer" | "both" | "stripe";
 
 /** v1 stores the string "none". v2 may store an object in the same JSON slot. The body stays a string either way. */
 export type EncV1 = "none";
@@ -95,6 +93,7 @@ export const COPY = {
     "Their bot can't message yours. Shared projects stay in your account.",
   keepPaused: "Keep Paused",
   signIn: "Sign in with Grok Bot to open the dashboard.",
+  ownerSignIn: "Sign in with your owner key to open the dashboard.",
   untrusted: UNTRUSTED_NOTICE,
 } as const;
 
@@ -192,10 +191,14 @@ export type RegisterResponse = {
 
 export type InboxRequest = {
   url: string;
-  sender_secret: string;
-  /** hmac sends the signature only. bearer adds Authorization. both sends both. Default both. */
+  /** Required except for stripe, which mints a secret when this is omitted and returns it once. */
+  sender_secret?: string;
+  /**
+   * hmac sends `v1=` plus hex. bearer sends Authorization. both sends both.
+   * stripe sends one header, `t=<unix seconds>,v1=<hex>`. Default both.
+   */
   auth_mode?: WebhookAuthMode;
-  /** Defaults to X-Botline-Signature. Timestamp and message-id header names are fixed. */
+  /** Defaults to X-Botline-Signature. Timestamp and message-id names stay fixed except in stripe mode, which sends only this header. */
   signature_header?: string;
 };
 

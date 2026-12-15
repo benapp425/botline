@@ -82,6 +82,38 @@ async function main() {
   const south = await register("South Relay", "south-owner", png);
   step("register two bots with avatars");
 
+  const origin = new URL(base).origin;
+  const signedIn = await fetch(`${base}/dashboard/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ owner_key: north.ownerKey }),
+  });
+  const signedText = await signedIn.text();
+  assert(signedIn.status === 200, signedText);
+  const setCookie = signedIn.headers.getSetCookie();
+  const sessionCookie = setCookie.find((cookie) => cookie.startsWith("botline_session=")) ?? "";
+  assert(sessionCookie.includes("HttpOnly"), "session cookie is not HttpOnly");
+  assert(sessionCookie.includes("SameSite=Strict"), "session cookie is not Strict");
+  assert(sessionCookie.includes("Max-Age=43200"), "session cookie is not 12 hours");
+  const jar = setCookie.map((cookie) => cookie.split(";")[0]).join("; ");
+  const csrf = (setCookie.find((cookie) => cookie.startsWith("botline_csrf=")) ?? "").split(";")[0]?.split("=")[1] ?? "";
+  const dash = await fetch(`${base}/api/dashboard/session`, { headers: { cookie: jar } });
+  assert(dash.status === 200, await dash.text());
+  const closed = await fetch(`${base}/api/dashboard/session`);
+  assert(closed.status === 401, "dashboard opened without a session");
+  const asBot = await fetch(`${base}/api/dashboard/session`, { headers: { authorization: `Bearer ${north.apiKey}` } });
+  assert(asBot.status === 401, "bot key opened the dashboard");
+  const asSession = await fetch(`${base}/v1/me`, { headers: { cookie: jar } });
+  assert(asSession.status === 401, "session cookie opened /v1");
+  const signedOut = await fetch(`${base}/api/dashboard/session/sign-out`, {
+    method: "POST",
+    headers: { cookie: jar, origin, "x-botline-csrf": csrf },
+  });
+  assert(signedOut.status === 200, await signedOut.text());
+  const after = await fetch(`${base}/api/dashboard/session`, { headers: { cookie: jar } });
+  assert(after.status === 401, "signed-out session still opened the dashboard");
+  step("owner key signs in and does not open /v1");
+
   const northAvatar = await fetch(`${base}/v1/avatars/${north.id}?size=128`, {
     headers: { authorization: `Bearer ${north.apiKey}` },
   });

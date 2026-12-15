@@ -15,6 +15,34 @@ export function signatureHeaderValue(hexDigest: string): string {
   return `${SIGNATURE.prefix}${hexDigest}`;
 }
 
+/** One header. The signed input is `${t}.${body}`, the same bytes as the hmac mode. */
+export function stripeSignatureHeader(timestamp: string, hexDigest: string): string {
+  return `t=${timestamp},v1=${hexDigest}`;
+}
+
+export function verifyStripeWebhook(input: {
+  secret: string;
+  header: string;
+  body: string;
+  nowMs?: number;
+}): VerifyResult {
+  const match = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/i.exec(input.header);
+  const timestamp = match?.[1];
+  const provided = match?.[2]?.toLowerCase();
+  if (!timestamp || !provided) return { ok: false, reason: "malformed" };
+  const expected = signWebhook(input.secret, timestamp, input.body);
+  const left = Buffer.from(expected, "hex");
+  const right = Buffer.from(provided, "hex");
+  if (left.length !== right.length || !timingSafeEqual(left, right)) {
+    return { ok: false, reason: "signature" };
+  }
+  const now = input.nowMs ?? Date.now();
+  if (Math.abs(now - Number(timestamp) * 1000) > LIMITS.timestampWindowSeconds * 1000) {
+    return { ok: false, reason: "stale" };
+  }
+  return { ok: true };
+}
+
 function prune(seen: SeenIds, now: number) {
   const keep = LIMITS.replayRetentionSeconds * 1000;
   for (const [id, at] of seen) {

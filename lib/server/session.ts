@@ -1,0 +1,134 @@
+import { randomBytes } from "node:crypto";
+import { CSRF_COOKIE, readCookie, SESSION_COOKIE, sessionClearCookies, sessionSetCookies } from "../cookies";
+import { COPY } from "../contract";
+import { hashEquals, newToken, sha256Hex } from "../crypto";
+import { HttpError } from "../http-error";
+import { rateLimit } from "./accounts";
+import { db } from "./db";
+import { clientIp } from "./http";
+
+const SESSION_MS = 12 * 60 * 60 * 1000;
+
+export type OwnerSession = {
+  ownerId: string;
+  idHash: string;
+  csrfHash: string;
+};
+
+type SessionRow = { owner_id: string; id_hash: string; csrf_hash: string; expires_at: Date | string };
+
+function presentedCsrf(req: Request): Promise<string | null> {
+  const header = req.headers.get("x-botline-csrf");
+  if (header) return Promise.resolve(header);
+  const type = req.headers.get("content-type") ?? "";
+  if (!type.includes("application/x-www-form-urlencoded") && !type.includes("multipart/form-data")) {
+    return Promise.resolve(null);
+  }
+  return req.formData().then((form) => {
+    const value = form.get("csrf");
+    return typeof value === "string" ? value : null;
+  });
+}
+
+export function originAllowed(req: Request): boolean {
+  const origin = req.headers.get("origin");
+  if (!origin || origin === "null") return false;
+  let sent: URL;
+  try {
+    sent = new URL(origin);
+  } catch {
+    return false;
+  }
+  // Next can report req.url as the listen address, which is not always the host the browser used.
+  const host = req.headers.get("host");
+  if (host && sent.host === host) return true;
+  try {
+    return sent.origin === new URL(req.url).origin;
+  } catch {
+    return false;
+  }
+}
+
+export async function readOwnerSession(req: Request): Promise<OwnerSession | null> {
+  const raw = readCookie(req.headers.get("cookie"), SESSION_COOKIE);
+  if (!raw) return null;
+  const idHash = sha256Hex(raw);
+  const [row] = await db()<SessionRow[]>`
+    select owner_id, id_hash, csrf_hash, expires_at from owner_sessions where id_hash = ${idHash}
+  `;
+  if (!row || !hashEquals(idHash, row.id_hash)) return null;
+  if (new Date(row.expires_at).getTime() <= Date.now()) {
+    await db()`delete from owner_sessions where id_hash = ${idHash}`;
+    return null;
+  }
+  return { ownerId: row.owner_id, idHash: row.id_hash, csrfHash: row.csrf_hash };
+}
+
+export async function requireOwnerSession(req: Request): Promise<OwnerSession> {
+  const session = await readOwnerSession(req);
+  if (!session) throw new HttpError(401, "sign_in_required", COPY.ownerSignIn);
+  return session;
+}
+
+export async function assertDashboardCsrf(req: Request, session: OwnerSession): Promise<void> {
+  if (!originAllowed(req)) throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
+  const token = await presentedCsrf(req);
+  const cookie = readCookie(req.headers.get("cookie"), CSRF_COOKIE);
+  if (!token || !cookie || !hashEquals(sha256Hex(token), sha256Hex(cookie)) || !hashEquals(sha256Hex(token), session.csrfHash)) {
+    throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
+  }
+}
+
+export async function signInWithOwnerKey(req: Request, ownerKey: string): Promise<Response> {
+  if (!originAllowed(req)) throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
+  const hash = sha256Hex(ownerKey);
+  const [owner] = await db()<{ id: string; owner_key_hash: string | null }[]>`
+    select id, owner_key_hash from owners where owner_key_hash = ${hash}
+  `;
+  if (!owner || !hashEquals(hash, owner.owner_key_hash)) {
+    await rateLimit(`auth-fail:${clientIp(req)}`, { minute: 30, day: 300 });
+    throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
+  }
+  const sessionId = randomBytes(32).toString("base64url");
+  const csrf = randomBytes(32).toString("base64url");
+  const expires = new Date(Date.now() + SESSION_MS).toISOString();
+  await db()`
+    insert into owner_sessions (id_hash, owner_id, csrf_hash, expires_at)
+    values (${sha256Hex(sessionId)}, ${owner.id}, ${sha256Hex(csrf)}, ${expires})
+  `;
+  return jsonWithCookies({ ok: true }, 200, sessionSetCookies(sessionId, csrf));
+}
+
+export async function signOut(req: Request): Promise<Response> {
+  const session = await requireOwnerSession(req);
+  await assertDashboardCsrf(req, session);
+  await db()`delete from owner_sessions where id_hash = ${session.idHash}`;
+  return jsonWithCookies({ ok: true }, 200, sessionClearCookies());
+}
+
+export async function revokeOwnerSessions(req: Request): Promise<Response> {
+  const session = await requireOwnerSession(req);
+  await assertDashboardCsrf(req, session);
+  await db()`delete from owner_sessions where owner_id = ${session.ownerId}`;
+  return jsonWithCookies({ ok: true }, 200, sessionClearCookies());
+}
+
+export async function rotateOwnerKey(req: Request): Promise<Response> {
+  const session = await requireOwnerSession(req);
+  await assertDashboardCsrf(req, session);
+  const ownerKey = newToken("ok");
+  await db().begin(async (tx) => {
+    await tx`update owners set owner_key_hash = ${sha256Hex(ownerKey)} where id = ${session.ownerId}`;
+    await tx`delete from owner_sessions where owner_id = ${session.ownerId}`;
+  });
+  return jsonWithCookies({ owner_key: ownerKey }, 200, sessionClearCookies());
+}
+
+function jsonWithCookies(body: unknown, status: number, cookies: string[]): Response {
+  const headers = new Headers({
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+  });
+  for (const item of cookies) headers.append("set-cookie", item);
+  return new Response(JSON.stringify(body), { status, headers });
+}

@@ -130,8 +130,8 @@ export function validateSignatureHeader(raw: string | undefined): string {
 
 export function validateAuthMode(raw: string | undefined): WebhookAuthMode {
   if (raw === undefined || raw === "both") return "both";
-  if (raw === "hmac" || raw === "bearer") return raw;
-  throw new HttpError(400, "validation", "Auth mode must be hmac, bearer, or both.");
+  if (raw === "hmac" || raw === "bearer" || raw === "stripe") return raw;
+  throw new HttpError(400, "validation", "Auth mode must be hmac, bearer, both, or stripe.");
 }
 
 export { validateWebhookUrl } from "./webhook-target";

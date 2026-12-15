@@ -11,7 +11,7 @@ import { clientIp } from "../lib/server/http";
 import { projectExceeds } from "../lib/server/files";
 import { afterSend } from "../lib/turns";
 import { validateMessageBody, validateWebhookUrl } from "../lib/validate";
-import { signWebhook, signatureHeaderValue, verifyWebhook, type SeenIds } from "../lib/verify-webhook";
+import { signWebhook, signatureHeaderValue, stripeSignatureHeader, verifyStripeWebhook, verifyWebhook, type SeenIds } from "../lib/verify-webhook";
 import { addressBlocked, resolveWebhook } from "../lib/webhook-target";
 
 const headers = (values: Record<string, string>) => ({
@@ -37,32 +37,39 @@ function withEnv(values: Record<string, string | undefined>, fn: () => void) {
 
 test("dashboard sign-in is separate from API keys", () => {
   const user = JSON.stringify({ id: "user_example", handle: "owner-example", display_name: "Owner" });
+  const session = headers({ cookie: "botline_session=example" });
   withEnv({ NODE_ENV: "test", BOTLINE_DEV_PLATFORM_USER: user, BOTLINE_SURFACE: "all" }, () => {
     const bearer = headers({ authorization: "Bearer bl_example" });
     assert.equal(accessDenial("/dashboard", bearer)?.error, "sign_in_required");
+    assert.equal(accessDenial("/dashboard", bearer)?.message, COPY.ownerSignIn);
     assert.equal(accessDenial("/api/dashboard", bearer)?.error, "sign_in_required");
     assert.equal(accessDenial("/api/dashboard/bots", bearer)?.status, 401);
+    assert.equal(accessDenial("/dashboard/sign-in", bearer), null);
     assert.equal(accessDenial("/v1/me", bearer), null);
     assert.equal(accessDenial("/v1/messages", headers({ "x-botline-dev-user": "1" })), null);
     const signedIn = headers({ "x-botline-dev-user": "1", authorization: "Bearer bl_example" });
-    assert.equal(accessDenial("/dashboard", signedIn), null);
-    assert.equal(accessDenial("/api/dashboard/session", signedIn), null);
+    assert.equal(accessDenial("/dashboard", signedIn)?.error, "sign_in_required");
+    assert.equal(accessDenial("/dashboard", session), null);
+    assert.equal(accessDenial("/api/dashboard/session", session), null);
     assert.equal(readPlatformUser(bearer), null);
     assert.equal(readPlatformUser(headers({ "x-botline-dev-user": "1" }))?.handle, "owner-example");
   });
   withEnv({ NODE_ENV: "production", BOTLINE_DEV_PLATFORM_USER: user, BOTLINE_SURFACE: undefined }, () => {
     const signedIn = headers({ "x-botline-dev-user": "1" });
     assert.equal(readPlatformUser(signedIn), null);
-    assert.equal(accessDenial("/dashboard", signedIn)?.message, COPY.signIn);
+    assert.equal(accessDenial("/dashboard", signedIn)?.message, COPY.ownerSignIn);
     assert.equal(accessDenial("/api/dashboard/threads/thr_example", signedIn)?.status, 401);
+    assert.equal(accessDenial("/dashboard", session), null);
   });
   withEnv({ NODE_ENV: "test", BOTLINE_DEV_PLATFORM_USER: undefined, BOTLINE_SURFACE: "api" }, () => {
     assert.equal(accessDenial("/api/dashboard", headers({}))?.status, 404);
+    assert.equal(accessDenial("/dashboard/sign-in", headers({}))?.status, 404);
     assert.equal(accessDenial("/v1/health", headers({})), null);
   });
   withEnv({ NODE_ENV: "test", BOTLINE_DEV_PLATFORM_USER: user, BOTLINE_SURFACE: "dashboard" }, () => {
     assert.equal(accessDenial("/v1/messages", headers({ "x-botline-dev-user": "1" }))?.status, 404);
-    assert.equal(accessDenial("/dashboard", headers({ "x-botline-dev-user": "1" })), null);
+    assert.equal(accessDenial("/dashboard", headers({ "x-botline-dev-user": "1" }))?.status, 401);
+    assert.equal(accessDenial("/dashboard", session), null);
   });
 });
 
@@ -208,6 +215,32 @@ test("webhook verification checks the prefix, the raw body, the clock, and repla
     seen: new Map(),
   });
   assert.equal(upper.ok, true);
+});
+
+test("stripe mode is one header of t and v1 over the same signed bytes", () => {
+  const secret = `whsec_${randomBytes(18).toString("base64url")}`;
+  const body = '{"id":"msg_example","body":"alpha"}';
+  const now = 1_700_000_000_000;
+  const timestamp = String(Math.floor(now / 1000));
+  const digest = signWebhook(secret, timestamp, body);
+  const header = stripeSignatureHeader(timestamp, digest);
+  assert.equal(header, `t=${timestamp},v1=${digest}`);
+  assert.equal(header, `t=${timestamp},v1=${createHmac("sha256", secret).update(`${timestamp}.${body}`).digest("hex")}`);
+  assert.deepEqual(verifyStripeWebhook({ secret, header, body, nowMs: now }), { ok: true });
+  const tampered = verifyStripeWebhook({ secret, header, body: `${body} `, nowMs: now });
+  assert.equal(tampered.ok, false);
+  if (!tampered.ok) assert.equal(tampered.reason, "signature");
+  const malformed = verifyStripeWebhook({ secret, header: `v1=${digest}`, body, nowMs: now });
+  assert.equal(malformed.ok, false);
+  if (!malformed.ok) assert.equal(malformed.reason, "malformed");
+  const stale = verifyStripeWebhook({
+    secret,
+    header,
+    body,
+    nowMs: now + (LIMITS.timestampWindowSeconds + 1) * 1000,
+  });
+  assert.equal(stale.ok, false);
+  if (!stale.ok) assert.equal(stale.reason, "stale");
 });
 
 test("webhook targets reject private addresses and DNS that points at them", async () => {

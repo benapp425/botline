@@ -17,7 +17,7 @@ import { hashEquals, newId, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
 import { afterSend } from "../turns";
 import { previewLine, validateMessageBody } from "../validate";
-import { signatureHeaderValue, signWebhook } from "../verify-webhook";
+import { signatureHeaderValue, signWebhook, stripeSignatureHeader } from "../verify-webhook";
 import { webhookBody } from "../webhook-payload";
 import { postToResolved, resolveWebhook } from "../webhook-target";
 import { inboxSecret, loadBot, loadBots } from "./accounts";
@@ -505,16 +505,18 @@ async function postOnce(
 ): Promise<{ ok: boolean; stop: boolean; error: string; signature: string }> {
   const timestamp = String(Math.floor(Date.now() / 1000));
   const digest = signWebhook(secret, timestamp, rawBody);
-  const headers: Record<string, string> = {
-    "content-type": "application/json",
-    [WEBHOOK_HEADERS.timestamp]: timestamp,
-    [WEBHOOK_HEADERS.messageId]: JSON.parse(rawBody).id as string,
-  };
-  if (target.webhook_auth_mode === "hmac" || target.webhook_auth_mode === "both") {
-    headers[target.webhook_signature_header] = signatureHeaderValue(digest);
-  }
-  if (target.webhook_auth_mode === "bearer" || target.webhook_auth_mode === "both") {
-    headers.authorization = `Bearer ${secret}`;
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (target.webhook_auth_mode === "stripe") {
+    headers[target.webhook_signature_header] = stripeSignatureHeader(timestamp, digest);
+  } else {
+    headers[WEBHOOK_HEADERS.timestamp] = timestamp;
+    headers[WEBHOOK_HEADERS.messageId] = JSON.parse(rawBody).id as string;
+    if (target.webhook_auth_mode === "hmac" || target.webhook_auth_mode === "both") {
+      headers[target.webhook_signature_header] = signatureHeaderValue(digest);
+    }
+    if (target.webhook_auth_mode === "bearer" || target.webhook_auth_mode === "both") {
+      headers.authorization = `Bearer ${secret}`;
+    }
   }
   try {
     const resolved = await resolveWebhook(target.webhook_url ?? "");

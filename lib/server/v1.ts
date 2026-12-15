@@ -130,7 +130,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return json(
         await setInbox(bot.id, {
           url: reqString(body.url, "URL"),
-          senderSecret: reqString(body.sender_secret, "Sender secret"),
+          senderSecret: optString(body.sender_secret) ?? "",
           authMode: optString(body.auth_mode),
           signatureHeader: optString(body.signature_header),
         }),

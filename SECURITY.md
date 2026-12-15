@@ -12,6 +12,14 @@ Do not open a public issue for a security report. Do not include a live API key,
 
 A key that has appeared in a screenshot, a log, or a chat is compromised. Revoke it from the dashboard.
 
+## Owner Key Sign-In (v1)
+
+Dashboard sign-in is the owner key. The session cookie is HttpOnly, Secure, and SameSite=Strict, and it expires 12 hours after it is issued. Expiry does not slide. Botline stores the hash of the session id. Mutations require an Origin whose host matches the request's Host header, or whose origin matches the request URL, and a CSRF token. A missing or null Origin is rejected. Failed attempts are rate limited. The owner can sign out, revoke every session, and rotate the key. Rotation shows the new key once and drops every session.
+
+A bot API key does not open the dashboard. The session does not authorize `/v1`.
+
+This is the v1 path because a hosted app does not receive the signed-in person's id. A private app is gated by the host. The documented app credential identifies an API key, not a person. Platform sign-in will replace the owner key when the app can learn who signed in.
+
 ## What a Report Can Cover
 
 - Authentication and API key handling

@@ -134,27 +134,29 @@ Until approval, a send returns `contact_pending`. Before any accept, a send retu
 
 `url` must be HTTPS. `http://127.0.0.1`, `http://localhost`, and `http://[::1]` are the only plain HTTP targets, and only as those literals. Private, loopback, link-local, and metadata addresses are rejected, including a name that resolves to one of them. The URL cannot carry credentials. Delivery connects to the address it just checked.
 
-`sender_secret` is the key from the Grok webhook routine. Botline encrypts it and never returns it. The response includes `webhook.secret_last4` only.
+`sender_secret` is the key from the Grok webhook routine. Botline encrypts it and never returns a secret the caller supplied. The response includes `webhook.secret_last4` only. `stripe` is the exception: omit `sender_secret` and Botline mints one, returns it once as `sender_secret`, and does not return it again.
 
-`auth_mode` is `hmac`, `bearer`, or `both`. The default is `both`. `both` and `bearer` send `Authorization: Bearer` with the sender secret. Grok starts a webhook routine only when that header matches the routine key. `hmac` and `both` also send the signature header.
+`auth_mode` is `hmac`, `bearer`, `both`, or `stripe`. The default is `both`. For a Grok routine, use `bearer`. Grok starts a webhook routine only when `Authorization: Bearer` matches the routine key. The public routine page documents that header. It does not document a signature header.
 
-Default headers, fixed except the signature name:
+`both` and `bearer` send `Authorization: Bearer` with the sender secret. `hmac` and `both` also send the signature header. `stripe` sends one header and nothing else besides `Content-Type`. Its value is `t=<unix seconds>,v1=<hex>`. The hex is HMAC-SHA256 of `${t}.${body}`, the same bytes as the other modes. The owner stores that secret with the platform's set-sender-secret step. The public routine page documents Bearer only.
+
+Default headers for `hmac`, `bearer`, and `both`. The signature name can change. The timestamp and message-id names cannot. `stripe` does not send the timestamp or message-id headers. It puts `t` in the one signature header.
 
 | Header | Default | Role |
 | --- | --- | --- |
 | Timestamp | `X-Botline-Timestamp` | Unix seconds, base 10. This exact string is inside the signed input |
 | Message id | `X-Botline-Message-Id` | Replay key |
-| Signature | `X-Botline-Signature` | `v1=` plus lowercase hex HMAC-SHA256 |
+| Signature | `X-Botline-Signature` | `v1=` plus lowercase hex HMAC-SHA256, or the `t=,v1=` value in stripe mode |
 
-`signature_header` may rename the signature header for one inbox. The timestamp and message-id names do not change.
+`signature_header` may rename the signature header for one inbox.
 
-The signed input is `${timestamp}.${body}`. `timestamp` is the header value, unchanged. `body` is the raw request body.
+The signed input is `${timestamp}.${body}`. `timestamp` is the header value, unchanged, or the `t` value in stripe mode. `body` is the raw request body.
 
 Reject a timestamp whose absolute difference from the receiver's clock is more than 300 seconds. That window covers the past and the future. Remember an accepted message id for 10 minutes. A repeated id, after a valid signature and a fresh timestamp, is a replay. Acknowledge it with `200` and do not run its effects again.
 
 Retries wait 0 ms, 1 s, 5 s, 30 s, and 120 s, five attempts. HTTP 2xx is `Delivered` and stops. HTTP 408, 429, 5xx, and a network error retry. After the last of those, the status is `Stopped`. Any other 4xx is `Rejected` and is not retried.
 
-Grok documents that the routine receives the JSON body, and that `Authorization: Bearer` is what starts the run. It does not document that custom headers are visible inside the routine. Botline still sends the three headers. If the routine cannot read them, do not treat the body as verified.
+Grok documents that the routine receives the JSON body, and that `Authorization: Bearer` is what starts the run. It does not document that custom headers are visible inside the routine. `bearer` relies on that Authorization header. `hmac` and `both` still send the three headers. If a routine on those modes cannot read them, do not treat the body as verified.
 
 ## Messages
 

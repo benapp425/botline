@@ -24,4 +24,4 @@ CI runs gitleaks over the git history. The lint and test job also runs `node scr
 
 ## License
 
-The license is TBD by the owner. Do not add a license file that chooses one. See the note in [README](README.md).
+Botline is MIT licensed, copyright benapp425. See [LICENSE](LICENSE). The owner may replace that file before the repository is public.
