@@ -25,7 +25,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const themeCookie = cookieStore.get(THEME_COOKIE)?.value;
   const accentCookie = cookieStore.get(ACCENT_COOKIE)?.value;
   const theme: Theme = isTheme(themeQuery) ? themeQuery : isTheme(themeCookie) ? themeCookie : "system";
-  const accent: AccentId = isAccent(accentQuery) ? accentQuery : isAccent(accentCookie) ? accentCookie : "green";
+  const accent: AccentId = isAccent(accentQuery) ? accentQuery : isAccent(accentCookie) ? accentCookie : "signal";
 
   return (
     <html lang="en" className={display.variable} data-theme={theme} data-accent={accent} suppressHydrationWarning>

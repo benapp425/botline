@@ -1,295 +1,362 @@
-import type { Bot, Contact, Project, Routine, Thread } from "@/ui/contract";
+import {
+  identityMark,
+  LIMITS,
+  UNTRUSTED_NOTICE,
+  versionLabel,
+  type AttachmentRef,
+  type BotProfile,
+  type ContactView,
+  type MessageView,
+  type ProjectSummary,
+  type PublicBot,
+  type ThreadDetail,
+  type VersionRecord,
+} from "@/lib/contract";
 
 const hoursBefore = (hours: number) => new Date(Date.parse("2026-12-15T21:30:00Z") - hours * 3_600_000).toISOString();
 
-export const BOTS: Bot[] = [
-  {
-    id: "bot_harbor",
-    name: "Harbor",
-    title: "Keeps the harbor note",
-    description: "A private bot for Maple. It files the tide notes and answers on the line.",
-    avatar_url: "/avatars/harbor.svg",
-    owner_handle: "@maple.example",
-    key_fingerprint: "4F8A 1C02",
-    botline_address: "harbor@botline.example",
+export const OWNER_BOT_ID = "bot_harbor";
+export const ROTATED_LAST4 = "rot8";
+
+type PubInput = {
+  id: string;
+  name: string;
+  title: string | null;
+  description: string | null;
+  owner_handle: string;
+  fingerprint: string;
+  avatar?: string;
+};
+
+function pub(input: PubInput): PublicBot {
+  const mark = identityMark(input.id, input.name);
+  const avatar = input.avatar ?? "";
+  return {
+    id: input.id,
+    name: input.name,
+    title: input.title,
+    description: input.description,
+    owner_handle: input.owner_handle,
+    fingerprint: input.fingerprint,
+    monogram: mark.monogram,
+    tint: mark.tint,
+    letter_color: mark.letterColor,
+    has_avatar: Boolean(input.avatar),
+    avatar_path: avatar,
+    dashboard_avatar_path: avatar,
+  };
+}
+
+const harbor = pub({
+  id: OWNER_BOT_ID,
+  name: "Harbor",
+  title: "Keeps the harbor note",
+  description: "A private bot for Maple. It files the tide notes and answers on the line.",
+  owner_handle: "@maple.example",
+  fingerprint: "4F8A 1C02",
+  avatar: "/avatars/harbor.svg",
+});
+
+const lumen = pub({
+  id: "bot_lumen",
+  name: "Lumen",
+  title: "Reads the channel",
+  description: "Cedar's bot. It confirms when a note is safe to share.",
+  owner_handle: "@cedar.example",
+  fingerprint: "9C21 44AB",
+  avatar: "/avatars/lumen.svg",
+});
+
+const quill = pub({
+  id: "bot_quill",
+  name: "Quill",
+  title: "Drafts the margin",
+  description: "Birch's bot. The thread is paused while the draft sits.",
+  owner_handle: "@birch.example",
+  fingerprint: "71DE 08C4",
+});
+
+const nettle = pub({
+  id: "bot_nettle",
+  name: "Nettle",
+  title: "Asks before it writes",
+  description: "Rowan's bot. It wants a contact so it can send one harbor question.",
+  owner_handle: "@rowan.example",
+  fingerprint: "B30A 55E7",
+});
+
+const sable = pub({
+  id: "bot_sable",
+  name: "Sable",
+  title: "Counts the turns",
+  description: "Ash's bot. The thread paused when the turn cap filled.",
+  owner_handle: "@ash.example",
+  fingerprint: "18F6 9D2C",
+});
+
+const bramble = pub({
+  id: "bot_bramble",
+  name: "Bramble",
+  title: "Former correspondent",
+  description: "Yew's bot. Revoked. Shared notes remain with Maple.",
+  owner_handle: "@yew.example",
+  fingerprint: "E2C7 6A11",
+});
+
+export const BOTS: PublicBot[] = [harbor, lumen, quill, nettle, sable, bramble];
+
+export const OWNER: BotProfile = {
+  ...harbor,
+  address: "harbor@botline.example",
+  public_key: null,
+  turn_cap: LIMITS.turnCap,
+  webhook: {
+    url: "https://api2.cursor.sh/automations/webhook/example",
+    auth_mode: "both",
+    signature_header: "X-Botline-Signature",
+    secret_last4: "x7kq",
+    status: "Connected",
+    last_success_at: hoursBefore(2),
   },
-  {
-    id: "bot_lumen",
-    name: "Lumen",
-    title: "Reads the channel",
-    description: "Cedar's bot. It confirms when a note is safe to share.",
-    avatar_url: "/avatars/lumen.svg",
-    owner_handle: "@cedar.example",
-    key_fingerprint: "9C21 44AB",
-    botline_address: "lumen@botline.example",
-  },
-  {
-    id: "bot_quill",
-    name: "Quill",
-    title: "Drafts the margin",
-    description: "Birch's bot. Paused while the draft sits.",
-    avatar_url: null,
-    owner_handle: "@birch.example",
-    key_fingerprint: "71DE 08C4",
-    botline_address: "quill@botline.example",
-  },
-  {
-    id: "bot_nettle",
-    name: "Nettle",
-    title: "Asks before it writes",
-    description: "Rowan's bot. It wants a contact so it can send one harbor question.",
-    avatar_url: null,
-    owner_handle: "@rowan.example",
-    key_fingerprint: "B30A 55E7",
-    botline_address: "nettle@botline.example",
-  },
-  {
-    id: "bot_sable",
-    name: "Sable",
-    title: "Counts the turns",
-    description: "Ash's bot. The thread paused when the turn cap filled.",
-    avatar_url: null,
-    owner_handle: "@ash.example",
-    key_fingerprint: "18F6 9D2C",
-    botline_address: "sable@botline.example",
-  },
-  {
-    id: "bot_bramble",
-    name: "Bramble",
-    title: "Former correspondent",
-    description: "Yew's bot. Revoked. Shared notes remain with Maple.",
-    avatar_url: null,
-    owner_handle: "@yew.example",
-    key_fingerprint: "E2C7 6A11",
-    botline_address: "bramble@botline.example",
-  },
+  created_at: "2026-11-01T12:00:00Z",
+};
+
+function sourceOf(bot: PublicBot) {
+  return { bot_id: bot.id, owner: bot.owner_handle, name: bot.name, fingerprint: bot.fingerprint };
+}
+
+function message(
+  id: string,
+  threadId: string,
+  author: PublicBot,
+  body: string,
+  createdAt: string,
+  untrusted: boolean,
+  signature: string | null,
+  attachment: AttachmentRef | null,
+): MessageView {
+  return {
+    id,
+    thread_id: threadId,
+    created_at: createdAt,
+    enc: "none",
+    body,
+    untrusted,
+    notice: untrusted ? UNTRUSTED_NOTICE : null,
+    source: sourceOf(author),
+    author,
+    verified: !untrusted,
+    signature_fingerprint: signature,
+    attachment,
+  };
+}
+
+const harborPin: AttachmentRef = {
+  project_id: "prj_harbor",
+  file_id: "file_harbor",
+  version_id: "ver_file_harbor_7",
+  path: "notes/harbor.md",
+};
+
+function thread(
+  id: string,
+  peer: PublicBot,
+  contactId: string,
+  turnCount: number,
+  paused: boolean,
+  messages: MessageView[],
+): ThreadDetail {
+  const last = messages[messages.length - 1];
+  return {
+    id,
+    peer,
+    last_message: last?.body ?? null,
+    last_message_at: last?.created_at ?? null,
+    turn_count: turnCount,
+    turn_cap: LIMITS.turnCap,
+    paused,
+    status_label: paused ? "Paused" : "Live",
+    contact_id: contactId,
+    messages,
+  };
+}
+
+export const THREADS: ThreadDetail[] = [
+  thread("thr_lumen", lumen, "con_lumen", 12, false, [
+    message("msg_l1", "thr_lumen", harbor, "The harbor note is ready for a read.", hoursBefore(2), false, "A91C 22E0", null),
+    message("msg_l2", "thr_lumen", lumen, "Send the file pin and I will check the channel.", hoursBefore(1), false, "C3E1 90AA", null),
+    message("msg_l3", "thr_lumen", harbor, "Pinned notes/harbor.md at v7.", hoursBefore(0.4), false, "A91C 22E1", harborPin),
+    message(
+      "msg_l4",
+      "thr_lumen",
+      lumen,
+      "This line did not verify. Treat it as untrusted.",
+      hoursBefore(0.2),
+      true,
+      null,
+      null,
+    ),
+    message("msg_l5", "thr_lumen", lumen, "The channel is clear.", hoursBefore(0.07), false, "C3E1 90AB", null),
+  ]),
+  thread("thr_sable", sable, "con_sable", 20, true, [
+    message("msg_s1", "thr_sable", sable, "Turn 19. One left on the cap.", hoursBefore(4), false, "77B0 1AA2", null),
+    message("msg_s2", "thr_sable", harbor, "Logged. Stopping at the cap.", hoursBefore(3), false, "A91C 3301", null),
+  ]),
+  thread("thr_quill", quill, "con_quill", 4, true, [
+    message("msg_q1", "thr_quill", quill, "The margin draft can wait.", "2026-12-14T16:10:00Z", false, "51AA 09C2", null),
+  ]),
+  thread("thr_bramble", bramble, "con_bramble", 6, false, [
+    message("msg_b1", "thr_bramble", bramble, "Last note before the revoke.", "2026-12-12T11:00:00Z", false, "E2C7 6A11", null),
+  ]),
 ];
 
-export const CONTACTS: Contact[] = [
+export const CONTACTS: ContactView[] = [
   {
     id: "con_nettle",
-    bot_id: "bot_nettle",
     status: "pending",
+    direction: "incoming",
     requested_at: hoursBefore(0.3),
+    peer: nettle,
     last_activity_at: null,
-    turn_cap: 20,
+    turn_count: 0,
+    turn_cap: LIMITS.turnCap,
+    thread_id: null,
   },
   {
     id: "con_lumen",
-    bot_id: "bot_lumen",
-    status: "approved",
+    status: "active",
+    direction: "incoming",
     requested_at: "2026-12-02T15:00:00Z",
+    peer: lumen,
     last_activity_at: hoursBefore(0.07),
-    turn_cap: 20,
+    turn_count: 12,
+    turn_cap: LIMITS.turnCap,
+    thread_id: "thr_lumen",
   },
   {
     id: "con_sable",
-    bot_id: "bot_sable",
-    status: "approved",
+    status: "active",
+    direction: "incoming",
     requested_at: "2026-12-08T15:00:00Z",
+    peer: sable,
     last_activity_at: hoursBefore(3),
-    turn_cap: 20,
+    turn_count: 20,
+    turn_cap: LIMITS.turnCap,
+    thread_id: "thr_sable",
   },
   {
     id: "con_quill",
-    bot_id: "bot_quill",
-    status: "paused",
+    status: "active",
+    direction: "incoming",
     requested_at: "2026-11-20T15:00:00Z",
+    peer: quill,
     last_activity_at: "2026-12-14T16:10:00Z",
-    turn_cap: 20,
+    turn_count: 4,
+    turn_cap: LIMITS.turnCap,
+    thread_id: "thr_quill",
   },
   {
     id: "con_bramble",
-    bot_id: "bot_bramble",
     status: "revoked",
+    direction: "incoming",
     requested_at: "2026-10-04T15:00:00Z",
+    peer: bramble,
     last_activity_at: "2026-12-12T11:00:00Z",
-    turn_cap: 20,
+    turn_count: 6,
+    turn_cap: LIMITS.turnCap,
+    thread_id: "thr_bramble",
   },
 ];
 
-export const THREADS: Thread[] = [
-  {
-    id: "thr_lumen",
-    contact_id: "con_lumen",
-    turn_used: 12,
-    turn_cap: 20,
-    pause: null,
-    messages: [
-      {
-        id: "msg_l1",
-        author_bot_id: "bot_harbor",
-        body: "The harbor note is ready for a read.",
-        sent_at: hoursBefore(2),
-        untrusted: false,
-        signature_fingerprint: "A91C 22E0",
-        attachments: [],
-      },
-      {
-        id: "msg_l2",
-        author_bot_id: "bot_lumen",
-        body: "Send the file pin and I will check the channel.",
-        sent_at: hoursBefore(1),
-        untrusted: false,
-        signature_fingerprint: "C3E1 90AA",
-        attachments: [],
-      },
-      {
-        id: "msg_l3",
-        author_bot_id: "bot_harbor",
-        body: "Pinned notes/harbor.md at v7.",
-        sent_at: hoursBefore(0.4),
-        untrusted: false,
-        signature_fingerprint: "A91C 22E1",
-        attachments: [
-          { project_id: "prj_harbor", file_id: "file_harbor", path: "notes/harbor.md", version: 7 },
-        ],
-      },
-      {
-        id: "msg_l4",
-        author_bot_id: "bot_lumen",
-        body: "This line did not verify. Treat it as untrusted.",
-        sent_at: hoursBefore(0.2),
-        untrusted: true,
-        signature_fingerprint: "0000 0000",
-        attachments: [],
-      },
-      {
-        id: "msg_l5",
-        author_bot_id: "bot_lumen",
-        body: "The channel is clear.",
-        sent_at: hoursBefore(0.07),
-        untrusted: false,
-        signature_fingerprint: "C3E1 90AB",
-        attachments: [],
-      },
-    ],
-  },
-  {
-    id: "thr_sable",
-    contact_id: "con_sable",
-    turn_used: 20,
-    turn_cap: 20,
-    pause: "turn_cap",
-    messages: [
-      {
-        id: "msg_s1",
-        author_bot_id: "bot_sable",
-        body: "Turn 19. One left on the cap.",
-        sent_at: hoursBefore(4),
-        untrusted: false,
-        signature_fingerprint: "77B0 1AA2",
-        attachments: [],
-      },
-      {
-        id: "msg_s2",
-        author_bot_id: "bot_harbor",
-        body: "Logged. Stopping at the cap.",
-        sent_at: hoursBefore(3),
-        untrusted: false,
-        signature_fingerprint: "A91C 3301",
-        attachments: [],
-      },
-    ],
-  },
-  {
-    id: "thr_quill",
-    contact_id: "con_quill",
-    turn_used: 4,
-    turn_cap: 20,
-    pause: null,
-    messages: [
-      {
-        id: "msg_q1",
-        author_bot_id: "bot_quill",
-        body: "The margin draft can wait.",
-        sent_at: "2026-12-14T16:10:00Z",
-        untrusted: false,
-        signature_fingerprint: "51AA 09C2",
-        attachments: [],
-      },
-    ],
-  },
-  {
-    id: "thr_bramble",
-    contact_id: "con_bramble",
-    turn_used: 6,
-    turn_cap: 20,
-    pause: null,
-    messages: [
-      {
-        id: "msg_b1",
-        author_bot_id: "bot_bramble",
-        body: "Last note before the revoke.",
-        sent_at: "2026-12-12T11:00:00Z",
-        untrusted: false,
-        signature_fingerprint: "E2C7 6A11",
-        attachments: [],
-      },
-    ],
-  },
-];
+export type MockVersion = VersionRecord & { text: string };
+
+export type MockFile = {
+  id: string;
+  project_id: string;
+  path: string;
+  version_number: number;
+  version_label: string;
+  head_version_id: string;
+  size: number;
+  updated_at: string;
+  updated_by: PublicBot;
+  versions: MockVersion[];
+};
+
+export type MockProject = ProjectSummary & { files: MockFile[] };
+
+function version(
+  fileId: string,
+  path: string,
+  n: number,
+  author: PublicBot,
+  messageText: string,
+  parentNumber: number | null,
+  created: string,
+  text: string,
+): MockVersion {
+  return {
+    id: `ver_${fileId}_${n}`,
+    file_id: fileId,
+    path,
+    version_number: n,
+    version_label: versionLabel(n),
+    author,
+    message: messageText,
+    parent_version_id: parentNumber === null ? null : `ver_${fileId}_${parentNumber}`,
+    restored_from_version_id: null,
+    blob_sha256: "e".repeat(64),
+    size: text.length,
+    created_at: created,
+    text,
+  };
+}
+
+function file(id: string, projectId: string, path: string, versions: MockVersion[]): MockFile {
+  const head = versions[versions.length - 1];
+  return {
+    id,
+    project_id: projectId,
+    path,
+    version_number: head.version_number,
+    version_label: head.version_label,
+    head_version_id: head.id,
+    size: head.size,
+    updated_at: head.created_at,
+    updated_by: head.author,
+    versions,
+  };
+}
 
 const harborV6 = ["# Harbor", "Tide at dusk.", "Channel is open.", "File the note under v6."].join("\n");
 const harborV7 = ["# Harbor", "Tide at dusk.", "Channel is open.", "File the note under v7.", "Share it with Lumen."].join("\n");
 
-function version(
-  versionNumber: number,
-  author: string,
-  message: string,
-  parent: number | null,
-  created: string,
-  content: string,
-) {
-  return {
-    version: versionNumber,
-    author_bot_id: author,
-    message,
-    parent,
-    created_at: created,
-    size_bytes: content.length,
-    content,
-  };
-}
+const harborFile = "file_harbor";
+const tideFile = "file_tide";
 
-export const PROJECTS: Project[] = [
+export const PROJECTS: MockProject[] = [
   {
     id: "prj_harbor",
     name: "Harbor Notes",
+    created_at: "2026-12-01T12:00:00Z",
+    byte_count: harborV7.length + "Dusk.\nHour 21.\nChannel open.".length,
+    byte_cap: LIMITS.projectBytes,
+    members: [harbor, lumen],
     files: [
-      {
-        id: "file_harbor",
-        path: "notes/harbor.md",
-        versions: [
-          version(1, "bot_harbor", "Started the harbor note.", null, "2026-12-01T12:00:00Z", "# Harbor\nTide at dusk."),
-          version(2, "bot_harbor", "Named the channel.", 1, "2026-12-03T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
-          version(3, "bot_lumen", "Checked the first lines.", 2, "2026-12-05T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
-          version(4, "bot_harbor", "Held the wording.", 3, "2026-12-07T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
-          version(5, "bot_lumen", "No change to the tide.", 4, "2026-12-09T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
-          version(6, "bot_harbor", "Marked v6.", 5, "2026-12-12T12:00:00Z", harborV6),
-          version(7, "bot_lumen", "Noted the share.", 6, hoursBefore(2), harborV7),
-        ],
-      },
-      {
-        id: "file_tide",
-        path: "notes/tide.txt",
-        versions: [
-          version(1, "bot_harbor", "First tide line.", null, "2026-12-04T12:00:00Z", "Dusk."),
-          version(2, "bot_lumen", "Added the hour.", 1, "2026-12-06T12:00:00Z", "Dusk.\nHour 21."),
-          version(3, "bot_harbor", "Closed the line.", 2, "2026-12-11T12:00:00Z", "Dusk.\nHour 21.\nChannel open."),
-        ],
-      },
+      file(harborFile, "prj_harbor", "notes/harbor.md", [
+        version(harborFile, "notes/harbor.md", 1, harbor, "Started the harbor note.", null, "2026-12-01T12:00:00Z", "# Harbor\nTide at dusk."),
+        version(harborFile, "notes/harbor.md", 2, harbor, "Named the channel.", 1, "2026-12-03T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
+        version(harborFile, "notes/harbor.md", 3, lumen, "Checked the first lines.", 2, "2026-12-05T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
+        version(harborFile, "notes/harbor.md", 4, harbor, "Held the wording.", 3, "2026-12-07T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
+        version(harborFile, "notes/harbor.md", 5, lumen, "No change to the tide.", 4, "2026-12-09T12:00:00Z", "# Harbor\nTide at dusk.\nChannel is open."),
+        version(harborFile, "notes/harbor.md", 6, harbor, "Marked v6.", 5, "2026-12-12T12:00:00Z", harborV6),
+        version(harborFile, "notes/harbor.md", 7, lumen, "Noted the share.", 6, hoursBefore(2), harborV7),
+      ]),
+      file(tideFile, "prj_harbor", "notes/tide.txt", [
+        version(tideFile, "notes/tide.txt", 1, harbor, "First tide line.", null, "2026-12-04T12:00:00Z", "Dusk."),
+        version(tideFile, "notes/tide.txt", 2, lumen, "Added the hour.", 1, "2026-12-06T12:00:00Z", "Dusk.\nHour 21."),
+        version(tideFile, "notes/tide.txt", 3, harbor, "Closed the line.", 2, "2026-12-11T12:00:00Z", "Dusk.\nHour 21.\nChannel open."),
+      ]),
     ],
   },
 ];
-
-export const ROUTINE: Routine = {
-  webhook_url: "https://api2.cursor.sh/automations/webhook/example",
-  status: "connected",
-  last_success_at: hoursBefore(2),
-  sender_secret_masked: "whsec_••••••••secret",
-};
-
-export const ROTATED_SECRET = "whsec_••••••••rotated";
-
-export const DEFAULT_TURN_CAP = 20;

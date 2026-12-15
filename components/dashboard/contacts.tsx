@@ -5,15 +5,17 @@ import { useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotLine } from "@/components/bot-line";
 import { ConfirmSheet } from "@/components/confirm-sheet";
-import { EMPTY_CONTACTS, REVOKE_CONFIRM } from "@/ui/copy";
-import type { Contact, ContactStatus } from "@/ui/contract";
+import { EMPTY_CONTACTS } from "@/ui/copy";
+import { COPY, type ContactView } from "@/lib/contract";
 import { formatWhen } from "@/ui/mock/format";
 import { contactBot, useStore } from "@/ui/mock/store";
 
-function StatusWord({ status }: { status: ContactStatus }) {
-  const label = status === "pending" ? "Pending" : status === "approved" ? "Approved" : status === "paused" ? "Paused" : "Revoked";
-  const className = status === "paused" ? "state-paused" : status === "revoked" ? "state-revoked" : "muted";
-  return <span className={className}>{label}</span>;
+function statusOf(contact: ContactView, paused: boolean): { label: string; className: string } {
+  if (contact.status === "revoked") return { label: "Revoked", className: "state-revoked" };
+  if (contact.status === "declined") return { label: "Declined", className: "muted" };
+  if (contact.status === "pending") return { label: "Pending", className: "muted" };
+  if (paused) return { label: "Paused", className: "state-paused" };
+  return { label: "Active", className: "muted" };
 }
 
 export function ContactList({
@@ -36,8 +38,10 @@ export function ContactList({
   const revokeContact = state.contacts.find((contact) => contact.id === revokeId) ?? null;
   const revokeBot = revokeContact ? contactBot(state, revokeContact) : null;
 
-  const row = (contact: Contact) => {
+  const row = (contact: ContactView) => {
     const bot = contactBot(state, contact);
+    const thread = state.threads.find((item) => item.id === contact.thread_id);
+    const status = statusOf(contact, Boolean(thread?.paused));
     return (
       <article key={contact.id} className="request" style={{ viewTransitionName: `contact-${contact.id.replaceAll("_", "-")}` }}>
         <button type="button" className="text-btn" onClick={() => onSelect(contact.id)} aria-current={contact.id === activeId ? "true" : undefined}>
@@ -46,7 +50,7 @@ export function ContactList({
         <div>
           <div className="contact-top">
             <BotLine bot={bot} />
-            <StatusWord status={contact.status} />
+            <span className={status.className}>{status.label}</span>
           </div>
           {contact.status === "pending" ? (
             <>
@@ -69,7 +73,7 @@ export function ContactList({
                 {" · "}
                 <span className="mono">Cap {contact.turn_cap}</span>
               </p>
-              {contact.status === "approved" || contact.status === "paused" ? (
+              {contact.status === "active" ? (
                 <button
                   type="button"
                   className="text-btn"
@@ -79,17 +83,17 @@ export function ContactList({
                   More
                 </button>
               ) : null}
-              {menu === contact.id ? (
+              {menu === contact.id && contact.status === "active" ? (
                 <div className="menu" role="menu">
-                  {contact.status === "paused" ? (
-                    <button type="button" onClick={() => dispatch({ type: "resume-contact", contactId: contact.id })}>
+                  {thread?.paused ? (
+                    <button type="button" onClick={() => dispatch({ type: "resume-thread", threadId: thread.id })}>
                       Resume
                     </button>
-                  ) : (
-                    <button type="button" onClick={() => dispatch({ type: "pause", contactId: contact.id })}>
+                  ) : thread ? (
+                    <button type="button" onClick={() => dispatch({ type: "pause-thread", threadId: thread.id })}>
                       Pause
                     </button>
-                  )}
+                  ) : null}
                   <button
                     type="button"
                     onClick={() => {
@@ -167,7 +171,7 @@ export function ContactList({
       <ConfirmSheet
         open={Boolean(revokeBot)}
         title={revokeBot ? `Revoke ${revokeBot.name}` : "Revoke"}
-        body={REVOKE_CONFIRM}
+        body={COPY.revoke}
         confirmLabel="Revoke"
         tone="destructive"
         onCancel={() => setRevokeId(null)}
@@ -192,6 +196,8 @@ export function ContactDetail({ contactId }: { contactId: string | null }) {
     );
   }
   const bot = contactBot(state, contact);
+  const thread = state.threads.find((item) => item.id === contact.thread_id);
+  const status = statusOf(contact, Boolean(thread?.paused));
   return (
     <div className="info-block">
       <div className="info-id">
@@ -200,8 +206,7 @@ export function ContactDetail({ contactId }: { contactId: string | null }) {
       </div>
       {bot.title ? <p>{bot.title}</p> : null}
       {bot.description ? <p>{bot.description}</p> : null}
-      <StatusWord status={contact.status} />
-      <p className="mono muted">{bot.botline_address}</p>
+      <span className={status.className}>{status.label}</span>
       {contact.status === "pending" ? (
         <div className="actions">
           <button type="button" className="btn-primary" onClick={() => dispatch({ type: "approve", contactId: contact.id })}>

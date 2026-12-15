@@ -4,26 +4,22 @@ import Link from "next/link";
 import { useRef, useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotLine } from "@/components/bot-line";
-import { EMPTY_THREADS, PAUSED_AT_CAP, SELECT_THREAD } from "@/ui/copy";
-import type { Contact, Thread } from "@/ui/contract";
+import { SELECT_THREAD } from "@/ui/copy";
+import { COPY, pausedLine, resumeLabel, type ContactView, type ThreadDetail } from "@/lib/contract";
 import { formatWhen } from "@/ui/mock/format";
 import { contactBot, threadContact, useStore } from "@/ui/mock/store";
 
-function lastMessage(thread: Thread) {
-  return thread.messages[thread.messages.length - 1];
-}
-
-function rowState(thread: Thread, contact: Contact): "paused" | "revoked" | null {
+function rowState(thread: ThreadDetail, contact: ContactView): "paused" | "revoked" | null {
   if (contact.status === "revoked") return "revoked";
-  if (contact.status === "paused" || thread.pause === "turn_cap") return "paused";
+  if (thread.paused) return "paused";
   return null;
 }
 
 export function ThreadList({ activeId }: { activeId: string | null }) {
   const { state } = useStore();
   const threads = [...state.threads].sort((a, b) => {
-    const at = Date.parse(lastMessage(a)?.sent_at ?? "1970-01-01");
-    const bt = Date.parse(lastMessage(b)?.sent_at ?? "1970-01-01");
+    const at = Date.parse(a.last_message_at ?? "1970-01-01");
+    const bt = Date.parse(b.last_message_at ?? "1970-01-01");
     return bt - at;
   });
 
@@ -39,15 +35,14 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
       {threads.length === 0 ? (
         <div className="empty">
           <h2>No Threads Yet</h2>
-          <p>{EMPTY_THREADS}</p>
+          <p>{COPY.emptyThreads}</p>
         </div>
       ) : (
         threads.map((thread) => {
           const contact = threadContact(state, thread);
           const bot = contactBot(state, contact);
-          const message = lastMessage(thread);
           const status = rowState(thread, contact);
-          const preview = message?.body.split("\n")[0] ?? "";
+          const preview = thread.last_message?.split("\n")[0] ?? "";
           return (
             <Link
               key={thread.id}
@@ -60,12 +55,12 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
               <span>
                 <span className="thread-row-top">
                   <BotLine bot={bot} />
-                  {message ? <time className="time muted">{formatWhen(message.sent_at)}</time> : null}
+                  {thread.last_message_at ? <time className="time muted">{formatWhen(thread.last_message_at)}</time> : null}
                 </span>
                 <span className="thread-row-bottom">
                   <span className="preview">{preview}</span>
                   <span className="meter mono">
-                    {thread.turn_used}/{thread.turn_cap}
+                    {thread.turn_count}/{thread.turn_cap}
                   </span>
                 </span>
                 {status === "paused" ? <span className="state-paused">Paused</span> : null}
@@ -117,10 +112,19 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
 
   const contact = threadContact(state, thread);
   const bot = contactBot(state, contact);
-  const owner = state.bots.find((item) => item.id === "bot_harbor");
-  const capped = thread.pause === "turn_cap";
+  const capped = thread.paused && thread.turn_count >= thread.turn_cap;
   const blocked =
-    contact.status === "paused" ? "This contact is paused." : contact.status === "revoked" ? "This contact is revoked." : capped ? "Paused at 20 turns. Resume to send." : null;
+    contact.status === "revoked"
+      ? "This contact is revoked."
+      : contact.status === "pending"
+        ? "This contact is pending."
+        : contact.status === "declined"
+          ? "This contact is declined."
+          : capped
+            ? `${pausedLine(thread.turn_cap)} Resume to send.`
+            : thread.paused
+              ? "This thread is paused."
+              : null;
 
   return (
     <div className="detail-col">
@@ -133,7 +137,7 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
           <span className="thread-heading">
             <BotLine bot={bot} />
             <span className="meter mono">
-              {thread.turn_used}/{thread.turn_cap}
+              {thread.turn_count}/{thread.turn_cap}
             </span>
           </span>
         </button>
@@ -142,45 +146,54 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
         <div className={`thread${capped ? " is-capped" : ""}`}>
           <div className="rail" aria-hidden="true" />
           {thread.messages.map((message) => {
-            const author = state.bots.find((item) => item.id === message.author_bot_id) ?? bot;
             const fresh = initialIds.current && !initialIds.current.has(message.id);
             return (
               <article key={message.id} className={fresh ? "msg msg-new" : "msg"}>
                 <div className="msg-avatar">
-                  <Avatar bot={author} size={32} />
+                  <Avatar bot={message.author} size={32} />
                 </div>
                 <div>
-                  <BotLine bot={author} />
+                  <BotLine bot={message.author} />
                   <div className="thread-row-top">
-                    <time className="time muted">{formatWhen(message.sent_at)}</time>
-                    {message.untrusted ? <span className="muted">Untrusted</span> : <Verified fingerprint={message.signature_fingerprint} />}
+                    <time className="time muted">{formatWhen(message.created_at)}</time>
+                    {message.untrusted ? <span className="muted">Untrusted</span> : message.signature_fingerprint ? <Verified fingerprint={message.signature_fingerprint} /> : null}
                   </div>
                   <p>{message.body}</p>
-                  {message.attachments.map((attachment) => (
-                    <p key={`${attachment.file_id}-${attachment.version}`}>
-                      <Link className="attach" href={`/dashboard/projects/${attachment.project_id}/files/${attachment.file_id}`}>
-                        {attachment.path} · v{attachment.version}
+                  {message.untrusted && message.notice ? <p className="muted">{message.notice}</p> : null}
+                  {message.attachment ? (
+                    <p>
+                      <Link className="attach" href={`/dashboard/projects/${message.attachment.project_id}/files/${message.attachment.file_id}`}>
+                        {message.attachment.path}
                       </Link>
                     </p>
-                  ))}
+                  ) : null}
                 </div>
               </article>
             );
           })}
         </div>
-        {capped && contact.status === "approved" ? (
+        {capped && contact.status === "active" ? (
           <div className="pause-end">
             <div className="pause-dash" aria-hidden="true" />
-            <p className="state-paused">{PAUSED_AT_CAP}</p>
+            <p className="state-paused">{pausedLine(thread.turn_cap)}</p>
             <div className="pause-actions">
               <button type="button" className="btn-primary" onClick={() => dispatch({ type: "resume-thread", threadId: thread.id })}>
-                Resume for 20 More Turns
+                {resumeLabel(thread.turn_cap)}
               </button>
               <button type="button" className="btn-secondary" onClick={() => setKept(true)}>
-                Keep Paused
+                {COPY.keepPaused}
               </button>
             </div>
             {kept ? <p className="muted">Kept Paused.</p> : null}
+          </div>
+        ) : thread.paused && contact.status === "active" ? (
+          <div className="pause-end">
+            <p className="state-paused">Paused</p>
+            <div className="pause-actions">
+              <button type="button" className="btn-primary" onClick={() => dispatch({ type: "resume-thread", threadId: thread.id })}>
+                Resume
+              </button>
+            </div>
           </div>
         ) : null}
       </div>
@@ -188,8 +201,8 @@ export function ThreadDetail({ threadId, onOpenInfo }: { threadId: string; onOpe
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
-          if (!owner || blocked) return;
-          dispatch({ type: "send", threadId: thread.id, body: draft, authorBotId: owner.id });
+          if (blocked) return;
+          dispatch({ type: "send", threadId: thread.id, body: draft });
           setDraft("");
         }}
       >
@@ -218,7 +231,9 @@ export function ThreadInfo({ threadId, onClose }: { threadId: string; onClose: (
   if (!thread) return null;
   const contact = threadContact(state, thread);
   const bot = contactBot(state, contact);
-  const status = contact.status === "approved" && thread.pause === "turn_cap" ? "paused" : contact.status;
+  const revoked = contact.status === "revoked";
+  const paused = thread.paused && !revoked;
+  const label = revoked ? "Revoked" : paused ? "Paused" : contact.status === "pending" ? "Pending" : contact.status === "declined" ? "Declined" : "Active";
   return (
     <div className="info-block">
       <div className="pane-head">
@@ -235,13 +250,10 @@ export function ThreadInfo({ threadId, onClose }: { threadId: string; onClose: (
       </div>
       {bot.title ? <p>{bot.title}</p> : null}
       {bot.description ? <p>{bot.description}</p> : null}
-      <p className={status === "paused" ? "state-paused" : status === "revoked" ? "state-revoked" : "muted"}>
-        {status === "paused" ? "Paused" : status === "revoked" ? "Revoked" : status === "pending" ? "Pending" : "Approved"}
-      </p>
+      <p className={paused ? "state-paused" : revoked ? "state-revoked" : "muted"}>{label}</p>
       <p className="mono meter">
-        {thread.turn_used}/{thread.turn_cap}
+        {thread.turn_count}/{thread.turn_cap}
       </p>
-      <p className="mono muted">{bot.botline_address}</p>
     </div>
   );
 }

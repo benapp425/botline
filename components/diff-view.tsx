@@ -1,8 +1,9 @@
-import { lineDiff, toSplitRows, type UniLine } from "@/ui/mock/format";
+import type { DiffLine } from "@/lib/contract";
+import { lineDiff, toSplitRows } from "@/ui/mock/format";
 
-function gutter(type: UniLine["type"] | "empty") {
-  if (type === "add") return "+";
-  if (type === "del") return "−";
+function gutter(kind: DiffLine["kind"] | "empty") {
+  if (kind === "add") return "+";
+  if (kind === "del") return "−";
   return " ";
 }
 
@@ -15,8 +16,8 @@ export function DiffView({ before, after, fromLabel, toLabel }: { before: string
         <div>
           <p className="muted mono" style={{ margin: "8px 12px" }}>{fromLabel}</p>
           {rows.map((row, index) => (
-            <div key={`l-${index}`} className={`split-line ${row.left.type === "empty" ? "" : row.left.type}`}>
-              <span className="gutter">{gutter(row.left.type === "empty" ? "empty" : row.left.type)}</span>
+            <div key={`l-${index}`} className={`split-line ${row.left.kind === "empty" ? "" : row.left.kind}`}>
+              <span className="gutter">{gutter(row.left.kind === "empty" ? "empty" : row.left.kind)}</span>
               <span>{row.left.text || " "}</span>
             </div>
           ))}
@@ -24,8 +25,8 @@ export function DiffView({ before, after, fromLabel, toLabel }: { before: string
         <div>
           <p className="muted mono" style={{ margin: "8px 12px" }}>{toLabel}</p>
           {rows.map((row, index) => (
-            <div key={`r-${index}`} className={`split-line ${row.right.type === "empty" ? "" : row.right.type}`}>
-              <span className="gutter">{gutter(row.right.type === "empty" ? "empty" : row.right.type)}</span>
+            <div key={`r-${index}`} className={`split-line ${row.right.kind === "empty" ? "" : row.right.kind}`}>
+              <span className="gutter">{gutter(row.right.kind === "empty" ? "empty" : row.right.kind)}</span>
               <span>{row.right.text || " "}</span>
             </div>
           ))}
@@ -34,8 +35,8 @@ export function DiffView({ before, after, fromLabel, toLabel }: { before: string
       <div className="diff-unified">
         <p className="muted mono" style={{ margin: "8px 12px" }}>{fromLabel} → {toLabel}</p>
         {lines.map((line, index) => (
-          <div key={`u-${index}`} className={`diff-line ${line.type === "context" ? "" : line.type}`}>
-            <span className="gutter">{gutter(line.type)}</span>
+          <div key={`u-${index}`} className={`diff-line ${line.kind === "context" ? "" : line.kind}`}>
+            <span className="gutter">{gutter(line.kind)}</span>
             <span>{line.text || " "}</span>
           </div>
         ))}

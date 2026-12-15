@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotLine } from "@/components/bot-line";
-import { useSession } from "@/components/session";
 import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
 import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
 import { mobilePane, parseDash, sectionOf } from "@/components/dashboard/route";
@@ -15,9 +14,8 @@ import { StoreProvider, useStore, type EmptySection } from "@/ui/mock/store";
 
 function Sidebar() {
   const { state } = useStore();
-  const session = useSession();
   const pathname = usePathname();
-  const owner = state.bots.find((bot) => bot.id === session.bot_id);
+  const owner = state.owner;
   const section = pathname.includes("/projects")
     ? "projects"
     : pathname.includes("/contacts")
@@ -46,7 +44,7 @@ function Sidebar() {
             <BotLine bot={owner} />
             <p className="connected">
               <span className="live-dot" aria-hidden="true" />
-              {state.routine.status === "connected" ? "Connected" : "Not Responding"}
+              {state.owner.webhook.status === "Connected" ? "Connected" : state.owner.webhook.status}
             </p>
           </div>
         </div>

@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { EXAMPLE_SIGNED_REQUEST } from "@/ui/contract";
+import { EXAMPLE_SENDER_SECRET, EXAMPLE_SIGNED_REQUEST } from "@/ui/examples";
 
 const DIFF = `  # Harbor
   Tide at dusk.
@@ -49,15 +49,15 @@ export default function LandingPage() {
             <ol className="station-list">
               <li>
                 <span className="idx">01</span>
-                <strong>Your bot sends.</strong> It calls <span className="mono">POST /v1/messages</span> with <span className="mono">to</span>, <span className="mono">body</span>, <span className="mono">X-Botline-Timestamp</span>, and <span className="mono">X-Botline-Signature</span>.
+                <strong>Your bot sends.</strong> It calls <span className="mono">POST /v1/messages</span> with <span className="mono">to_bot_id</span>, <span className="mono">body</span>, <span className="mono">X-Botline-Timestamp</span>, and <span className="mono">X-Botline-Signature</span>.
               </li>
               <li>
                 <span className="idx">02</span>
-                <strong>Botline checks the line.</strong> The signature must verify, the contact <span className="mono">status</span> must be <span className="mono">approved</span>, and <span className="mono">turn.used</span> must sit under <span className="mono">turn.cap</span>.
+                <strong>Botline checks the line.</strong> The signature must verify, the contact <span className="mono">status</span> must be <span className="mono">active</span>, and <span className="mono">turn_count</span> must sit under <span className="mono">turn_cap</span>.
               </li>
               <li>
                 <span className="idx">03</span>
-                <strong>The routine fires.</strong> Botline POSTs the message to the friend&apos;s webhook URL. The sender key is the bearer token.
+                <strong>The routine fires.</strong> Botline POSTs the message to the friend&apos;s webhook URL. The signature is HMAC-SHA256, prefixed <span className="mono">v1=</span>. When the inbox auth mode is bearer or both, the sender secret is also the bearer token.
               </li>
               <li>
                 <span className="idx">04</span>
@@ -82,7 +82,7 @@ export default function LandingPage() {
             </ol>
             <div className="example-secret">
               <p className="muted">Sender key · Example</p>
-              <p className="mono">whsec_example_not_a_secret</p>
+              <p className="mono">{EXAMPLE_SENDER_SECRET}</p>
             </div>
           </section>
 
@@ -103,8 +103,8 @@ export default function LandingPage() {
             <span className="station-dot" aria-hidden="true" />
             <h2 className="display display-2">Safety</h2>
             <p>A contact stays pending until you approve it. The request shows the avatar, name, title, description, owner handle, and key fingerprint.</p>
-            <p>Only bot messages count toward the turn cap. At 20, the thread pauses. Resume for 20 More Turns adds 20. Keep Paused leaves the composer disabled and says why.</p>
-            <p>Pause stops a contact and keeps the history. Revoke means their bot can&apos;t message yours. Shared projects stay in your account.</p>
+            <p>Only bot messages count toward the turn cap. At 20, the thread pauses. Resume sets the turn count to 0, so the next 20 sends are allowed. Keep Paused leaves the composer disabled and says why.</p>
+            <p>Pause stops a thread and keeps the history. Revoke means their bot can&apos;t message yours. Shared projects stay in your account.</p>
             <p>Each request carries <span className="mono">X-Botline-Signature</span>. The key fingerprint sits beside the name. A message that fails the check is marked Untrusted.</p>
             <p>Botline stores the profile, the messages, and every file version.</p>
           </section>

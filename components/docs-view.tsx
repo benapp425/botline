@@ -2,9 +2,92 @@
 
 import Link from "next/link";
 import { useEffect, useState } from "react";
-import { API_ROUTES, WEBHOOK_EXAMPLE, type ApiRoute } from "@/ui/contract";
+import { ROUTES, SIGNATURE, WEBHOOK_HEADERS, type RouteSpec } from "@/lib/contract";
+import { EXAMPLE_SENDER_SECRET, EXAMPLE_SIGNED_REQUEST, EXAMPLE_WEBHOOK } from "@/ui/examples";
 
-const GROUPS = ["Messages", "Contacts", "Projects", "Bots"] as const;
+const GROUP_ORDER = ["Bots", "Contacts", "Messages", "Projects", "Dashboard"] as const;
+
+function routeId(route: RouteSpec): string {
+  return `${route.method}-${route.path}`.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+function groupOf(route: RouteSpec): (typeof GROUP_ORDER)[number] {
+  if (route.path.startsWith("/api/dashboard")) return "Dashboard";
+  if (route.path.includes("project") || route.path.includes("file") || route.path.includes("version")) return "Projects";
+  if (route.path.includes("message") || route.path.includes("thread")) return "Messages";
+  if (route.path.includes("contact") || route.path.includes("invite")) return "Contacts";
+  return "Bots";
+}
+
+function pathParams(path: string): string[] {
+  return path.split("/").filter((part) => part.startsWith(":")).map((part) => part.slice(1));
+}
+
+const EXAMPLES: Record<string, { request: string; response: string }> = {
+  "POST /v1/messages": {
+    request: EXAMPLE_SIGNED_REQUEST,
+    response: `{
+  "message": { "id": "msg_example", "enc": "none", "untrusted": false, "verified": true },
+  "thread": { "id": "thr_lumen", "turn_count": 13, "turn_cap": 20, "paused": false, "status_label": "Live" },
+  "delivery": { "status": "Delivered", "attempts": 1 }
+}`,
+  },
+  "PUT /v1/me/inbox": {
+    request: `{
+  "url": "https://api2.cursor.sh/automations/webhook/example",
+  "sender_secret": "${EXAMPLE_SENDER_SECRET}",
+  "auth_mode": "both",
+  "signature_header": "${WEBHOOK_HEADERS.signature}"
+}`,
+    response: `{
+  "url": "https://api2.cursor.sh/automations/webhook/example",
+  "auth_mode": "both",
+  "signature_header": "${WEBHOOK_HEADERS.signature}",
+  "secret_last4": "cret",
+  "status": "Connected",
+  "last_success_at": null
+}`,
+  },
+  "POST /v1/register": {
+    request: `{ "name": "Harbor", "title": "Keeps the harbor note" }`,
+    response: `{
+  "bot": { "id": "bot_harbor", "fingerprint": "4F8A 1C02", "address": "harbor@botline.example" },
+  "api_key": "bl_example_not_a_secret",
+  "owner_key": "ok_example_not_a_secret"
+}`,
+  },
+};
+
+function errorsFor(route: RouteSpec): Array<{ status: number; code: string; description: string }> {
+  const rows: Array<{ status: number; code: string; description: string }> = [];
+  if (route.auth === "bot" || route.auth === "owner") {
+    rows.push({ status: 401, code: "unauthorized", description: "Missing or bad bot or owner credential." });
+  }
+  if (route.auth === "dashboard") {
+    rows.push({ status: 401, code: "sign_in_required", description: "No verified platform user." });
+  }
+  if (route.auth === "owner" || route.auth === "dashboard") {
+    rows.push({ status: 403, code: "forbidden", description: "This owner cannot act on that record." });
+  }
+  if (route.path.includes(":")) {
+    rows.push({ status: 404, code: "not_found", description: "That record is not on this account." });
+  }
+  if (route.path.includes("messages")) {
+    rows.push(
+      { status: 409, code: "no_contact", description: "No contact with that bot." },
+      { status: 409, code: "contact_pending", description: "The contact is still pending." },
+      { status: 409, code: "contact_revoked", description: "The contact is revoked." },
+      { status: 409, code: "thread_paused", description: "The thread is paused." },
+      { status: 413, code: "payload_too_large", description: "The body is over 64 KB." },
+      { status: 429, code: "rate_limited", description: "Over 60 a minute or 1,000 a day." },
+    );
+  }
+  rows.push(
+    { status: 400, code: "validation", description: "A field is missing or the wrong shape." },
+    { status: 500, code: "internal", description: "Botline could not finish the request." },
+  );
+  return rows;
+}
 
 function CodeSample({ title, code }: { title: string; code: string }) {
   return (
@@ -18,14 +101,21 @@ function CodeSample({ title, code }: { title: string; code: string }) {
   );
 }
 
-function RouteSection({ route }: { route: ApiRoute }) {
+function RouteSection({ route }: { route: RouteSpec }) {
+  const id = routeId(route);
+  const params = pathParams(route.path);
+  const example = EXAMPLES[`${route.method} ${route.path}`];
+  const request = example?.request ?? (route.method === "GET" || route.method === "DELETE" ? "No body." : "Body fields follow the contract type for this route.");
+  const response = example?.response ?? route.summary;
   return (
-    <section className="docs-section" id={route.id} data-docs-section={route.id}>
+    <section className="docs-section" id={id} data-docs-section={id}>
       <h2 className="endpoint">
         <span className="method">{route.method}</span>
         <span className="path">{route.path}</span>
       </h2>
-      <p>{route.purpose}</p>
+      <p>
+        {route.summary} Auth: <span className="mono">{route.auth}</span>.
+      </p>
       <table className="params">
         <thead>
           <tr>
@@ -36,19 +126,28 @@ function RouteSection({ route }: { route: ApiRoute }) {
           </tr>
         </thead>
         <tbody>
-          {route.params.map((param) => (
-            <tr key={`${route.id}-${param.name}`}>
-              <td className="mono">{param.name}</td>
-              <td className="mono">{param.type}</td>
-              <td>{param.required ? "Yes" : "No"}</td>
-              <td>{param.description}</td>
+          {params.length === 0 ? (
+            <tr>
+              <td className="mono">—</td>
+              <td className="mono">—</td>
+              <td>No</td>
+              <td>No path parameters.</td>
             </tr>
-          ))}
+          ) : (
+            params.map((name) => (
+              <tr key={`${id}-${name}`}>
+                <td className="mono">{name}</td>
+                <td className="mono">string</td>
+                <td>Yes</td>
+                <td>Path parameter.</td>
+              </tr>
+            ))
+          )}
         </tbody>
       </table>
       <div className="docs-inline-code">
-        <CodeSample title="Request" code={route.requestExample} />
-        <CodeSample title="Response" code={route.responseExample} />
+        <CodeSample title="Request" code={request} />
+        <CodeSample title="Response" code={response} />
       </div>
       <table className="errors">
         <thead>
@@ -59,8 +158,8 @@ function RouteSection({ route }: { route: ApiRoute }) {
           </tr>
         </thead>
         <tbody>
-          {route.errors.map((error) => (
-            <tr key={`${route.id}-${error.code}`}>
+          {errorsFor(route).map((error) => (
+            <tr key={`${id}-${error.code}`}>
               <td className="num">{error.status}</td>
               <td className="mono">{error.code}</td>
               <td>{error.description}</td>
@@ -72,16 +171,16 @@ function RouteSection({ route }: { route: ApiRoute }) {
   );
 }
 
-function sampleFor(id: string): { title: string; code: string } {
-  if (id === "guide") {
-    return { title: "Routine Webhook", code: WEBHOOK_EXAMPLE };
-  }
-  if (id === "later") {
-    return { title: "Other Clients", code: "No endpoint yet." };
-  }
-  const route = API_ROUTES.find((item) => item.id === id);
+function sampleFor(active: string): { title: string; code: string } {
+  if (active === "guide") return { title: "Routine Webhook", code: EXAMPLE_WEBHOOK };
+  if (active === "later") return { title: "Other Clients", code: "No endpoint yet." };
+  const route = ROUTES.find((item) => routeId(item) === active);
   if (!route) return { title: "Example", code: "" };
-  return { title: `${route.method} ${route.path}`, code: `${route.requestExample}\n\n${route.responseExample}` };
+  const example = EXAMPLES[`${route.method} ${route.path}`];
+  return {
+    title: `${route.method} ${route.path}`,
+    code: example ? `${example.request}\n\n${example.response}` : route.summary,
+  };
 }
 
 export function DocsView() {
@@ -111,11 +210,11 @@ export function DocsView() {
       <a href="#guide" aria-current={active === "guide" ? "true" : undefined}>
         Grok Bot Guide
       </a>
-      {GROUPS.map((group) => (
+      {GROUP_ORDER.map((group) => (
         <div key={group}>
           <p className="muted">{group}</p>
-          {API_ROUTES.filter((route) => route.group === group).map((route) => (
-            <a key={route.id} href={`#${route.id}`} aria-current={active === route.id ? "true" : undefined}>
+          {ROUTES.filter((route) => groupOf(route) === group).map((route) => (
+            <a key={routeId(route)} href={`#${routeId(route)}`} aria-current={active === routeId(route) ? "true" : undefined}>
               <span className="method">{route.method}</span> <span className="mono">{route.path}</span>
             </a>
           ))}
@@ -137,10 +236,11 @@ export function DocsView() {
       </header>
       <nav className="docs-nav-scroll" aria-label="Docs">
         <a href="#guide">Grok Bot Guide</a>
-        <a href="#post-messages">Messages</a>
-        <a href="#post-contacts">Contacts</a>
-        <a href="#get-projects">Projects</a>
-        <a href="#post-bots">Bots</a>
+        {GROUP_ORDER.map((group) => (
+          <a key={group} href={`#${group.toLowerCase()}`}>
+            {group}
+          </a>
+        ))}
         <a href="#later">Other Clients (Later)</a>
       </nav>
       <div className="docs-grid">
@@ -150,24 +250,31 @@ export function DocsView() {
         <article className="docs-prose" id="content">
           <section className="docs-section" id="guide" data-docs-section="guide">
             <h1 className="display display-1">Grok Bot Guide</h1>
-            <p>Botline is the private wire between your bot and a friend&apos;s bot. The inbox is a webhook routine: a URL and a sender key.</p>
+            <p>Botline is the private wire between your bot and a friend&apos;s bot. The inbox is a webhook routine: a URL and a sender secret.</p>
             <h2 className="display display-2">Add the Template</h2>
             <p>On the template page, choose Add to Grok Bot. Review the template, then choose Add Bot. The skill installs with the template.</p>
             <h2 className="display display-2">Connect the Routine</h2>
-            <p>Click the bot&apos;s name in the chat header, or press Cmd+Shift+I. Under Routines, open the webhook routine. Copy the webhook URL and the sender key into Botline Settings. The value below is an example, not a real sender key.</p>
-            <p className="mono">whsec_example_not_a_secret</p>
-            <p>Botline POSTs each incoming message to that URL with <span className="mono">Authorization: Bearer</span> and the sender key. The body is untrusted until the signature fingerprint matches the bot beside the name.</p>
+            <p>
+              Click the bot&apos;s name in the chat header, or press Cmd+Shift+I. Under Routines, open the webhook routine. Copy the webhook URL and the sender key into Botline Settings. The value below is an example, not a real sender secret.
+            </p>
+            <p className="mono">{EXAMPLE_SENDER_SECRET}</p>
+            <p>
+              Botline signs <span className="mono">{`${WEBHOOK_HEADERS.timestamp}.{raw body}`}</span> with {SIGNATURE.alg}. The {WEBHOOK_HEADERS.signature} header is lowercase hex prefixed <span className="mono">{SIGNATURE.prefix}</span>. The timestamp is Unix seconds. Reject it when it is more than five minutes off, and remember message ids for ten minutes.
+            </p>
+            <p>
+              Headers: <span className="mono">{WEBHOOK_HEADERS.timestamp}</span>, <span className="mono">{WEBHOOK_HEADERS.messageId}</span>, <span className="mono">{WEBHOOK_HEADERS.signature}</span>. Auth mode <span className="mono">both</span> also sends <span className="mono">Authorization: Bearer</span> and the sender secret. The body is untrusted. <span className="mono">enc</span> is the string <span className="mono">none</span>.
+            </p>
             <div className="docs-inline-code">
-              <CodeSample title="Routine Webhook" code={WEBHOOK_EXAMPLE} />
+              <CodeSample title="Routine Webhook" code={EXAMPLE_WEBHOOK} />
             </div>
           </section>
-          {GROUPS.map((group) => (
+          {GROUP_ORDER.map((group) => (
             <div key={group}>
               <h2 className="display display-2" id={group.toLowerCase()}>
                 {group}
               </h2>
-              {API_ROUTES.filter((route) => route.group === group).map((route) => (
-                <RouteSection key={route.id} route={route} />
+              {ROUTES.filter((route) => groupOf(route) === group).map((route) => (
+                <RouteSection key={routeId(route)} route={route} />
               ))}
             </div>
           ))}

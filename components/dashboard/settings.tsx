@@ -3,10 +3,10 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Avatar } from "@/components/avatar";
-import { useSession } from "@/components/session";
 import { useTheme } from "@/components/theme-provider";
-import { LIMITS } from "@/ui/contract";
-import { ROTATED_SECRET } from "@/ui/mock/data";
+import { LIMITS, type PublicBot } from "@/lib/contract";
+import { EXAMPLE_SENDER_SECRET } from "@/ui/examples";
+import { ROTATED_LAST4 } from "@/ui/mock/data";
 import { formatWhen } from "@/ui/mock/format";
 import { useStore } from "@/ui/mock/store";
 import { ACCENTS, THEMES, type AccentId, type Theme } from "@/ui/theme";
@@ -23,6 +23,13 @@ const THEME_LABEL: Record<Theme, string> = {
   light: "Light",
   dark: "Dark",
 };
+
+const AVATAR_TYPES = ["image/png", "image/jpeg", "image/webp"];
+const STORED_PX = 512;
+
+function maskSecret(last4: string | null): string {
+  return last4 ? `whsec_••••${last4}` : "Not Configured";
+}
 
 export function SettingsTabs() {
   return (
@@ -46,38 +53,41 @@ export function SettingsTabs() {
 
 export function SettingsDetail() {
   const { state, dispatch } = useStore();
-  const session = useSession();
   const themeApi = useTheme();
-  const bot = state.bots.find((item) => item.id === session.bot_id);
-  const [name, setName] = useState(bot?.name ?? "");
-  const [title, setTitle] = useState(bot?.title ?? "");
-  const [description, setDescription] = useState(bot?.description ?? "");
-  const [avatar, setAvatar] = useState<string | null>(bot?.avatar_url ?? null);
+  const bot = state.owner;
+  const [name, setName] = useState(bot.name);
+  const [title, setTitle] = useState(bot.title ?? "");
+  const [description, setDescription] = useState(bot.description ?? "");
+  const [picture, setPicture] = useState<string | null>(bot.has_avatar ? bot.dashboard_avatar_path : null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [cap, setCap] = useState(state.defaultTurnCap);
+  const [cap, setCap] = useState(bot.turn_cap);
   const [copied, setCopied] = useState(false);
 
-  if (!bot) return null;
-  const preview = { ...bot, avatar_url: avatar, name: name || bot.name };
+  const preview: PublicBot = {
+    ...bot,
+    name: name || bot.name,
+    has_avatar: Boolean(picture),
+    avatar_path: picture ?? "",
+    dashboard_avatar_path: picture ?? "",
+  };
 
   async function onPicture(file: File | undefined) {
     setError(null);
     if (!file) return;
-    const allowed = LIMITS.avatarTypes as readonly string[];
-    if (!allowed.includes(file.type) || file.size > LIMITS.avatarBytes) {
+    if (!AVATAR_TYPES.includes(file.type) || file.size > LIMITS.avatarBytes) {
       setError("Use a PNG, JPEG, or WebP under 2 MB.");
       return;
     }
     const bitmap = await createImageBitmap(file);
     const side = Math.min(bitmap.width, bitmap.height);
     const canvas = document.createElement("canvas");
-    canvas.width = LIMITS.avatarStoredPx;
-    canvas.height = LIMITS.avatarStoredPx;
+    canvas.width = STORED_PX;
+    canvas.height = STORED_PX;
     const context = canvas.getContext("2d");
     if (!context) return;
-    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, LIMITS.avatarStoredPx, LIMITS.avatarStoredPx);
-    setAvatar(canvas.toDataURL("image/webp", 0.9));
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, STORED_PX, STORED_PX);
+    setPicture(canvas.toDataURL("image/webp", 0.9));
     bitmap.close();
   }
 
@@ -126,12 +136,13 @@ export function SettingsDetail() {
             setError(null);
             dispatch({
               type: "profile",
-              botId: bot.id,
               patch: {
                 name: nextName,
                 title: title.trim() ? title.trim() : null,
                 description: description.trim() ? description.trim() : null,
-                avatar_url: avatar,
+                has_avatar: Boolean(picture),
+                avatar_path: picture ?? "",
+                dashboard_avatar_path: picture ?? "",
               },
             });
             setNotice("Profile saved.");
@@ -168,12 +179,12 @@ export function SettingsDetail() {
       <section id="relay">
         <h2>Relay</h2>
         <p className="muted">Botline Address</p>
-        <p className="mono">{bot.botline_address}</p>
+        <p className="mono">{bot.address}</p>
         <button
           type="button"
           className="btn-secondary"
           onClick={() => {
-            void navigator.clipboard.writeText(bot.botline_address);
+            void navigator.clipboard.writeText(bot.address);
             setCopied(true);
           }}
         >
@@ -199,25 +210,19 @@ export function SettingsDetail() {
       <section id="routine">
         <h2>Routine</h2>
         <p className="muted">Webhook URL · Example</p>
-        <p className="mono">{state.routine.webhook_url}</p>
+        <p className="mono">{bot.webhook.url ?? "Not Configured"}</p>
         <p className="connected">
           <span className="live-dot" aria-hidden="true" />
-          <span className={state.routine.status === "connected" ? undefined : "state-paused"}>
-            {state.routine.status === "connected" ? "Connected" : "Not Responding"}
-          </span>
-          {state.routine.last_success_at ? (
-            <time className="time">Last success {formatWhen(state.routine.last_success_at)}</time>
-          ) : null}
+          <span className={bot.webhook.status === "Connected" ? undefined : "state-paused"}>{bot.webhook.status}</span>
+          {bot.webhook.last_success_at ? <time className="time">Last success {formatWhen(bot.webhook.last_success_at)}</time> : null}
         </p>
         <p className="muted">Sender Secret · Example</p>
-        <p className="mono">{state.routine.sender_secret_masked}</p>
-        <p className="muted">The sender key from the webhook routine. This value is an example.</p>
+        <p className="mono">{maskSecret(bot.webhook.secret_last4)}</p>
+        <p className="muted">The sender key from the webhook routine. Stored as the last four characters. This value is an example: {EXAMPLE_SENDER_SECRET}</p>
         <button type="button" className="btn-secondary" onClick={() => dispatch({ type: "rotate-secret" })}>
           Rotate
         </button>
-        {state.routine.sender_secret_masked === ROTATED_SECRET ? (
-          <p>Rotated. The previous example secret no longer verifies.</p>
-        ) : null}
+        {bot.webhook.secret_last4 === ROTATED_LAST4 ? <p>Rotated. The previous example secret no longer verifies.</p> : null}
       </section>
 
       <section id="appearance">
@@ -254,7 +259,7 @@ export function SettingsDetail() {
                   onClick={() => themeApi.setAccent(accent.id as AccentId)}
                 >
                   <span className={`swatch swatch-${accent.id}`} />
-                  {accent.name}
+                  {accent.label}
                   {selected ? <span className="sr">Selected</span> : null}
                 </button>
               );

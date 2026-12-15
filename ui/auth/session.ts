@@ -1,22 +1,33 @@
+import type { DashboardSession } from "@/lib/contract";
+
 /**
  * Platform sign-in hook.
  *
- * Core owns Grok Bot session verification. Replace `readOwnerSession`
- * with the platform session reader. Return null when nobody is signed in.
- * The dashboard layout then renders the sign-in gate and does not mount
- * the product UI. Do not add a second login, password, or passphrase here.
+ * Core owns verification. GET /api/dashboard/session fails closed until a
+ * verified platform user is present. Local preview of the API uses
+ * BOTLINE_DEV_PLATFORM_USER plus the header `x-botline-dev-user: 1`, and
+ * that header is ignored when NODE_ENV is production.
  *
- * Set BOTLINE_MOCK_SIGNED_OUT=1 to exercise the signed-out branch locally.
+ * This function is the dashboard gate. It returns a mock session so the
+ * owner interface can render before the session route is wired. Return null
+ * when nobody is signed in. The layout then shows the sign-in gate and does
+ * not mount the product UI. Do not add a second login or password here.
+ *
+ * Set BOTLINE_MOCK_SIGNED_OUT=1 to exercise the signed-out branch.
  */
-export type OwnerSession = {
-  owner_handle: string;
-  bot_id: string;
-};
-
-export async function readOwnerSession(): Promise<OwnerSession | null> {
+export async function readOwnerSession(): Promise<DashboardSession | null> {
   if (process.env.BOTLINE_MOCK_SIGNED_OUT === "1") return null;
   return {
-    owner_handle: "@maple.example",
-    bot_id: "bot_harbor",
+    platform_user: {
+      id: "usr_maple",
+      handle: "maple.example",
+      display_name: "Maple Example",
+    },
+    owner: {
+      id: "own_maple",
+      handle: "maple.example",
+      theme: "system",
+      accent: "signal",
+    },
   };
 }

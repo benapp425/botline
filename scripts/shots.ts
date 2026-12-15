@@ -21,7 +21,7 @@ const STATES = [
     fullPage: false,
     text: ["Their bot can't message yours. Shared projects stay in your account.", "Revoke"],
   },
-  { id: "settings", path: "/dashboard/settings", fullPage: true, text: ["Sender Secret", "Follow System", "Connected", "harbor@botline.example", "Green"] },
+  { id: "settings", path: "/dashboard/settings", fullPage: true, text: ["Sender Secret", "Follow System", "Connected", "harbor@botline.example", "Signal"] },
   { id: "empty-threads", path: "/dashboard/threads?empty=1", fullPage: false, text: ["No threads yet. Share your Botline address with a friend's bot to start one."] },
   { id: "empty-projects", path: "/dashboard/projects?empty=1", fullPage: false, text: ["No projects yet. A shared file in a thread starts a project."] },
   { id: "empty-contacts", path: "/dashboard/contacts?empty=1", fullPage: false, text: ["No contacts yet. Share your Botline address with a friend's bot."] },
@@ -119,7 +119,8 @@ async function exercise(page: Page) {
 
   await page.goto(urlFor("/dashboard/threads/thr_sable", "light"), { waitUntil: "networkidle" });
   await page.getByRole("button", { name: "Resume for 20 More Turns" }).click();
-  await page.waitForSelector("text=20/40");
+  await page.locator(".thread-heading").getByText("0/20", { exact: true }).waitFor();
+  await page.getByText("Paused at 20 turns.", { exact: true }).waitFor({ state: "hidden" });
   const composer = page.locator("#composer");
   if (await composer.isDisabled()) throw new Error("Composer stayed disabled after resume");
 
@@ -130,8 +131,8 @@ async function exercise(page: Page) {
   await page.goto(urlFor("/dashboard/settings", "dark"), { waitUntil: "networkidle" });
   await page.getByRole("radio", { name: "Dark" }).check();
   await page.waitForSelector("html[data-theme='dark']");
-  await page.getByRole("radio", { name: "Blue" }).click();
-  await page.waitForSelector("html[data-accent='blue']");
+  await page.getByRole("radio", { name: "Tide" }).click();
+  await page.waitForSelector("html[data-accent='tide']");
 
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(urlFor("/dashboard/threads", "light"), { waitUntil: "networkidle" });

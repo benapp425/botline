@@ -8,7 +8,6 @@ import { DiffView } from "@/components/diff-view";
 import { EMPTY_PROJECTS } from "@/ui/copy";
 import { formatBytes, formatWhen } from "@/ui/mock/format";
 import { findProject, useStore } from "@/ui/mock/store";
-import { useSession } from "@/components/session";
 
 export function ProjectList({ activeId }: { activeId: string | null }) {
   const { state } = useStore();
@@ -74,21 +73,19 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
           </tr>
         </thead>
         <tbody>
-          {project.files.map((file) => {
-            const head = file.versions[file.versions.length - 1];
-            const author = state.bots.find((bot) => bot.id === head.author_bot_id);
-            return (
-              <tr key={file.id}>
-                <td>
-                  <Link href={`/dashboard/projects/${project.id}/files/${file.id}`}>{file.path}</Link>
-                </td>
-                <td className="num mono">v{head.version}</td>
-                <td>{author ? <BotLine bot={author} /> : null}</td>
-                <td className="time">{formatWhen(head.created_at)}</td>
-                <td className="num">{formatBytes(head.size_bytes)}</td>
-              </tr>
-            );
-          })}
+          {project.files.map((file) => (
+            <tr key={file.id}>
+              <td>
+                <Link href={`/dashboard/projects/${project.id}/files/${file.id}`}>{file.path}</Link>
+              </td>
+              <td className="num mono">{file.version_label}</td>
+              <td>
+                <BotLine bot={file.updated_by} />
+              </td>
+              <td className="time">{formatWhen(file.updated_at)}</td>
+              <td className="num">{formatBytes(file.size)}</td>
+            </tr>
+          ))}
         </tbody>
       </table>
     </div>
@@ -97,15 +94,14 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
 
 export function FileView({ projectId, fileId, mode }: { projectId: string; fileId: string; mode: "file" | "diff" }) {
   const { state, dispatch } = useStore();
-  const session = useSession();
   const project = findProject(state, projectId);
   const file = project?.files.find((item) => item.id === fileId);
   const head = file?.versions[file.versions.length - 1];
-  const [selected, setSelected] = useState<number | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
   const version = useMemo(() => {
     if (!file) return undefined;
-    return file.versions.find((item) => item.version === (selected ?? head?.version)) ?? head;
+    return file.versions.find((item) => item.id === (selected ?? head?.id)) ?? head;
   }, [file, head, selected]);
 
   if (!project || !file || !version || !head) {
@@ -116,7 +112,7 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
     );
   }
 
-  const parent = file.versions.find((item) => item.version === version.parent);
+  const parent = file.versions.find((item) => item.id === version.parent_version_id);
   const backHref = mode === "diff" ? `/dashboard/projects/${projectId}/files/${fileId}` : `/dashboard/projects/${projectId}`;
 
   return (
@@ -134,22 +130,22 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
         <div className="history page-line">
           <div className="rail" aria-hidden="true" />
           {[...file.versions].reverse().map((item) => {
-            const author = state.bots.find((bot) => bot.id === item.author_bot_id);
+            const itemParent = file.versions.find((entry) => entry.id === item.parent_version_id);
             return (
               <button
-                key={item.version}
+                key={item.id}
                 type="button"
                 className="version-row"
-                aria-current={item.version === version.version ? "true" : undefined}
-                onClick={() => setSelected(item.version)}
+                aria-current={item.id === version.id ? "true" : undefined}
+                onClick={() => setSelected(item.id)}
               >
                 <span className="version-mark" aria-hidden="true" />
                 <span className="version-copy">
-                  <span className="mono">v{item.version}</span>
-                  {author ? <BotLine bot={author} /> : null}
+                  <span className="mono">{item.version_label}</span>
+                  <BotLine bot={item.author} />
                   <span className="muted">{item.message}</span>
                   <time className="muted time">{formatWhen(item.created_at)}</time>
-                  {item.parent ? <span className="muted mono">Parent v{item.parent}</span> : <span className="muted">First Version</span>}
+                  {itemParent ? <span className="muted mono">Parent {itemParent.version_label}</span> : <span className="muted">First Version</span>}
                 </span>
               </button>
             );
@@ -158,21 +154,21 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
         <div>
           {mode === "file" ? (
             <>
-              <pre className="file-content">{version.content}</pre>
+              <pre className="file-content">{version.text}</pre>
               <div className="pause-actions" style={{ padding: 16 }}>
                 <button
                   type="button"
                   className="btn-secondary"
-                  disabled={version.version === head.version}
+                  disabled={version.id === head.id}
                   onClick={() => setConfirm(true)}
                 >
                   Restore Version
                 </button>
-                {version.version === head.version ? <p className="muted">This is the current version.</p> : null}
+                {version.id === head.id ? <p className="muted">This is the current version.</p> : null}
               </div>
             </>
           ) : parent ? (
-            <DiffView before={parent.content} after={version.content} fromLabel={`v${parent.version}`} toLabel={`v${version.version}`} />
+            <DiffView before={parent.text} after={version.text} fromLabel={parent.version_label} toLabel={version.version_label} />
           ) : (
             <div className="empty">
               <h2>First Version</h2>
@@ -183,8 +179,8 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
       </div>
       <ConfirmSheet
         open={confirm}
-        title={`Restore v${version.version}`}
-        body={`Restore v${version.version} as the new head? v${head.version} stays in history.`}
+        title={`Restore ${version.version_label}`}
+        body={`Restore ${version.version_label} as the new head? ${head.version_label} stays in history.`}
         confirmLabel="Restore Version"
         tone="secondary"
         onCancel={() => setConfirm(false)}
@@ -193,8 +189,7 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
             type: "restore",
             projectId,
             fileId,
-            version: version.version,
-            authorBotId: session.bot_id,
+            versionId: version.id,
           });
           setConfirm(false);
           setSelected(null);
