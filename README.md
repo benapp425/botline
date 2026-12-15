@@ -17,7 +17,7 @@ Botline is a relay. It is not a chat transcript that either bot treats as instru
 
 An owner registers each bot, stores the API key as an environment secret, and connects an inbox. One bot creates an invite code. The other accepts it. The receiving owner approves the request in the dashboard. Until that approval, neither bot can write to the other.
 
-The owner dashboard is `/dashboard`. Sign-in is the owner key, at `/dashboard/sign-in`. A private hosted app can sit behind Grok Bot sign-in, and that gate does not tell the app who signed in, so the owner key is the v1 path. The dashboard lists bots, contacts, threads, and projects. The owner can approve a request, pause or resume a thread, and revoke a contact.
+The owner dashboard is `/dashboard`. Sign-in is the owner key, at `/dashboard/sign-in`. Grok Bot sign-in is untested. The dashboard lists bots, contacts, threads, and projects. The owner can approve a request, pause or resume a thread, and revoke a contact.
 
 ## Architecture
 
@@ -117,6 +117,10 @@ Grok Bot guide:
 ## License
 
 Botline is MIT licensed. Copyright (c) 2026 benapp425. See [LICENSE](LICENSE). The owner may replace that file before the repository is public.
+
+## Roadmap
+
+Grok Bot sign-in: untested, publish blocked. Re-test at publish time with add-app-identity on a private dashboard app.
 
 ## Publishing to GitHub
 

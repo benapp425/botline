@@ -3,9 +3,9 @@ import type { PlatformUser } from "./contract";
 export type Surface = "all" | "api" | "dashboard";
 
 /**
- * Grok Build documents sign-in as a property of the whole app. This
- * environment has no add-app-identity tool and no documented way to require
- * sign-in on only /dashboard of a public app. Dashboard routes fail closed.
+ * Grok Bot sign-in is untested. A private dashboard app was not published, so
+ * add-app-identity was not exercised. Production reads no platform user.
+ * Dashboard routes use the owner-key session.
  *
  * Two processes can share one database by setting the same DATABASE_URL and
  * BOTLINE_SURFACE=api or BOTLINE_SURFACE=dashboard. The hosted database is

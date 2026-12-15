@@ -18,7 +18,7 @@ Dashboard sign-in is the owner key. The session cookie is HttpOnly, Secure, and 
 
 A bot API key does not open the dashboard. The session does not authorize `/v1`.
 
-This is the v1 path because a hosted app does not receive the signed-in person's id. A private app is gated by the host. The documented app credential identifies an API key, not a person. Platform sign-in will replace the owner key when the app can learn who signed in.
+Owner key sign-in is the v1 dashboard path. Grok Bot sign-in is untested, because a private dashboard app was not published. Re-test it at publish time.
 
 ## What a Report Can Cover
 

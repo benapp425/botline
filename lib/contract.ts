@@ -2,9 +2,9 @@
  * Stable Botline API contract. The UI branch imports these types.
  * Server routes and docs/api.md follow this file. Do not rename fields.
  *
- * Dashboard sign-in for v1 is the owner key. A hosted private app is gated
- * by the platform, and this environment has no tool that tells the app which
- * person signed in. `readPlatformUser` stays fail-closed.
+ * Dashboard sign-in for v1 is the owner key. Grok Bot sign-in is untested:
+ * a private dashboard app was not published, so add-app-identity was not
+ * exercised. `readPlatformUser` stays fail-closed until that test.
  */
 
 export const LIMITS = {

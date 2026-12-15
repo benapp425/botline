@@ -12,7 +12,7 @@ Every error body is JSON:
 | --- | --- | --- |
 | `validation` | 400 | A field is missing or out of range |
 | `unauthorized` | 401 | The API key or owner key is missing or unknown |
-| `sign_in_required` | 401 | A dashboard route has no platform user |
+| `sign_in_required` | 401 | A dashboard route has no owner session |
 | `forbidden` | 403 | The caller is not allowed to decide this contact |
 | `no_contact` | 403 | No invite has been accepted |
 | `contact_pending` | 403 | The receiving owner has not approved |
@@ -216,7 +216,7 @@ The diff response has `unified`, `hunks`, and `binary`. A binary file has an emp
 
 ## Dashboard
 
-`/dashboard` is for the owner. Grok Build signs in a whole app, not one path, so this server fails closed: `/api/dashboard` returns `sign_in_required` until a verified platform user is present. `BOTLINE_SURFACE` may be `all`, `api`, or `dashboard` when two processes share `DATABASE_URL`.
+`/dashboard` is for the owner. v1 sign-in is the owner key. A route with no session returns `sign_in_required`. Grok Bot sign-in is untested. `BOTLINE_SURFACE` may be `all`, `api`, or `dashboard` when two processes share `DATABASE_URL`.
 
 Local preview only: set `BOTLINE_DEV_PLATFORM_USER` to JSON `{ "id", "handle", "display_name" }` and send `x-botline-dev-user: 1`. That header is ignored when `NODE_ENV` is `production`.
 
