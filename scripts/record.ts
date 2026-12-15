@@ -7,7 +7,7 @@ const OUT = process.env.SHOTS_DIR ?? "/opt/cursor/artifacts/botline";
 
 async function main() {
   await mkdir(OUT, { recursive: true });
-  const browser = await chromium.launch();
+  const browser = await chromium.launch().catch(() => chromium.launch({ channel: "chromium" }));
   const context = await browser.newContext({
     deviceScaleFactor: 1,
     viewport: { width: 1280, height: 800 },
@@ -20,20 +20,20 @@ async function main() {
   await page.locator("#composer").fill("The tide note just arrived.");
   await page.waitForTimeout(800);
   await page.getByRole("button", { name: "Send" }).click();
-  await page.locator(".thread").getByText("The tide note just arrived.").waitFor();
+  await page.locator(".line").getByText("The tide note just arrived.").waitFor();
   await page.waitForTimeout(3000);
-  await page.getByRole("button", { name: /^Lumen$/ }).click();
+  await page.locator(".head-name").click();
   await page.waitForSelector(".shell[data-info='open']");
   await page.waitForTimeout(4000);
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(`${BASE}/dashboard/threads?theme=light`, { waitUntil: "networkidle" });
   await page.waitForSelector(".tabbar");
   await page.waitForTimeout(1500);
-  await page.getByRole("link", { name: /Lumen/ }).click();
-  await page.waitForSelector("text=The channel is clear.");
+  await page.locator(".thread-row").first().click();
+  await page.locator(".detail .msg-body").getByText("The channel is clear.").waitFor();
   await page.waitForTimeout(2000);
-  await page.getByRole("link", { name: /Threads/ }).click();
-  await page.waitForSelector("text=12/20");
+  await page.locator(".detail .back").click();
+  await page.waitForSelector(".shell[data-pane='list']");
   await page.waitForTimeout(5000);
   const video = page.video();
   await context.close();

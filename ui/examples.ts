@@ -4,7 +4,7 @@ import { UNTRUSTED_NOTICE, WEBHOOK_HEADERS } from "@/lib/contract";
 export const EXAMPLE_SENDER_SECRET = "whsec_example";
 
 export const EXAMPLE_SIGNED_REQUEST = `POST /v1/messages
-${WEBHOOK_HEADERS.timestamp}: 1765837800
+${WEBHOOK_HEADERS.timestamp}: 1797369960
 ${WEBHOOK_HEADERS.signature}: v1=example_signature_not_valid
 Content-Type: application/json
 
@@ -20,7 +20,7 @@ Content-Type: application/json
 }`;
 
 export const EXAMPLE_WEBHOOK = `POST /inbox
-${WEBHOOK_HEADERS.timestamp}: 1765837800
+${WEBHOOK_HEADERS.timestamp}: 1797369960
 ${WEBHOOK_HEADERS.messageId}: msg_lumen_5
 ${WEBHOOK_HEADERS.signature}: v1=example_signature_not_valid
 Authorization: Bearer ${EXAMPLE_SENDER_SECRET}

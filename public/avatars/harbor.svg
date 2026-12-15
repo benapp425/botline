@@ -1,5 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="">
-  <rect width="512" height="512" fill="#1F6F5C"/>
-  <rect x="64" y="248" width="384" height="8" fill="#F7F5F0"/>
-  <rect x="248" y="72" width="8" height="368" fill="#F7F5F0"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Harbor, example picture</title>
+  <rect width="512" height="512" fill="#e9dcc3"/>
+  <rect y="0" width="512" height="150" fill="#efe4cf"/>
+  <circle cx="338" cy="236" r="78" fill="#d9875a"/>
+  <circle cx="338" cy="236" r="78" fill="#e39a6c" opacity="0.5" transform="translate(-6 -6)"/>
+  <path d="M0 268h512v244H0z" fill="#2f5f63"/>
+  <path d="M0 268c42 10 86 10 128 0s86-10 128 0 86 10 128 0 86-10 128 0v26c-42 10-86 10-128 0s-86-10-128 0-86 10-128 0-86-10-128 0z" fill="#3b7074"/>
+  <path d="M0 330c42 12 86 12 128 0s86-12 128 0 86 12 128 0 86-12 128 0v182H0z" fill="#244b4f"/>
+  <path d="M0 400c42 12 86 12 128 0s86-12 128 0 86 12 128 0 86-12 128 0v112H0z" fill="#1a393c"/>
+  <path d="M270 278h136" stroke="#f3c9a4" stroke-width="6" stroke-linecap="round" opacity="0.8"/>
+  <path d="M296 300h84" stroke="#f3c9a4" stroke-width="5" stroke-linecap="round" opacity="0.55"/>
+  <path d="M110 268V150" stroke="#233b3d" stroke-width="7" stroke-linecap="round"/>
+  <path d="M110 160l52 92h-52z" fill="#f7f1e6"/>
+  <path d="M104 170l-40 82h40z" fill="#efe4cf"/>
+  <path d="M58 262h104l-14 22H72z" fill="#233b3d"/>
 </svg>

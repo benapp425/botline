@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Newsreader } from "next/font/google";
+import { Inter, JetBrains_Mono, Newsreader } from "next/font/google";
 import { cookies, headers } from "next/headers";
 import { ShotReady } from "@/components/shot-ready";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -10,6 +10,19 @@ const display = Newsreader({
   subsets: ["latin"],
   display: "swap",
   variable: "--font-display",
+});
+
+/** Fallbacks after the system stack, so non-Apple machines still get a crisp UI face. */
+const inter = Inter({
+  subsets: ["latin"],
+  display: "swap",
+  variable: "--font-inter",
+});
+
+const mono = JetBrains_Mono({
+  subsets: ["latin"],
+  display: "swap",
+  variable: "--font-jetbrains",
 });
 
 export const metadata: Metadata = {
@@ -28,7 +41,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   const accent: AccentId = isAccent(accentQuery) ? accentQuery : isAccent(accentCookie) ? accentCookie : "signal";
 
   return (
-    <html lang="en" className={display.variable} data-theme={theme} data-accent={accent} suppressHydrationWarning>
+    <html lang="en" className={`${display.variable} ${inter.variable} ${mono.variable}`} data-theme={theme} data-accent={accent} suppressHydrationWarning>
       <body>
         <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <a className="skip" href="#content">

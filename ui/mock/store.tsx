@@ -28,6 +28,7 @@ type Action =
   | { type: "restore"; projectId: string; fileId: string; versionId: string }
   | { type: "profile"; patch: ProfilePatch }
   | { type: "rotate-secret" }
+  | { type: "webhook-url"; url: string }
   | { type: "default-turn-cap"; value: number };
 
 function syncHead(file: MockFile): MockFile {
@@ -54,13 +55,26 @@ function applyProfile(bot: PublicBot, patch: ProfilePatch): PublicBot {
   return next;
 }
 
+/**
+ * Empty previews keep counts consistent: no contacts means no threads or
+ * projects, no threads means no contacts or projects, and no projects strips
+ * file pins from messages so nothing links to a missing file.
+ */
 function cloneState(empty: EmptySection): State {
+  const noContacts = empty === "contacts" || empty === "threads";
+  const noProjects = empty === "projects" || noContacts;
+  const threads = noContacts ? [] : structuredClone(THREADS);
+  if (noProjects) {
+    for (const thread of threads) {
+      thread.messages = thread.messages.map((message) => ({ ...message, attachment: null }));
+    }
+  }
   return {
     bots: structuredClone(BOTS),
     owner: structuredClone(OWNER),
-    contacts: empty === "contacts" ? [] : structuredClone(CONTACTS),
-    threads: empty === "threads" || empty === "contacts" ? [] : structuredClone(THREADS),
-    projects: empty === "projects" ? [] : structuredClone(PROJECTS),
+    contacts: noContacts ? [] : structuredClone(CONTACTS),
+    threads,
+    projects: noProjects ? [] : structuredClone(PROJECTS),
   };
 }
 
@@ -220,6 +234,11 @@ function reducer(state: State, action: Action): State {
           ...state.owner,
           webhook: { ...state.owner.webhook, secret_last4: ROTATED_LAST4 },
         },
+      };
+    case "webhook-url":
+      return {
+        ...state,
+        owner: { ...state.owner, webhook: { ...state.owner.webhook, url: action.url.trim() || null } },
       };
     case "default-turn-cap":
       return {

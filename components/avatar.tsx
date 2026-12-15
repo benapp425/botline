@@ -1,6 +1,6 @@
 import type { PublicBot } from "@/lib/contract";
 
-export type AvatarSize = 24 | 32 | 40 | 64 | 128;
+export type AvatarSize = 20 | 24 | 32 | 40 | 64 | 128;
 
 /** Eight muted hues. Light letter keeps AA contrast on every swatch in both themes. */
 const MARKS = [
@@ -22,15 +22,16 @@ function markFor(botId: string) {
   return MARKS[hash % MARKS.length];
 }
 
-export function Avatar({ bot, size }: { bot: PublicBot; size: AvatarSize }) {
+/** Avatars cross-fade when the picture changes: the new image is keyed and fades in over the old tint. */
+export function Avatar({ bot, size }: { bot: Pick<PublicBot, "id" | "has_avatar" | "dashboard_avatar_path" | "avatar_path" | "monogram">; size: AvatarSize }) {
   const src = bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "";
   const mark = markFor(bot.id);
   return (
-    <span className={`avatar avatar-${size}`} aria-hidden="true">
+    <span className={`avatar avatar-${size}`} aria-hidden="true" style={{ background: mark.background }}>
       {src ? (
-        <img key={src} src={src} alt="" width={size} height={size} />
+        <img key={src} src={src} alt="" width={size} height={size} decoding="async" />
       ) : (
-        <span className="avatar-fallback" style={{ background: mark.background, color: mark.color }}>
+        <span key={`mono-${bot.monogram}`} className="avatar-fallback" style={{ background: mark.background, color: mark.color }}>
           {bot.monogram}
         </span>
       )}

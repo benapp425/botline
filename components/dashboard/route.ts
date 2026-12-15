@@ -1,3 +1,13 @@
+export const SETTINGS_SECTIONS = [
+  { id: "profile", label: "Profile" },
+  { id: "relay", label: "Relay" },
+  { id: "routine", label: "Routine" },
+  { id: "owner-key", label: "Owner Key" },
+  { id: "appearance", label: "Appearance" },
+] as const;
+
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]["id"];
+
 export type DashRoute =
   | { kind: "home" }
   | { kind: "threads" }
@@ -6,10 +16,12 @@ export type DashRoute =
   | { kind: "project"; projectId: string }
   | { kind: "file"; projectId: string; fileId: string }
   | { kind: "diff"; projectId: string; fileId: string }
-  | { kind: "contacts" }
-  | { kind: "settings" };
+  | { kind: "contacts"; contactId: string | null }
+  | { kind: "settings"; section: SettingsSection | null };
 
-const TABS = new Set(["profile", "relay", "routine", "appearance"]);
+function isSection(value: string): value is SettingsSection {
+  return SETTINGS_SECTIONS.some((section) => section.id === value);
+}
 
 export function parseDash(path: string[]): DashRoute | null {
   if (path.length === 0) return { kind: "home" };
@@ -19,13 +31,17 @@ export function parseDash(path: string[]): DashRoute | null {
   if (head === "projects" && !a) return { kind: "projects" };
   if (head === "projects" && a && !b) return { kind: "project", projectId: a };
   if (head === "projects" && a && b === "files" && c && !d) return { kind: "file", projectId: a, fileId: c };
-  if (head === "projects" && a && b === "files" && c && d === "diff") return { kind: "diff", projectId: a, fileId: c };
-  if (head === "contacts" && !a) return { kind: "contacts" };
-  if (head === "settings" && (!a || (TABS.has(a) && !b))) return { kind: "settings" };
+  if (head === "projects" && a && b === "files" && c && d === "diff" && path.length === 5) return { kind: "diff", projectId: a, fileId: c };
+  if (head === "contacts" && !a) return { kind: "contacts", contactId: null };
+  if (head === "contacts" && a && !b) return { kind: "contacts", contactId: a };
+  if (head === "settings" && !a) return { kind: "settings", section: null };
+  if (head === "settings" && a && !b && isSection(a)) return { kind: "settings", section: a };
   return null;
 }
 
-export function sectionOf(route: DashRoute): "threads" | "projects" | "contacts" | "settings" {
+export type Section = "threads" | "projects" | "contacts" | "settings";
+
+export function sectionOf(route: DashRoute): Section {
   if (route.kind === "projects" || route.kind === "project" || route.kind === "file" || route.kind === "diff") return "projects";
   if (route.kind === "contacts") return "contacts";
   if (route.kind === "settings") return "settings";
@@ -33,12 +49,21 @@ export function sectionOf(route: DashRoute): "threads" | "projects" | "contacts"
 }
 
 export function isRoot(route: DashRoute): boolean {
-  return route.kind === "home" || route.kind === "threads" || route.kind === "projects" || route.kind === "contacts" || route.kind === "settings";
+  if (route.kind === "contacts") return route.contactId === null;
+  if (route.kind === "settings") return route.section === null;
+  return route.kind === "home" || route.kind === "threads" || route.kind === "projects";
 }
 
-export function mobilePane(route: DashRoute, infoOpen: boolean): "sidebar" | "list" | "detail" | "info" {
-  if (infoOpen && route.kind === "thread") return "info";
-  if (route.kind === "home" || route.kind === "threads" || route.kind === "projects" || route.kind === "contacts") return "list";
-  if (route.kind === "settings") return "detail";
+/** Push depth at 390: 0 list, 1 detail, 2 info or a file inside a project. */
+export function depthOf(route: DashRoute, infoOpen: boolean): number {
+  if (isRoot(route)) return 0;
+  if (route.kind === "thread" && infoOpen) return 2;
+  if (route.kind === "file" || route.kind === "diff") return 2;
+  return 1;
+}
+
+export function mobilePane(route: DashRoute, infoOpen: boolean): "list" | "detail" | "info" {
+  if (isRoot(route)) return "list";
+  if (route.kind === "thread" && infoOpen) return "info";
   return "detail";
 }

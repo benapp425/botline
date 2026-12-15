@@ -5,39 +5,63 @@ import { useMemo, useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { DiffView } from "@/components/diff-view";
+import { Icon } from "@/components/icons";
+import { EmptyState, PaneHead, PopUpButton, SegmentedLinks } from "@/components/kit";
+import { EMPTY_PROJECTS_BODY, EMPTY_PROJECTS_TITLE } from "@/ui/copy";
 import { formatBytes, formatWhen } from "@/ui/mock/format";
 import { findProject, useStore } from "@/ui/mock/store";
 
-export function ProjectList({ activeId }: { activeId: string | null }) {
+function plural(n: number, one: string, many: string) {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+export function ProjectList({ activeId, defaultId }: { activeId: string | null; defaultId: string | null }) {
   const { state } = useStore();
   return (
-    <div>
-      <div className="pane-head">
-        <Link className="back" href="/dashboard">
-          ‹ Threads
-        </Link>
-        <strong>Projects</strong>
-        <span className="nav-count">{state.projects.length}</span>
-      </div>
+    <div className="list-view">
+      <PaneHead center title={<span className="pane-title">Projects</span>} trailing={<span className="head-count">{state.projects.length}</span>} />
       {state.projects.length === 0 ? (
-        <div className="empty">
-          <h2>No Projects Yet</h2>
-          <p>A shared file in a thread starts a project.</p>
-        </div>
+        <EmptyState icon="projects" title={EMPTY_PROJECTS_TITLE} body={EMPTY_PROJECTS_BODY} />
       ) : (
-        state.projects.map((project) => (
-          <Link
-            key={project.id}
-            href={`/dashboard/projects/${project.id}`}
-            className="row"
-            aria-current={project.id === activeId ? "true" : undefined}
-          >
-            <strong>{project.name}</strong>
-            <span className="muted">
-              {project.files.length} {project.files.length === 1 ? "file" : "files"}
-            </span>
-          </Link>
-        ))
+        <ul className="rows" aria-label="Projects">
+          {state.projects.map((project) => {
+            const updated = [...project.files].sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))[0];
+            return (
+              <li key={project.id}>
+                <Link
+                  href={`/dashboard/projects/${project.id}`}
+                  className="row project-row"
+                  aria-current={project.id === activeId ? "true" : undefined}
+                  data-default={project.id === defaultId ? "true" : undefined}
+                >
+                  <span className="tile tile-40" aria-hidden="true">
+                    <Icon name="folder" size={22} />
+                  </span>
+                  <span className="row-main">
+                    <span className="row-line">
+                      <span className="row-name">{project.name}</span>
+                      {updated ? (
+                        <time className="row-time" dateTime={updated.updated_at}>
+                          {formatWhen(updated.updated_at)}
+                        </time>
+                      ) : null}
+                    </span>
+                    <span className="row-line">
+                      <span className="row-preview">
+                        {plural(project.files.length, "file", "files")} · {formatBytes(project.byte_count)}
+                      </span>
+                      <span className="stack" aria-label={`Members: ${project.members.map((m) => m.name).join(", ")}`}>
+                        {project.members.map((member) => (
+                          <Avatar key={member.id} bot={member} size={20} />
+                        ))}
+                      </span>
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
       )}
     </div>
   );
@@ -48,48 +72,88 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
   const project = findProject(state, projectId);
   if (!project) {
     return (
-      <div className="empty">
-        <h2>Project Not Found</h2>
+      <div className="list-view">
+        <PaneHead center back={{ label: "Projects", href: "/dashboard/projects" }} title={<span className="pane-title">Project</span>} />
+        <EmptyState icon="projects" title="Project Not Found" body="That project is not on this account." />
       </div>
     );
   }
+  const href = (fileId: string) => `/dashboard/projects/${project.id}/files/${fileId}`;
   return (
-    <div>
-      <div className="pane-head">
-        <Link className="back" href="/dashboard/projects">
-          ‹ Projects
-        </Link>
-        <strong>{project.name}</strong>
-      </div>
-      <table className="files">
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th className="num">Version</th>
-            <th>Updated By</th>
-            <th>Time</th>
-            <th className="num">Size</th>
-          </tr>
-        </thead>
-        <tbody>
-          {project.files.map((file) => (
-            <tr key={file.id}>
-              <td>
-                <Link href={`/dashboard/projects/${project.id}/files/${file.id}`}>{file.path}</Link>
-              </td>
-              <td className="num mono">{file.version_label}</td>
-              <td>
-                <span className="byline">
-                  <Avatar bot={file.updated_by} size={24} />
-                  <span>{file.updated_by.name}</span>
-                </span>
-              </td>
-              <td className="time">{formatWhen(file.updated_at)}</td>
-              <td className="num">{formatBytes(file.size)}</td>
-            </tr>
+    <div className="project-view">
+      <PaneHead center back={{ label: "Projects", href: "/dashboard/projects" }} title={<span className="pane-title">{project.name}</span>} />
+      <div className="project-summary">
+        <span className="stack">
+          {project.members.map((member) => (
+            <Avatar key={member.id} bot={member} size={24} />
           ))}
-        </tbody>
-      </table>
+        </span>
+        <span className="muted">
+          {project.members.map((member) => member.name).join(" and ")} · {plural(project.files.length, "file", "files")} ·{" "}
+          {formatBytes(project.byte_count)} of {formatBytes(project.byte_cap)}
+        </span>
+      </div>
+      <div className="files-wrap">
+        <table className="files">
+          <thead>
+            <tr>
+              <th scope="col">Name</th>
+              <th scope="col" className="num">
+                Version
+              </th>
+              <th scope="col">Updated By</th>
+              <th scope="col">Time</th>
+              <th scope="col" className="num">
+                Size
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {project.files.map((file) => (
+              <tr key={file.id} className="file-tr">
+                <td>
+                  <Link className="file-link mono" href={href(file.id)}>
+                    <Icon name="file" size={16} />
+                    {file.path}
+                  </Link>
+                </td>
+                <td className="num mono">{file.version_label}</td>
+                <td>
+                  <span className="byline">
+                    <Avatar bot={file.updated_by} size={20} />
+                    <span>{file.updated_by.name}</span>
+                  </span>
+                </td>
+                <td className="time">{formatWhen(file.updated_at)}</td>
+                <td className="num">{formatBytes(file.size)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <ul className="rows file-rows" aria-label="Files">
+          {project.files.map((file) => (
+            <li key={file.id}>
+              <Link className="row file-row" href={href(file.id)}>
+                <span className="row-main">
+                  <span className="row-line">
+                    <span className="row-name mono">{file.path}</span>
+                    <span className="mono row-version">{file.version_label}</span>
+                  </span>
+                  <span className="row-line">
+                    <span className="byline row-preview">
+                      <Avatar bot={file.updated_by} size={20} />
+                      <span>
+                        {file.updated_by.name} · {formatWhen(file.updated_at)} · {formatBytes(file.size)}
+                      </span>
+                    </span>
+                  </span>
+                </span>
+                <Icon name="chevron-right" size={16} />
+              </Link>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   );
 }
@@ -110,8 +174,9 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
 
   if (!project || !file || !version || !head) {
     return (
-      <div className="empty">
-        <h2>File Not Found</h2>
+      <div className="file-view">
+        <PaneHead center back={{ label: "Projects", href: "/dashboard/projects" }} title={<span className="pane-title">File</span>} />
+        <EmptyState icon="file" title="File Not Found" body="That file is not in this project." />
       </div>
     );
   }
@@ -120,109 +185,127 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
   const headParent = ordered.find((item) => item.id === head.parent_version_id);
   const fromVersion = ordered.find((item) => item.id === (fromId ?? headParent?.id)) ?? ordered[0];
   const toVersion = ordered.find((item) => item.id === (toId ?? head.id)) ?? head;
-  const backLabel = mode === "diff" ? "‹ File" : `‹ ${project.name}`;
-  const backHref = mode === "diff" ? `/dashboard/projects/${projectId}/files/${fileId}` : `/dashboard/projects/${projectId}`;
+  const base = `/dashboard/projects/${projectId}/files/${fileId}`;
+  const options = ordered.map((item) => ({ value: item.id, label: item.version_label }));
 
-  return (
-    <div>
-      <div className="pane-head">
-        <Link className="back" href={backHref}>
-          {backLabel}
-        </Link>
-        {mode === "diff" ? (
-          <span className="diff-picks">
-            <label className="sr" htmlFor="diff-from">From</label>
-            <select id="diff-from" value={fromVersion.id} onChange={(event) => setFromId(event.target.value)}>
-              {ordered.map((item) => (
-                <option key={item.id} value={item.id}>{item.version_label}</option>
-              ))}
-            </select>
-            <span aria-hidden="true">→</span>
-            <label className="sr" htmlFor="diff-to">To</label>
-            <select id="diff-to" value={toVersion.id} onChange={(event) => setToId(event.target.value)}>
-              {ordered.map((item) => (
-                <option key={item.id} value={item.id}>{item.version_label}</option>
-              ))}
-            </select>
-          </span>
-        ) : (
-          <strong className="mono">{file.path}</strong>
-        )}
-        <Link className="btn-secondary" href={mode === "diff" ? `/dashboard/projects/${projectId}/files/${fileId}` : `/dashboard/projects/${projectId}/files/${fileId}/diff`}>
-          {mode === "diff" ? "File" : "Diff"}
-        </Link>
-      </div>
-      <div className={mode === "diff" ? "file-layout file-layout-diff" : "file-layout"}>
-        <div className="history page-line">
-          <div className="rail" aria-hidden="true" />
-          {[...ordered].reverse().map((item) => {
-            const index = ordered.findIndex((entry) => entry.id === item.id);
-            const previous = index > 0 ? ordered[index - 1] : null;
-            const itemParent = ordered.find((entry) => entry.id === item.parent_version_id);
-            const showParent = Boolean(itemParent && itemParent.id !== previous?.id);
-            return (
+  const segmented = (
+    <SegmentedLinks
+      label="View"
+      items={[
+        { href: base, label: "File", current: mode === "file" },
+        { href: `${base}/diff`, label: "Changes", current: mode === "diff" },
+      ]}
+    />
+  );
+
+  const history = (
+    <div className="history">
+      <h2 className="list-label">History</h2>
+      <ol className="history-line" aria-label="Versions">
+        {[...ordered].reverse().map((item) => {
+          const index = ordered.findIndex((entry) => entry.id === item.id);
+          const previous = index > 0 ? ordered[index - 1] : null;
+          const itemParent = ordered.find((entry) => entry.id === item.parent_version_id);
+          const showParent = Boolean(itemParent && itemParent.id !== previous?.id);
+          const restored = item.restored_from_version_id ? ordered.find((entry) => entry.id === item.restored_from_version_id) : null;
+          return (
+            <li key={item.id}>
               <button
-                key={item.id}
                 type="button"
                 className="version-row"
-                aria-current={item.id === version.id ? "true" : undefined}
+                aria-current={mode === "file" && item.id === version.id ? "true" : undefined}
                 onClick={() => setSelected(item.id)}
+                disabled={mode === "diff"}
               >
                 <span className="version-mark" aria-hidden="true" />
                 <span className="version-copy">
                   <span className="version-line">
-                    <span className="mono">{item.version_label}</span>
-                    <Avatar bot={item.author} size={24} />
-                    <span className="bot-line-name">{item.author.name}</span>
-                    <time className="muted time">{formatWhen(item.created_at)}</time>
+                    <span className="mono version-label">{item.version_label}</span>
+                    <Avatar bot={item.author} size={20} />
+                    <span className="version-author">{item.author.name}</span>
+                    {item.id === head.id ? <span className="version-tag">Current</span> : null}
+                    <time className="version-time" dateTime={item.created_at}>
+                      {formatWhen(item.created_at)}
+                    </time>
                   </span>
-                  <span className="muted">{item.message}</span>
-                  {showParent && itemParent ? <span className="muted mono">Parent {itemParent.version_label}</span> : null}
+                  <span className="version-note">{item.message}</span>
+                  {showParent && itemParent ? <span className="version-note mono">Parent {itemParent.version_label}</span> : null}
+                  {restored ? <span className="version-note">Restored from {restored.version_label}</span> : null}
                 </span>
               </button>
-            );
-          })}
-        </div>
-        <div>
-          {mode === "file" ? (
-            <>
-              <pre className="file-content">{version.text}</pre>
-              <div className="pause-actions" style={{ padding: 16 }}>
-                <button
-                  type="button"
-                  className="btn-secondary"
-                  disabled={version.id === head.id}
-                  onClick={() => setConfirm(true)}
-                >
-                  Restore Version
-                </button>
-                {version.id === head.id ? <p className="muted">This is the current version.</p> : null}
-              </div>
-            </>
-          ) : fromVersion && toVersion && fromVersion.id !== toVersion.id ? (
-            <DiffView before={fromVersion.text} after={toVersion.text} fromLabel={fromVersion.version_label} toLabel={toVersion.version_label} />
-          ) : (
-            <div className="empty">
-              <h2>First Version</h2>
-              <p>Nothing to compare.</p>
-            </div>
-          )}
-        </div>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+
+  return (
+    <div className="file-view">
+      <PaneHead
+        center
+        back={{ label: project.name, href: `/dashboard/projects/${projectId}`, wide: true }}
+        title={
+          <span className="pane-title mono file-title" title={file.path}>
+            {file.path}
+          </span>
+        }
+        trailing={<span className="head-seg">{segmented}</span>}
+      />
+      <div className="file-toolbar">
+        <span className="toolbar-seg">{segmented}</span>
+        {mode === "diff" ? (
+          <span className="diff-picks">
+            <span className="muted">Compare</span>
+            <PopUpButton label="From" value={fromVersion.id} options={options} onChange={setFromId} />
+            <Icon name="chevron-right" size={14} />
+            <PopUpButton label="To" value={toVersion.id} options={options} onChange={setToId} />
+          </span>
+        ) : null}
       </div>
+      {mode === "file" ? (
+        <div className="file-layout">
+          <div className="doc">
+            <div className="doc-head">
+              <span className="byline">
+                <span className="mono">{version.version_label}</span>
+                <Avatar bot={version.author} size={20} />
+                <span>{version.author.name}</span>
+                <span className="muted">· {formatWhen(version.created_at)}</span>
+              </span>
+              {version.id !== head.id ? (
+                <button type="button" className="btn btn-secondary btn-small" onClick={() => setConfirm(true)}>
+                  Restore Version…
+                </button>
+              ) : null}
+            </div>
+            <pre className="doc-body">
+              {version.text.split("\n").map((line, index) => (
+                <span key={index} className="doc-line">
+                  <span className="doc-num" aria-hidden="true">
+                    {index + 1}
+                  </span>
+                  <span>{line || " "}</span>
+                </span>
+              ))}
+            </pre>
+          </div>
+          {history}
+        </div>
+      ) : fromVersion && toVersion && fromVersion.id !== toVersion.id ? (
+        <DiffView before={fromVersion.text} after={toVersion.text} fromLabel={fromVersion.version_label} toLabel={toVersion.version_label} />
+      ) : (
+        <EmptyState icon="file" title="Same Version" body="Pick two different versions to compare." />
+      )}
       <ConfirmSheet
         open={confirm}
-        title={`Restore ${version.version_label}`}
-        body={`Restore ${version.version_label} as the new head? ${head.version_label} stays in history.`}
-        confirmLabel="Restore Version"
+        title={`Restore ${version.version_label}?`}
+        body={`Restore ${version.version_label} as the new current version. ${head.version_label} stays in the history.`}
+        confirmLabel="Restore"
         tone="secondary"
         onCancel={() => setConfirm(false)}
         onConfirm={() => {
-          dispatch({
-            type: "restore",
-            projectId,
-            fileId,
-            versionId: version.id,
-          });
+          dispatch({ type: "restore", projectId, fileId, versionId: version.id });
           setConfirm(false);
           setSelected(null);
         }}
