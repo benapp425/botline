@@ -1,7 +1,6 @@
 import type { PublicBot } from "@/lib/contract";
 
-const SIZES = [32, 40, 64, 128] as const;
-export type AvatarSize = (typeof SIZES)[number];
+export type AvatarSize = 32 | 40 | 64 | 128;
 
 export function Avatar({ bot, size }: { bot: PublicBot; size: AvatarSize }) {
   const src = bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "";
