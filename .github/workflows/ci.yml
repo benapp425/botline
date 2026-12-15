@@ -64,6 +64,7 @@ jobs:
           node scripts/secret-scan.mjs
           npm run lint --if-present
           npm run typecheck --if-present
+          npm run migrate
           npm test
           npm run build
           export BOTLINE_DATA_KEY="$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64"))')"
