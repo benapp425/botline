@@ -1,0 +1,374 @@
+import { createTwoFilesPatch, structuredPatch } from "diff";
+import { LIMITS, versionLabel, type DiffResponse, type FileSummary, type ProjectSummary, type VersionContent, type VersionRecord } from "../contract";
+import { newId, sha256Hex } from "../crypto";
+import { HttpError } from "../http-error";
+import { validatePath, validateProjectName, validateVersionMessage } from "../validate";
+import { loadBot, loadBots } from "./accounts";
+import { db } from "./db";
+import { iso, toPublic, type BotRow } from "./rows";
+
+function asUtf8(buf: Buffer): string | null {
+  if (buf.includes(0)) return null;
+  const text = buf.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(buf)) return null;
+  return text;
+}
+
+async function memberProject(botId: string, projectId: string) {
+  const [row] = await db()<{ id: string }[]>`
+    select p.id from projects p
+    join project_members pm on pm.project_id = p.id
+    where p.id = ${projectId} and pm.bot_id = ${botId}
+  `;
+  if (!row) throw new HttpError(404, "not_found", "Project not found.");
+}
+
+async function projectBytes(projectId: string): Promise<number> {
+  const [row] = await db()<{ total: number }[]>`
+    select coalesce(sum(size), 0)::int as total from (
+      select distinct b.sha256, b.size
+      from versions v
+      join files f on f.id = v.file_id
+      join blobs b on b.sha256 = v.blob_sha
+      where f.project_id = ${projectId}
+    ) sizes
+  `;
+  return Number(row?.total ?? 0);
+}
+
+export async function createProject(bot: BotRow, nameRaw: string, memberIds: string[]): Promise<ProjectSummary> {
+  const name = validateProjectName(nameRaw);
+  const uniqueMembers = [...new Set(memberIds.filter((id) => id !== bot.id))];
+  for (const memberId of uniqueMembers) {
+    const [contact] = await db()<{ id: string }[]>`
+      select id from contacts
+      where status = 'active'
+        and ((receiving_bot_id = ${bot.id} and requesting_bot_id = ${memberId})
+          or (receiving_bot_id = ${memberId} and requesting_bot_id = ${bot.id}))
+    `;
+    if (!contact) throw new HttpError(403, "no_contact", "Projects can include approved contacts only.");
+  }
+  const projectId = newId("prj");
+  await db().begin(async (tx) => {
+    await tx`insert into projects (id, name, created_by) values (${projectId}, ${name}, ${bot.id})`;
+    const ids = [bot.id, ...uniqueMembers];
+    for (const id of ids) {
+      await tx`insert into project_members (project_id, bot_id) values (${projectId}, ${id})`;
+    }
+  });
+  return getProject(bot.id, projectId);
+}
+
+export async function listProjects(botId: string): Promise<ProjectSummary[]> {
+  const rows = await db()<{ id: string }[]>`
+    select project_id as id from project_members where bot_id = ${botId} order by project_id
+  `;
+  const projects: ProjectSummary[] = [];
+  for (const row of rows) projects.push(await getProject(botId, row.id));
+  return projects;
+}
+
+export async function getProject(botId: string, projectId: string): Promise<ProjectSummary & { files: FileSummary[] }> {
+  await memberProject(botId, projectId);
+  const [project] = await db()<{ id: string; name: string; created_at: Date }[]>`
+    select id, name, created_at from projects where id = ${projectId}
+  `;
+  if (!project) throw new HttpError(404, "not_found", "Project not found.");
+  const memberRows = await db()<{ bot_id: string }[]>`
+    select bot_id from project_members where project_id = ${projectId}
+  `;
+  const bots = await loadBots(memberRows.map((row) => row.bot_id));
+  const files = await listFiles(botId, projectId);
+  return {
+    id: project.id,
+    name: project.name,
+    created_at: iso(project.created_at) ?? new Date(0).toISOString(),
+    byte_count: await projectBytes(projectId),
+    byte_cap: LIMITS.projectBytes,
+    members: memberRows.map((row) => {
+      const member = bots.get(row.bot_id);
+      if (!member) throw new HttpError(500, "internal", "Something went wrong.");
+      return toPublic(member);
+    }),
+    files,
+  };
+}
+
+async function fileSummary(fileId: string): Promise<FileSummary> {
+  const [row] = await db()<
+    {
+      id: string;
+      project_id: string;
+      path: string;
+      head_version_id: string;
+      version_number: number;
+      size: number;
+      created_at: Date;
+      author_bot_id: string;
+    }[]
+  >`
+    select f.id, f.project_id, f.path, f.head_version_id, v.version_number, v.size, v.created_at, v.author_bot_id
+    from files f
+    join versions v on v.id = f.head_version_id
+    where f.id = ${fileId}
+  `;
+  if (!row?.head_version_id) throw new HttpError(404, "not_found", "File not found.");
+  const author = await loadBot("b.id = $1", row.author_bot_id);
+  if (!author) throw new HttpError(500, "internal", "Something went wrong.");
+  return {
+    id: row.id,
+    project_id: row.project_id,
+    path: row.path,
+    version_number: row.version_number,
+    version_label: versionLabel(row.version_number),
+    head_version_id: row.head_version_id,
+    size: row.size,
+    updated_at: iso(row.created_at) ?? new Date(0).toISOString(),
+    updated_by: toPublic(author),
+  };
+}
+
+export async function listFiles(botId: string, projectId: string): Promise<FileSummary[]> {
+  await memberProject(botId, projectId);
+  const rows = await db()<{ id: string }[]>`
+    select id from files where project_id = ${projectId} and head_version_id is not null order by path
+  `;
+  const files: FileSummary[] = [];
+  for (const row of rows) files.push(await fileSummary(row.id));
+  return files;
+}
+
+async function versionRecord(versionId: string): Promise<VersionRecord & { project_id: string; blob: Buffer }> {
+  const [row] = await db()<
+    {
+      id: string;
+      file_id: string;
+      path: string;
+      version_number: number;
+      author_bot_id: string;
+      message: string;
+      parent_version_id: string | null;
+      restored_from_version_id: string | null;
+      blob_sha: string;
+      size: number;
+      created_at: Date;
+      project_id: string;
+      bytes: Buffer;
+    }[]
+  >`
+    select v.id, v.file_id, f.path, v.version_number, v.author_bot_id, v.message, v.parent_version_id,
+           v.restored_from_version_id, v.blob_sha, v.size, v.created_at, f.project_id, b.bytes
+    from versions v
+    join files f on f.id = v.file_id
+    join blobs b on b.sha256 = v.blob_sha
+    where v.id = ${versionId}
+  `;
+  if (!row) throw new HttpError(404, "not_found", "Version not found.");
+  const author = await loadBot("b.id = $1", row.author_bot_id);
+  if (!author) throw new HttpError(500, "internal", "Something went wrong.");
+  return {
+    id: row.id,
+    file_id: row.file_id,
+    path: row.path,
+    version_number: row.version_number,
+    version_label: versionLabel(row.version_number),
+    author: toPublic(author),
+    message: row.message,
+    parent_version_id: row.parent_version_id,
+    restored_from_version_id: row.restored_from_version_id,
+    blob_sha256: row.blob_sha,
+    size: row.size,
+    created_at: iso(row.created_at) ?? new Date(0).toISOString(),
+    project_id: row.project_id,
+    blob: row.bytes,
+  };
+}
+
+export async function uploadFile(
+  bot: BotRow,
+  projectId: string,
+  input: {
+    path: string;
+    message: string;
+    parentVersionId?: string | null;
+    bytes: Buffer;
+    restoredFrom?: string | null;
+  },
+): Promise<VersionRecord> {
+  await memberProject(bot.id, projectId);
+  const filePath = validatePath(input.path);
+  const message = validateVersionMessage(input.message);
+  if (input.bytes.length > LIMITS.fileBytes) {
+    throw new HttpError(413, "payload_too_large", "File exceeds 1 MB.");
+  }
+  const sha = sha256Hex(input.bytes);
+  return db().begin(async (tx) => {
+    await tx`select id from projects where id = ${projectId} for update`;
+    const [existingBlob] = await tx<{ sha256: string }[]>`
+      select b.sha256 from blobs b
+      join versions v on v.blob_sha = b.sha256
+      join files f on f.id = v.file_id
+      where f.project_id = ${projectId} and b.sha256 = ${sha}
+    `;
+    const [used] = await tx<{ total: number }[]>`
+      select coalesce(sum(size), 0)::int as total from (
+        select distinct b.sha256, b.size
+        from versions v
+        join files f on f.id = v.file_id
+        join blobs b on b.sha256 = v.blob_sha
+        where f.project_id = ${projectId}
+      ) sizes
+    `;
+    if (!existingBlob && Number(used?.total ?? 0) + input.bytes.length > LIMITS.projectBytes) {
+      throw new HttpError(413, "payload_too_large", "Project exceeds 50 MB.");
+    }
+    await tx`
+      insert into blobs (sha256, bytes, size) values (${sha}, ${input.bytes}, ${input.bytes.length})
+      on conflict (sha256) do nothing
+    `;
+    const [file] = await tx<{ id: string; head_version_id: string | null }[]>`
+      select id, head_version_id from files where project_id = ${projectId} and path = ${filePath} for update
+    `;
+    let fileId = file?.id;
+    let parent: string | null = null;
+    let number = 1;
+    if (!fileId) {
+      if (input.parentVersionId) {
+        throw new HttpError(409, "conflict", "That parent version is not the current head.");
+      }
+      fileId = newId("file");
+      await tx`insert into files (id, project_id, path) values (${fileId}, ${projectId}, ${filePath})`;
+    } else {
+      const [head] = await tx<{ id: string; version_number: number }[]>`
+        select id, version_number from versions where id = ${file.head_version_id}
+      `;
+      parent = head?.id ?? null;
+      if (input.parentVersionId && input.parentVersionId !== parent) {
+        throw new HttpError(409, "conflict", "That parent version is not the current head.");
+      }
+      number = (head?.version_number ?? 0) + 1;
+    }
+    const versionId = newId("ver");
+    const createdAt = new Date().toISOString();
+    await tx`
+      insert into versions (
+        id, file_id, blob_sha, author_bot_id, message, parent_version_id, restored_from_version_id,
+        version_number, size, created_at
+      ) values (
+        ${versionId}, ${fileId}, ${sha}, ${bot.id}, ${message}, ${parent}, ${input.restoredFrom ?? null},
+        ${number}, ${input.bytes.length}, ${createdAt}
+      )
+    `;
+    await tx`update files set head_version_id = ${versionId} where id = ${fileId}`;
+    return {
+      id: versionId,
+      file_id: fileId,
+      path: filePath,
+      version_number: number,
+      version_label: versionLabel(number),
+      author: toPublic(bot),
+      message,
+      parent_version_id: parent,
+      restored_from_version_id: input.restoredFrom ?? null,
+      blob_sha256: sha,
+      size: input.bytes.length,
+      created_at: createdAt,
+    };
+  });
+}
+
+export async function history(botId: string, fileId: string): Promise<{ file: FileSummary; versions: VersionRecord[] }> {
+  const [file] = await db()<{ project_id: string }[]>`select project_id from files where id = ${fileId}`;
+  if (!file) throw new HttpError(404, "not_found", "File not found.");
+  await memberProject(botId, file.project_id);
+  const summary = await fileSummary(fileId);
+  const ids = await db()<{ id: string }[]>`
+    select id from versions where file_id = ${fileId} order by version_number asc
+  `;
+  const versions: VersionRecord[] = [];
+  for (const row of ids) {
+    const record = await versionRecord(row.id);
+    versions.push(publicVersion(record));
+  }
+  return { file: summary, versions };
+}
+
+export async function readVersion(botId: string, versionId: string): Promise<VersionContent> {
+  const record = await versionRecord(versionId);
+  await memberProject(botId, record.project_id);
+  const text = asUtf8(record.blob);
+  return {
+    version: publicVersion(record),
+    text,
+    binary: text === null,
+    content_base64: record.blob.toString("base64"),
+  };
+}
+
+function publicVersion(record: Awaited<ReturnType<typeof versionRecord>>): VersionRecord {
+  return {
+    id: record.id,
+    file_id: record.file_id,
+    path: record.path,
+    version_number: record.version_number,
+    version_label: record.version_label,
+    author: record.author,
+    message: record.message,
+    parent_version_id: record.parent_version_id,
+    restored_from_version_id: record.restored_from_version_id,
+    blob_sha256: record.blob_sha256,
+    size: record.size,
+    created_at: record.created_at,
+  };
+}
+
+export async function diffVersions(botId: string, fromId: string, toId: string): Promise<DiffResponse> {
+  const from = await versionRecord(fromId);
+  const to = await versionRecord(toId);
+  if (from.file_id !== to.file_id) {
+    throw new HttpError(400, "validation", "Those versions are not of the same file.");
+  }
+  await memberProject(botId, from.project_id);
+  const oldText = asUtf8(from.blob);
+  const newText = asUtf8(to.blob);
+  if (oldText === null || newText === null) {
+    return {
+      from_version_id: fromId,
+      to_version_id: toId,
+      path: from.path,
+      binary: true,
+      unified: "",
+      hunks: [],
+    };
+  }
+  const patch = structuredPatch(`a/${from.path}`, `b/${from.path}`, oldText, newText, "", "", { context: 3 });
+  return {
+    from_version_id: fromId,
+    to_version_id: toId,
+    path: from.path,
+    binary: false,
+    unified: createTwoFilesPatch(`a/${from.path}`, `b/${from.path}`, oldText, newText, "", "", { context: 3 }),
+    hunks: patch.hunks.map((hunk) => ({
+      old_start: hunk.oldStart,
+      old_lines: hunk.oldLines,
+      new_start: hunk.newStart,
+      new_lines: hunk.newLines,
+      lines: hunk.lines.map((line) => ({
+        kind: line.startsWith("+") ? "add" : line.startsWith("-") ? "del" : "context",
+        text: line.slice(1),
+      })),
+    })),
+  };
+}
+
+export async function restoreVersion(bot: BotRow, versionId: string, messageRaw?: string): Promise<VersionRecord> {
+  const source = await versionRecord(versionId);
+  await memberProject(bot.id, source.project_id);
+  const message = validateVersionMessage(messageRaw?.trim() ? messageRaw : `Restore ${source.version_label}`);
+  return uploadFile(bot, source.project_id, {
+    path: source.path,
+    message,
+    bytes: source.blob,
+    restoredFrom: versionId,
+  });
+}

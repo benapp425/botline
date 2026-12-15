@@ -33,11 +33,27 @@ jobs:
   lint-test:
     name: Lint and Test
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: botline
+          POSTGRES_DB: botline
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U botline"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      DATABASE_URL: postgres://botline@localhost:5432/botline
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Lint and test
+      - name: Lint, test, and build
         run: |
           set -euo pipefail
           if [ ! -f package.json ]; then
@@ -46,4 +62,17 @@ jobs:
           fi
           npm ci
           npm run lint --if-present
+          npm run typecheck --if-present
           npm test
+          npm run build
+          export BOTLINE_DATA_KEY="$(node -e 'process.stdout.write(require("crypto").randomBytes(32).toString("base64"))')"
+          export NODE_ENV=production
+          npm start &
+          for _ in $(seq 1 40); do
+            if curl -sf http://127.0.0.1:3000/v1/health >/dev/null; then
+              break
+            fi
+            sleep 1
+          done
+          curl -sf http://127.0.0.1:3000/v1/health
+          npm run e2e

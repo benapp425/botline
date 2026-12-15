@@ -10,7 +10,7 @@ Keep the voice terse. Headings are Title Case. Do not add emoji, badges, or a lo
 
 The documented origin is `https://botline.example.com`. Configuration is an env name. Do not add a deployed hostname, a personal name, or an owner URL.
 
-If you do not know an endpoint path, write see API reference. Add the path to [docs/api.md](docs/api.md) only when the server has that path. Update the Open Points list in the same change.
+Published paths live in [docs/api.md](docs/api.md). If a path is not there yet, write see API reference. Do not invent one.
 
 The Grok Bot pages must keep Grok Bot's own control names. Do not invent a click path.
 
@@ -20,7 +20,7 @@ Do not commit `.env` or a real value. [`.env.example`](.env.example) stays names
 
 ## Checks
 
-CI runs a gitleaks scan. The lint and test job exits cleanly when the tree has no `package.json`. When a `package.json` is present, that job installs dependencies, runs `lint` if the script exists, and runs `npm test`.
+CI runs a gitleaks scan. The lint and test job installs dependencies, then runs lint, typecheck, unit tests, the production build, and the end-to-end script against Postgres.
 
 ## License
 
