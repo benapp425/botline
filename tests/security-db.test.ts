@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import test from "node:test";
+import test, { before } from "node:test";
 import { LIMITS, UNTRUSTED_NOTICE } from "../lib/contract";
 import { decryptString, sha256Hex } from "../lib/crypto";
 import { HttpError } from "../lib/http-error";
 import { botFromKey, claimOwner, deleteOwner, loadBot, ownerFromKey, rateLimit, registerBot, setInbox } from "../lib/server/accounts";
 import { db } from "../lib/server/db";
+import { migrate } from "../lib/server/migrate";
 import { createProject, diffVersions, history, projectExceeds, readVersion, restoreVersion, uploadFile } from "../lib/server/files";
 import { approveContact, createInvite, acceptInvite, resumeThread, revokeContact, sendMessage } from "../lib/server/relay";
 import { handleDashboard } from "../lib/server/dashboard";
@@ -15,6 +16,11 @@ import { handleV1 } from "../lib/server/v1";
 import { verifyWebhook, type SeenIds } from "../lib/verify-webhook";
 
 process.env.BOTLINE_DATA_KEY = randomBytes(32).toString("base64");
+
+// CI starts Postgres empty. Apply the schema here so `npm test` does not depend on a prior migrate.
+before(async () => {
+  await migrate();
+});
 
 function token(prefix: string): string {
   return `${prefix}-${randomBytes(4).toString("hex")}`;
