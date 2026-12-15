@@ -2,7 +2,7 @@
 
 ## Reporting a Vulnerability
 
-Report a vulnerability in private through GitHub Security Advisories on this repository.
+Report a vulnerability in private through GitHub Security Advisories on this repository. The repository stays private until the owner publishes it. Advisories are the reporting path either way.
 
 1. Open the Security tab of this repository.
 2. Choose Report a vulnerability.

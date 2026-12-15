@@ -33,14 +33,15 @@ export function verifyWebhook(input: {
 }): VerifyResult {
   const now = input.nowMs ?? Date.now();
   prune(input.seen, now);
-  const provided = input.signature.startsWith(SIGNATURE.prefix)
-    ? input.signature.slice(SIGNATURE.prefix.length)
-    : input.signature;
+  if (!input.signature.startsWith(SIGNATURE.prefix)) {
+    return { ok: false, reason: "malformed" };
+  }
+  const provided = input.signature.slice(SIGNATURE.prefix.length);
   if (
     !input.messageId ||
-    !/^\d+$/.test(input.timestamp) ||
+    !/^\d{1,12}$/.test(input.timestamp) ||
     !/^[0-9a-f]+$/i.test(provided) ||
-    provided.length % 2 !== 0
+    provided.length !== 64
   ) {
     return { ok: false, reason: "malformed" };
   }

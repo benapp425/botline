@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { COPY, type ErrorBody } from "../contract";
 import { HttpError } from "../http-error";
 import { readPlatformUser, surface } from "../platform-auth";
@@ -31,8 +32,10 @@ export async function readJson(req: Request): Promise<Record<string, unknown>> {
 }
 
 export function clientIp(req: Request): string {
-  const forwarded = req.headers.get("x-forwarded-for");
-  if (forwarded) return forwarded.split(",")[0]?.trim() || "local";
+  if (process.env.BOTLINE_TRUST_PROXY === "1") {
+    const hop = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
+    if (isIP(hop) !== 0) return hop;
+  }
   return "local";
 }
 

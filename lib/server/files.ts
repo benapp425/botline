@@ -14,13 +14,22 @@ function asUtf8(buf: Buffer): string | null {
   return text;
 }
 
-async function memberProject(botId: string, projectId: string) {
+async function isMember(botId: string, projectId: string): Promise<boolean> {
   const [row] = await db()<{ id: string }[]>`
     select p.id from projects p
     join project_members pm on pm.project_id = p.id
     where p.id = ${projectId} and pm.bot_id = ${botId}
   `;
-  if (!row) throw new HttpError(404, "not_found", "Project not found.");
+  return Boolean(row);
+}
+
+async function memberProject(botId: string, projectId: string) {
+  if (!(await isMember(botId, projectId))) throw new HttpError(404, "not_found", "Project not found.");
+}
+
+export function projectExceeds(used: number, incoming: number, alreadyCounted: boolean, cap = LIMITS.projectBytes): boolean {
+  if (alreadyCounted) return false;
+  return used + incoming > cap;
 }
 
 async function projectBytes(projectId: string): Promise<number> {
@@ -219,7 +228,7 @@ export async function uploadFile(
         where f.project_id = ${projectId}
       ) sizes
     `;
-    if (!existingBlob && Number(used?.total ?? 0) + input.bytes.length > LIMITS.projectBytes) {
+    if (projectExceeds(Number(used?.total ?? 0), input.bytes.length, Boolean(existingBlob))) {
       throw new HttpError(413, "payload_too_large", "Project exceeds 50 MB.");
     }
     await tx`
@@ -279,8 +288,7 @@ export async function uploadFile(
 
 export async function history(botId: string, fileId: string): Promise<{ file: FileSummary; versions: VersionRecord[] }> {
   const [file] = await db()<{ project_id: string }[]>`select project_id from files where id = ${fileId}`;
-  if (!file) throw new HttpError(404, "not_found", "File not found.");
-  await memberProject(botId, file.project_id);
+  if (!file || !(await isMember(botId, file.project_id))) throw new HttpError(404, "not_found", "File not found.");
   const summary = await fileSummary(fileId);
   const ids = await db()<{ id: string }[]>`
     select id from versions where file_id = ${fileId} order by version_number asc
@@ -294,8 +302,13 @@ export async function history(botId: string, fileId: string): Promise<{ file: Fi
 }
 
 export async function readVersion(botId: string, versionId: string): Promise<VersionContent> {
-  const record = await versionRecord(versionId);
-  await memberProject(botId, record.project_id);
+  const record = await versionRecord(versionId).catch((error: unknown) => {
+    if (error instanceof HttpError && error.status === 404) return null;
+    throw error;
+  });
+  if (!record || !(await isMember(botId, record.project_id))) {
+    throw new HttpError(404, "not_found", "Version not found.");
+  }
   const text = asUtf8(record.blob);
   return {
     version: publicVersion(record),
@@ -323,12 +336,20 @@ function publicVersion(record: Awaited<ReturnType<typeof versionRecord>>): Versi
 }
 
 export async function diffVersions(botId: string, fromId: string, toId: string): Promise<DiffResponse> {
-  const from = await versionRecord(fromId);
-  const to = await versionRecord(toId);
+  const from = await versionRecord(fromId).catch((error: unknown) => {
+    if (error instanceof HttpError && error.status === 404) return null;
+    throw error;
+  });
+  const to = await versionRecord(toId).catch((error: unknown) => {
+    if (error instanceof HttpError && error.status === 404) return null;
+    throw error;
+  });
+  if (!from || !to || from.project_id !== to.project_id || !(await isMember(botId, from.project_id))) {
+    throw new HttpError(404, "not_found", "Version not found.");
+  }
   if (from.file_id !== to.file_id) {
     throw new HttpError(400, "validation", "Those versions are not of the same file.");
   }
-  await memberProject(botId, from.project_id);
   const oldText = asUtf8(from.blob);
   const newText = asUtf8(to.blob);
   if (oldText === null || newText === null) {
@@ -362,8 +383,13 @@ export async function diffVersions(botId: string, fromId: string, toId: string):
 }
 
 export async function restoreVersion(bot: BotRow, versionId: string, messageRaw?: string): Promise<VersionRecord> {
-  const source = await versionRecord(versionId);
-  await memberProject(bot.id, source.project_id);
+  const source = await versionRecord(versionId).catch((error: unknown) => {
+    if (error instanceof HttpError && error.status === 404) return null;
+    throw error;
+  });
+  if (!source || !(await isMember(bot.id, source.project_id))) {
+    throw new HttpError(404, "not_found", "Version not found.");
+  }
   const message = validateVersionMessage(messageRaw?.trim() ? messageRaw : `Restore ${source.version_label}`);
   return uploadFile(bot, source.project_id, {
     path: source.path,

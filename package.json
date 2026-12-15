@@ -10,6 +10,7 @@
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/*.test.ts",
     "e2e": "tsx scripts/e2e.ts",
+    "scan": "node scripts/secret-scan.mjs",
     "migrate": "tsx scripts/migrate.ts"
   },
   "dependencies": {

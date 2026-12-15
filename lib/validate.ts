@@ -134,44 +134,7 @@ export function validateAuthMode(raw: string | undefined): WebhookAuthMode {
   throw new HttpError(400, "validation", "Auth mode must be hmac, bearer, or both.");
 }
 
-function isBlockedHost(host: string): boolean {
-  const name = host.toLowerCase();
-  if (name === "localhost" || name === "127.0.0.1" || name === "::1") return false;
-  if (name === "metadata.google.internal" || name.endsWith(".internal") || name.endsWith(".local")) {
-    return true;
-  }
-  const match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(name);
-  if (!match) return false;
-  const parts = match.slice(1).map(Number);
-  if (parts.some((part) => part > 255)) return true;
-  const [a, b] = parts;
-  if (a === 10 || a === 127 || a === 0) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  return false;
-}
-
-export function validateWebhookUrl(raw: string): string {
-  if (raw.length > 2000) throw new HttpError(400, "validation", "Webhook URL is invalid.");
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    throw new HttpError(400, "validation", "Webhook URL is invalid.");
-  }
-  if (url.username || url.password) {
-    throw new HttpError(400, "validation", "Webhook URL can't include credentials.");
-  }
-  const local =
-    url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "::1";
-  if (url.protocol === "http:" && local) return url.toString();
-  if (url.protocol !== "https:" || isBlockedHost(url.hostname)) {
-    throw new HttpError(400, "validation", "Webhook URL must use HTTPS.");
-  }
-  return url.toString();
-}
+export { validateWebhookUrl } from "./webhook-target";
 
 export function previewLine(body: string): string {
   const line = body.split(/\r?\n/, 1)[0]?.trim() ?? "";

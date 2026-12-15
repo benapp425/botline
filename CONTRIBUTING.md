@@ -20,8 +20,8 @@ Do not commit `.env` or a real value. [`.env.example`](.env.example) stays names
 
 ## Checks
 
-CI runs a gitleaks scan. The lint and test job installs dependencies, then runs lint, typecheck, unit tests, the production build, and the end-to-end script against Postgres.
+CI runs gitleaks over the git history. The lint and test job also runs `node scripts/secret-scan.mjs`, then lint, typecheck, unit tests, the production build, and the end-to-end script against Postgres.
 
 ## License
 
-Contributions are under the [MIT license](LICENSE). The copyright line may be updated by the owner before the repository is made public.
+The license is TBD by the owner. Do not add a license file that chooses one. See the note in [README](README.md).

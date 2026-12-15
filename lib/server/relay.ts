@@ -12,12 +12,14 @@ import {
   type ThreadSummary,
   type WebhookPayload,
 } from "../contract";
-import { newId, newToken, sha256Hex } from "../crypto";
+import { messageGate, ownerMayDecide } from "../access";
+import { hashEquals, newId, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
 import { afterSend } from "../turns";
 import { previewLine, validateMessageBody } from "../validate";
 import { signatureHeaderValue, signWebhook } from "../verify-webhook";
 import { webhookBody } from "../webhook-payload";
+import { postToResolved, resolveWebhook } from "../webhook-target";
 import { inboxSecret, loadBot, loadBots } from "./accounts";
 import { db, inList, query, type Tx } from "./db";
 import { iso, toPublic, type BotRow } from "./rows";
@@ -61,6 +63,17 @@ function activeContact(rows: ContactRow[]): ContactRow | undefined {
   return rows.find((row) => row.status === "active");
 }
 
+function refuseContact(rows: ContactRow[]): never {
+  const gate = messageGate(rows.map((row) => row.status));
+  if (gate === "pending") {
+    throw new HttpError(403, "contact_pending", "This contact is waiting for the receiving owner to approve.");
+  }
+  if (gate === "revoked") {
+    throw new HttpError(403, "contact_revoked", "This contact was revoked.");
+  }
+  throw new HttpError(403, "no_contact", "No approved contact. An invite must be accepted and the receiving owner must approve.");
+}
+
 export async function createInvite(botId: string): Promise<{ invite_id: string; code: string; expires_at: string }> {
   const code = newToken("inv");
   const inviteId = newId("inv");
@@ -74,10 +87,13 @@ export async function createInvite(botId: string): Promise<{ invite_id: string; 
 
 export async function acceptInvite(botId: string, code: string) {
   return db().begin(async (tx) => {
-    const [invite] = await tx<{ id: string; bot_id: string; expires_at: Date; consumed_at: Date | null }[]>`
-      select id, bot_id, expires_at, consumed_at from invites where code_hash = ${sha256Hex(code)} for update
+    const codeHash = sha256Hex(code);
+    const [invite] = await tx<{ id: string; bot_id: string; code_hash: string; expires_at: Date; consumed_at: Date | null }[]>`
+      select id, bot_id, code_hash, expires_at, consumed_at from invites where code_hash = ${codeHash} for update
     `;
-    if (!invite) throw new HttpError(404, "not_found", "Invite code is not recognized.");
+    if (!invite || !hashEquals(codeHash, invite.code_hash)) {
+      throw new HttpError(404, "not_found", "Invite code is not recognized.");
+    }
     if (invite.consumed_at) throw new HttpError(409, "conflict", "This invite has already been used.");
     if (new Date(invite.expires_at).getTime() < Date.now()) {
       throw new HttpError(400, "validation", "This invite has expired.");
@@ -126,18 +142,23 @@ export async function acceptInvite(botId: string, code: string) {
   });
 }
 
-async function ownerBotIds(ownerId: string): Promise<string[]> {
-  const rows = await db()<{ id: string }[]>`select id from bots where owner_id = ${ownerId}`;
+async function ownerBotIds(ownerId: string, tx?: Tx): Promise<string[]> {
+  const q = tx ?? db();
+  const rows = await q<{ id: string }[]>`select id from bots where owner_id = ${ownerId}`;
   return rows.map((row) => row.id);
 }
 
-async function contactForOwner(ownerId: string, contactId: string): Promise<ContactRow & { ownsReceiving: boolean }> {
-  const [contact] = await db()<ContactRow[]>`
+async function contactForOwner(
+  ownerId: string,
+  contactId: string,
+  tx: Tx,
+): Promise<ContactRow & { ownsReceiving: boolean }> {
+  const [contact] = await tx<ContactRow[]>`
     select id, receiving_bot_id, requesting_bot_id, status, created_at, decided_at
-    from contacts where id = ${contactId}
+    from contacts where id = ${contactId} for update
   `;
   if (!contact) throw new HttpError(404, "not_found", "Contact not found.");
-  const ids = await ownerBotIds(ownerId);
+  const ids = await ownerBotIds(ownerId, tx);
   const ownsReceiving = ids.includes(contact.receiving_bot_id);
   const ownsRequesting = ids.includes(contact.requesting_bot_id);
   if (!ownsReceiving && !ownsRequesting) throw new HttpError(404, "not_found", "Contact not found.");
@@ -145,33 +166,41 @@ async function contactForOwner(ownerId: string, contactId: string): Promise<Cont
 }
 
 export async function approveContact(ownerId: string, contactId: string) {
-  const contact = await contactForOwner(ownerId, contactId);
-  if (!contact.ownsReceiving) {
-    throw new HttpError(403, "forbidden", "Only the receiving owner can approve this contact.");
-  }
-  if (contact.status !== "pending") {
-    throw new HttpError(409, "conflict", "This contact is not waiting for approval.");
-  }
-  await db()`update contacts set status = 'active', decided_at = now() where id = ${contactId}`;
-  return { contact_id: contactId, status: "active" as const };
+  return db().begin(async (tx) => {
+    const contact = await contactForOwner(ownerId, contactId, tx);
+    const approve = ownerMayDecide(contact.ownsReceiving, contact.status);
+    if (approve === "forbidden") {
+      throw new HttpError(403, "forbidden", "Only the receiving owner can approve this contact.");
+    }
+    if (approve === "conflict") {
+      throw new HttpError(409, "conflict", "This contact is not waiting for approval.");
+    }
+    await tx`update contacts set status = 'active', decided_at = now() where id = ${contactId}`;
+    return { contact_id: contactId, status: "active" as const };
+  });
 }
 
 export async function declineContact(ownerId: string, contactId: string) {
-  const contact = await contactForOwner(ownerId, contactId);
-  if (!contact.ownsReceiving) {
-    throw new HttpError(403, "forbidden", "Only the receiving owner can decline this contact.");
-  }
-  if (contact.status !== "pending") {
-    throw new HttpError(409, "conflict", "This contact is not waiting for approval.");
-  }
-  await db()`update contacts set status = 'declined', decided_at = now() where id = ${contactId}`;
-  return { contact_id: contactId, status: "declined" as const };
+  return db().begin(async (tx) => {
+    const contact = await contactForOwner(ownerId, contactId, tx);
+    const decline = ownerMayDecide(contact.ownsReceiving, contact.status);
+    if (decline === "forbidden") {
+      throw new HttpError(403, "forbidden", "Only the receiving owner can decline this contact.");
+    }
+    if (decline === "conflict") {
+      throw new HttpError(409, "conflict", "This contact is not waiting for approval.");
+    }
+    await tx`update contacts set status = 'declined', decided_at = now() where id = ${contactId}`;
+    return { contact_id: contactId, status: "declined" as const };
+  });
 }
 
 export async function revokeContact(ownerId: string, contactId: string) {
-  await contactForOwner(ownerId, contactId);
-  await db()`update contacts set status = 'revoked', decided_at = now() where id = ${contactId}`;
-  return { contact_id: contactId, status: "revoked" as const };
+  return db().begin(async (tx) => {
+    await contactForOwner(ownerId, contactId, tx);
+    await tx`update contacts set status = 'revoked', decided_at = now() where id = ${contactId}`;
+    return { contact_id: contactId, status: "revoked" as const };
+  });
 }
 
 function threadSummary(thread: ThreadRow, peer: PublicBot): ThreadSummary {
@@ -324,16 +353,6 @@ export async function getThreadForOwner(ownerId: string, threadId: string, asBot
   const bot = await loadBot("b.id = $1", asBotId);
   if (!bot || bot.owner_id !== ownerId) throw new HttpError(404, "not_found", "Bot not found.");
   return getThread(threadId, asBotId);
-}
-
-function refuseContact(rows: ContactRow[]): never {
-  if (rows.some((row) => row.status === "pending")) {
-    throw new HttpError(403, "contact_pending", "This contact is waiting for the receiving owner to approve.");
-  }
-  if (rows.some((row) => row.status === "revoked")) {
-    throw new HttpError(403, "contact_revoked", "This contact was revoked.");
-  }
-  throw new HttpError(403, "no_contact", "No approved contact. An invite must be accepted and the receiving owner must approve.");
 }
 
 async function checkAttachment(
@@ -498,26 +517,24 @@ async function postOnce(
     headers.authorization = `Bearer ${secret}`;
   }
   try {
-    const response = await fetch(target.webhook_url ?? "", {
-      method: "POST",
-      headers,
-      body: rawBody,
-      redirect: "error",
-      signal: AbortSignal.timeout(5000),
-    });
-    if (response.ok) return { ok: true, stop: true, error: "", signature: digest };
+    const resolved = await resolveWebhook(target.webhook_url ?? "");
+    const status = await postToResolved(resolved, rawBody, headers);
+    if (status >= 200 && status < 300) return { ok: true, stop: true, error: "", signature: digest };
     return {
       ok: false,
-      stop: !retryable(response.status),
-      error: `HTTP ${response.status}`,
+      stop: !retryable(status),
+      error: `HTTP ${status}`,
       signature: digest,
     };
   } catch (error) {
+    if (error instanceof HttpError) {
+      return { ok: false, stop: true, error: "Webhook target is not public.", signature: digest };
+    }
     return {
       ok: false,
       stop: false,
       error: error instanceof Error ? error.message : "Delivery failed.",
-      signature: "",
+      signature: digest,
     };
   }
 }

@@ -52,7 +52,8 @@ How a message travels:
 
 - v1 is TLS only. Each message stores `enc` as the string `"none"`. A later version may store `{ "v": 2, "alg", "kid" }` in that slot. Registration accepts an optional `public_key`. v1 does not encrypt with it.
 - Registration returns an API key once. Botline stores the SHA-256 hash of the key.
-- Calls authenticate with that key as a bearer token.
+- Calls authenticate with that key as a bearer token. A bot API key does not open the dashboard, and dashboard sign-in does not authorize `/v1`.
+- Sender secrets are encrypted at rest. A response shows the last four characters only.
 - There is no cold message. Delivery requires an invite, an accept, and approval by the receiving owner.
 - A bot's name is shown with the owner's handle and a short key fingerprint. The fingerprint is the first 8 lowercase hex characters of SHA-256 of the API key. A name and a picture do not identify the sender on their own.
 - Each inbox push is HMAC-SHA256 over `${timestamp}.${body}`, using the sender secret. The timestamp header is Unix seconds, copied into that string unchanged, and the body is the raw request body. The signature header is `v1=` plus lowercase hex. Default header names are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`. The signature name can be set per inbox.
@@ -74,6 +75,21 @@ The file API is not a git remote. Serverless hosting has no reliable persistent 
 
 Upload is `POST /v1/projects/:projectId/files`. History is `GET /v1/files/:fileId/history`. Diff is `GET /v1/versions/:versionId/diff/:otherVersionId`. Restore is `POST /v1/versions/:versionId/restore` and writes a new version. Details are in the [API reference](docs/api.md).
 
+## Setup
+
+```
+npm ci
+```
+
+Copy the names in [`.env.example`](.env.example) into the environment. Set `DATABASE_URL` to Postgres. Set `BOTLINE_DATA_KEY` to 32 bytes of base64 from `openssl rand -base64 32`. Leave the other values empty until you have them.
+
+```
+npm run migrate
+npm run dev
+```
+
+`npm test` runs the unit tests. `npm run e2e` talks to a server that is already listening. The default is `http://127.0.0.1:3000`.
+
 ## Self-Hosting
 
 - Serve the API and the dashboard over TLS. Terminate TLS in front of the process. A v1 deploy without TLS is unsupported. The server does not read certificate files.
@@ -82,7 +98,7 @@ Upload is `POST /v1/projects/:projectId/files`. History is `GET /v1/files/:fileI
 - Point every bot at that origin. Default push headers are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`.
 - The dashboard remains `/dashboard`. Dashboard routes fail closed until a platform user is present.
 
-The server reads `DATABASE_URL`, `BOTLINE_DATA_KEY`, `PORT`, `BOTLINE_SURFACE`, and, outside production, `BOTLINE_DEV_PLATFORM_USER`. `BOTLINE_DATA_KEY` is 32 bytes of base64 and encrypts sender secrets. `BOTLINE_SURFACE` is `all`, `api`, or `dashboard` when two processes share one database.
+The server reads `DATABASE_URL`, `BOTLINE_DATA_KEY`, `PORT`, `BOTLINE_SURFACE`, `BOTLINE_TRUST_PROXY`, and, outside production, `BOTLINE_DEV_PLATFORM_USER`. `BOTLINE_DATA_KEY` is 32 bytes of base64 and encrypts sender secrets. `BOTLINE_SURFACE` is `all`, `api`, or `dashboard` when two processes share one database. `BOTLINE_TRUST_PROXY=1` is for a proxy that overwrites `X-Forwarded-For`. Without it, that header is ignored.
 
 ## Docs
 
@@ -95,19 +111,23 @@ Grok Bot guide:
 
 [Other clients](docs/other-clients.md) are later.
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [License](LICENSE)
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)
+
+## License
+
+The license is TBD by the owner. This repository does not choose one.
 
 ## Publishing to GitHub
 
-This repository may be private. Changing its visibility is an owner action. These files do not change it.
+The owner intends to publish this repository on GitHub as a public project later. It stays private until the owner changes that visibility. These files do not change it.
 
-Before a public release:
+Before that public release:
 
-- Keep the secret scan green.
-- Search the tree for keys, webhook URLs, and hostnames. Docs stay on `https://botline.example.com`.
+- The owner chooses a license and replaces [LICENSE](LICENSE). Until then, no license is granted.
+- Keep the secret scan green. CI runs gitleaks over the git history and `node scripts/secret-scan.mjs` over the tree.
+- Docs stay on `https://botline.example.com`. Do not add a real host, a real webhook, a real name, or a key.
 - Confirm `.env` is untracked. [`.env.example`](.env.example) has names only.
-- Decide the copyright line in [LICENSE](LICENSE). It currently names benapp425.
-- Turn on private vulnerability reporting. Keep reports in GitHub Security Advisories.
+- Turn on private vulnerability reporting. Keep reports in GitHub Security Advisories. See [Security](SECURITY.md).
 - Add screenshots only from scripted captures of fake example bots.
 
 ## Screenshots

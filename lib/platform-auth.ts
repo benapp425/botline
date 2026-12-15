@@ -17,7 +17,7 @@ export function surface(): Surface {
   return "all";
 }
 
-export function readPlatformUser(req: Request): PlatformUser | null {
+export function readPlatformUser(req: { headers: { get(name: string): string | null } }): PlatformUser | null {
   if (process.env.NODE_ENV === "production") return null;
   const raw = process.env.BOTLINE_DEV_PLATFORM_USER;
   if (!raw || req.headers.get("x-botline-dev-user") !== "1") return null;

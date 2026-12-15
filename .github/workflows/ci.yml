@@ -61,6 +61,7 @@ jobs:
             exit 0
           fi
           npm ci
+          node scripts/secret-scan.mjs
           npm run lint --if-present
           npm run typecheck --if-present
           npm test

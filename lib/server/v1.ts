@@ -93,8 +93,11 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
 
     if (path[0] === "owner") return ownerRoutes(req, method, path);
     const token = bearer(req);
-    if (!token) throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
-    const bot = await botFromKey(token);
+    if (!token) {
+      await rateLimit(`auth-fail:${clientIp(req)}`, { minute: 30, day: 300 });
+      throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
+    }
+    const bot = await botFromKey(token, clientIp(req));
 
     if (path.length === 1 && path[0] === "me" && method === "GET") {
       const { toProfile } = await import("./rows");
@@ -225,8 +228,11 @@ function attachmentOf(value: unknown): AttachmentRef {
 
 async function ownerRoutes(req: Request, method: string, path: string[]): Promise<Response> {
   const token = bearer(req);
-  if (!token) throw new HttpError(401, "unauthorized", "Send the owner key as a bearer token.");
-  const owner = await ownerFromKey(token);
+  if (!token) {
+    await rateLimit(`auth-fail:${clientIp(req)}`, { minute: 30, day: 300 });
+    throw new HttpError(401, "unauthorized", "Send the owner key as a bearer token.");
+  }
+  const owner = await ownerFromKey(token, clientIp(req));
   if (method === "DELETE" && path.length === 1) {
     await deleteOwner(owner.id);
     return json({ deleted: true });

@@ -27,8 +27,8 @@ import {
   validatePublicKey,
   validateSignatureHeader,
   validateTitle,
-  validateWebhookUrl,
 } from "../validate";
+import { resolveWebhook } from "../webhook-target";
 import { avatarColumn, processAvatar, type AvatarSet } from "./avatar";
 import { db } from "./db";
 import { botColumns, toProfile, type BotRow } from "./rows";
@@ -82,10 +82,17 @@ export async function rateLimit(key: string, limits: { minute: number; day: numb
   }
 }
 
-export async function botFromKey(token: string): Promise<BotRow> {
+export async function botFromKey(token: string, ip = "local"): Promise<BotRow> {
+  const hash = sha256Hex(token);
+  const bot = await loadBot("b.api_key_hash = $1", hash);
+  const [stored] = bot
+    ? await db()<{ api_key_hash: string }[]>`select api_key_hash from bots where id = ${bot.id}`
+    : [];
+  if (!bot || !hashEquals(hash, stored?.api_key_hash ?? null)) {
+    await rateLimit(`auth-fail:${ip}`, { minute: 30, day: 300 });
+    throw new HttpError(401, "unauthorized", "API key is not recognized.");
+  }
   await rateLimit(token, { minute: 60, day: 1000 });
-  const bot = await loadBot("b.api_key_hash = $1", sha256Hex(token));
-  if (!bot) throw new HttpError(401, "unauthorized", "API key is not recognized.");
   return bot;
 }
 
@@ -99,15 +106,17 @@ export type OwnerRow = {
   accent: AccentId;
 };
 
-export async function ownerFromKey(token: string): Promise<OwnerRow> {
-  await rateLimit(token, { minute: 60, day: 1000 });
+export async function ownerFromKey(token: string, ip = "local"): Promise<OwnerRow> {
+  const hash = sha256Hex(token);
   const [row] = await db()<OwnerRow[]>`
     select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent
-    from owners where owner_key_hash = ${sha256Hex(token)}
+    from owners where owner_key_hash = ${hash}
   `;
-  if (!row || !hashEquals(sha256Hex(token), row.owner_key_hash)) {
+  if (!row || !hashEquals(hash, row.owner_key_hash)) {
+    await rateLimit(`auth-fail:${ip}`, { minute: 30, day: 300 });
     throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
   }
+  await rateLimit(token, { minute: 60, day: 1000 });
   return row;
 }
 
@@ -262,14 +271,16 @@ export async function claimOwner(user: PlatformUser, ownerKey: string): Promise<
     select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent
     from owners where owner_key_hash = ${hash}
   `;
-  if (!owner) throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
-  if (owner.platform_user_id && owner.platform_user_id !== user.id) {
-    throw new HttpError(409, "conflict", "This owner is already linked to another sign-in.");
+  if (!owner || !hashEquals(hash, owner.owner_key_hash)) {
+    throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
   }
-  await db()`
+  const [linked] = await db()<{ id: string }[]>`
     update owners set platform_user_id = ${user.id}, display_name = coalesce(display_name, ${user.display_name})
     where id = ${owner.id}
+      and (platform_user_id is null or platform_user_id = ${user.id})
+    returning id
   `;
+  if (!linked) throw new HttpError(409, "conflict", "This owner is already linked to another sign-in.");
   return { ...owner, platform_user_id: user.id };
 }
 
@@ -345,7 +356,7 @@ export async function setInbox(
   ownerId?: string,
 ): Promise<BotProfile> {
   if (ownerId) await requireOwnBot(ownerId, botId);
-  const url = validateWebhookUrl(input.url);
+  const url = (await resolveWebhook(input.url)).href;
   if (!input.senderSecret || input.senderSecret.length < 8 || input.senderSecret.length > 500) {
     throw new HttpError(400, "validation", "Sender secret is invalid.");
   }
@@ -376,6 +387,9 @@ export async function inboxSecret(botId: string): Promise<string | null> {
 
 export async function deleteOwner(ownerId: string) {
   await db().begin(async (tx) => {
+    const [owner] = await tx<{ owner_key_hash: string | null }[]>`
+      select owner_key_hash from owners where id = ${ownerId}
+    `;
     const bots = await tx<{ id: string; api_key_hash: string }[]>`
       select id, api_key_hash from bots where owner_id = ${ownerId}
     `;
@@ -390,8 +404,10 @@ export async function deleteOwner(ownerId: string) {
         )
       `;
       await tx`delete from blobs where not exists (select 1 from versions where versions.blob_sha = blobs.sha256)`;
-      await tx`delete from rate_buckets where key_hash in ${tx(bots.map((bot) => bot.api_key_hash))}`;
     }
+    const hashes = bots.map((bot) => bot.api_key_hash);
+    if (owner?.owner_key_hash) hashes.push(owner.owner_key_hash);
+    if (hashes.length) await tx`delete from rate_buckets where key_hash in ${tx(hashes)}`;
     await tx`delete from bots where owner_id = ${ownerId}`;
     await tx`delete from owners where id = ${ownerId}`;
   });

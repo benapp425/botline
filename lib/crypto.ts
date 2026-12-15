@@ -24,11 +24,16 @@ export function fingerprintOf(apiKey: string): string {
   return sha256Hex(apiKey).slice(0, 8);
 }
 
+function digestBytes(hex: string | null): Buffer | null {
+  if (!hex || !/^[0-9a-f]{64}$/i.test(hex)) return null;
+  return Buffer.from(hex, "hex");
+}
+
+/** Constant-time compare of two SHA-256 hex digests. A bad length or non-hex value is not equal. */
 export function hashEquals(a: string, b: string | null): boolean {
-  if (!b) return false;
-  const left = Buffer.from(a);
-  const right = Buffer.from(b);
-  if (left.length !== right.length) return false;
+  const left = digestBytes(a);
+  const right = digestBytes(b);
+  if (!left || !right) return false;
   return timingSafeEqual(left, right);
 }
 
