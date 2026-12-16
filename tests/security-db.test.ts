@@ -425,3 +425,21 @@ test("an owner stops at the configured bot cap", async () => {
     }
   }
 });
+
+test("a second migrate does not block while another session holds the advisory lock", async () => {
+  await migrate();
+  const url = process.env.DATABASE_URL;
+  assert.ok(url, "DATABASE_URL is required");
+  const postgres = (await import("postgres")).default;
+  const holder = postgres(url, { max: 1, connect_timeout: 5 });
+  try {
+    await holder`select pg_advisory_lock(4815, 162342)`;
+    const started = Date.now();
+    await migrate();
+    const elapsed = Date.now() - started;
+    assert.ok(elapsed < 1_500, `migrate waited ${elapsed}ms on a held advisory lock`);
+  } finally {
+    await holder`select pg_advisory_unlock(4815, 162342)`.catch(() => undefined);
+    await holder.end({ timeout: 5 });
+  }
+});

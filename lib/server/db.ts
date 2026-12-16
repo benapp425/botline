@@ -14,8 +14,15 @@ export function db() {
     const url = databaseUrl();
     const pooled = /pooler|pgbouncer/i.test(url);
     client = postgres(url, {
-      max: 10,
-      idle_timeout: 20,
+      // Serverless instances multiply this pool. Keep it small and short-lived
+      // so a frozen instance cannot pin the database's connections.
+      max: 3,
+      idle_timeout: 10,
+      max_lifetime: 300,
+      connect_timeout: 5,
+      connection: {
+        statement_timeout: 10_000,
+      },
       // Transaction poolers reject prepared statements.
       prepare: !pooled,
       onnotice: () => undefined,

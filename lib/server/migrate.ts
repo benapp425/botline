@@ -55,24 +55,66 @@ export function ensureMigrated(): Promise<void> {
   return pending;
 }
 
-export async function migrate() {
-  const reserved = await db().reserve();
+const ADVISORY_LOCK = [4815, 162342] as const;
+
+type Query = {
+  (strings: TemplateStringsArray, ...values: unknown[]): Promise<{ id: string }[]>;
+  unsafe(sql: string): Promise<unknown>;
+};
+
+function pgCode(error: unknown): string | undefined {
+  if (error && typeof error === "object" && "code" in error && typeof (error as { code: unknown }).code === "string") {
+    return (error as { code: string }).code;
+  }
+  return undefined;
+}
+
+/** True when the newest migration is recorded. A missing table means nothing is applied. */
+async function latestApplied(sql: Query): Promise<boolean> {
+  const latest = migrationSources().at(-1);
+  if (!latest) return true;
   try {
-    await reserved`select pg_advisory_lock(4815, 162342)`;
-    await reserved`
-      create table if not exists schema_migrations (
-        id text primary key,
-        applied_at timestamptz not null default now()
-      )
-    `;
-    for (const file of migrationSources()) {
-      const applied = await reserved`select id from schema_migrations where id = ${file.id}`;
-      if (applied.length) continue;
-      await reserved.unsafe(file.sql);
-      await reserved`insert into schema_migrations (id) values (${file.id})`;
-    }
-  } finally {
-    await reserved`select pg_advisory_unlock(4815, 162342)`.catch(() => undefined);
-    reserved.release();
+    const rows = await sql`select id from schema_migrations where id = ${latest.id}`;
+    return rows.length > 0;
+  } catch (error) {
+    if (pgCode(error) === "42P01") return false;
+    throw error;
+  }
+}
+
+/**
+ * Applies any missing migrations. When the latest one is already recorded,
+ * this is one read and does not take a lock, so a frozen instance cannot
+ * stall everyone else. The build also runs this script while DATABASE_URL
+ * is set, so a normal cold start finds the schema already applied.
+ *
+ * A real migration takes a transaction-scoped advisory lock and gives up
+ * after 5 seconds. That lock ends with the transaction, including when the
+ * instance is killed.
+ */
+export async function migrate() {
+  if (await latestApplied(db() as unknown as Query)) return;
+  try {
+    await db().begin(async (tx) => {
+      const sql = tx as unknown as Query;
+      await sql`select set_config('lock_timeout', '5s', true)`;
+      await sql`select pg_advisory_xact_lock(${ADVISORY_LOCK[0]}, ${ADVISORY_LOCK[1]})`;
+      await sql`
+        create table if not exists schema_migrations (
+          id text primary key,
+          applied_at timestamptz not null default now()
+        )
+      `;
+      for (const file of migrationSources()) {
+        const applied = await sql`select id from schema_migrations where id = ${file.id}`;
+        if (applied.length) continue;
+        await sql.unsafe(file.sql);
+        await sql`insert into schema_migrations (id) values (${file.id})`;
+      }
+    });
+  } catch (error) {
+    if (pgCode(error) === "55P03" && (await latestApplied(db() as unknown as Query).catch(() => false))) return;
+    if (pgCode(error) === "55P03") throw new HttpError(503, "internal", "Database is busy. Try again.");
+    throw error;
   }
 }
