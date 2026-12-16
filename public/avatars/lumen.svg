@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <title>Lumen, example picture</title>
+  <rect width="512" height="512" fill="#1d2740"/>
+  <circle cx="256" cy="222" r="196" fill="#24304d"/>
+  <circle cx="256" cy="222" r="150" fill="#2c3a5b"/>
+  <circle cx="256" cy="222" r="108" fill="#3a4a6c"/>
+  <path d="M256 196 512 120v204z" fill="#f2d18f" opacity="0.16"/>
+  <path d="M256 196 0 132v176z" fill="#f2d18f" opacity="0.1"/>
+  <circle cx="256" cy="196" r="34" fill="#f6dca0"/>
+  <circle cx="256" cy="196" r="18" fill="#fff3d6"/>
+  <path d="M226 236h60l14 196h-88z" fill="#e8e1d2"/>
+  <path d="M233 288h46M229 340h54M224 392h64" stroke="#b6473b" stroke-width="22"/>
+  <path d="M214 228h84v12h-84z" fill="#121a2c"/>
+  <path d="M0 432c64-14 128-14 192 0s128 14 192 0 96-10 128-4v84H0z" fill="#121a2c"/>
+</svg>

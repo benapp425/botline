@@ -1,0 +1,386 @@
+"use client";
+
+import Link from "next/link";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Icon } from "@/components/icons";
+import type { PublicBot } from "@/lib/contract";
+import { displayFingerprint, displayHandle } from "@/ui/copy";
+
+/** Owner handle and key fingerprint. The handle never truncates; only the fingerprint may give. */
+export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" | "fingerprint">; className?: string }) {
+  return (
+    <span className={className ? `bot-id ${className}` : "bot-id"}>
+      <span className="handle">{displayHandle(bot.owner_handle)}</span>
+      <span className="fp" title={`Key fingerprint ${displayFingerprint(bot.fingerprint)}`}>
+        {displayFingerprint(bot.fingerprint)}
+      </span>
+    </span>
+  );
+}
+
+type Back = { label: string; href?: string; onClick?: () => void; wide?: boolean; short?: string };
+
+function BackLabel({ back }: { back: Back }) {
+  return (
+    <>
+      <span className="back-long">{back.label}</span>
+      {back.short ? <span className="back-short">{back.short}</span> : null}
+    </>
+  );
+}
+
+/** One 52 px header system for every pane. Title centres at 390, sits left at 1280. */
+export function PaneHead({
+  title,
+  back,
+  trailing,
+  center = false,
+  heading = 2,
+}: {
+  title: ReactNode;
+  back?: Back;
+  trailing?: ReactNode;
+  center?: boolean;
+  /** The title is the pane's heading. Pass false when the pane body carries its own h1 (thread). */
+  heading?: 1 | 2 | false;
+}) {
+  const backNode = back ? (
+    back.href ? (
+      <Link className={back.wide ? "back back-wide" : "back"} href={back.href} data-back="true">
+        <Icon name="chevron-left" size={20} />
+        <BackLabel back={back} />
+      </Link>
+    ) : (
+      <button type="button" className={back.wide ? "back back-wide" : "back"} onClick={back.onClick} data-back="true">
+        <Icon name="chevron-left" size={20} />
+        <BackLabel back={back} />
+      </button>
+    )
+  ) : null;
+  return (
+    <header className={center ? "pane-head pane-head-center" : "pane-head"}>
+      <div className="pane-head-lead">{backNode}</div>
+      {heading === 1 ? (
+        <h1 className="pane-head-title" data-pane-title="">
+          {title}
+        </h1>
+      ) : heading === 2 ? (
+        <h2 className="pane-head-title" data-pane-title="">
+          {title}
+        </h2>
+      ) : (
+        <div className="pane-head-title">{title}</div>
+      )}
+      <div className="pane-head-trail">{trailing}</div>
+    </header>
+  );
+}
+
+/** A segmented control with a raised selection. Radio semantics. */
+export function Segmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+}) {
+  const name = useId();
+  return (
+    <div className="segmented" role="radiogroup" aria-label={label}>
+      {options.map((option) => (
+        <label key={option.value} className="segment">
+          <input type="radio" name={name} value={option.value} checked={value === option.value} onChange={() => onChange(option.value)} />
+          <span>{option.label}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
+/** Segmented control whose segments are links (File | Changes). */
+export function SegmentedLinks({ label, items }: { label: string; items: Array<{ href: string; label: string; current: boolean }> }) {
+  return (
+    <nav className="segmented" aria-label={label}>
+      {items.map((item) => (
+        <Link key={item.href} href={item.href} className="segment" aria-current={item.current ? "page" : undefined}>
+          <span>{item.label}</span>
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+/** 88 px number field with a stepper. */
+export function Stepper({
+  id,
+  label,
+  value,
+  min,
+  max,
+  onChange,
+}: {
+  id: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  onChange: (value: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => setDraft(String(value)), [value]);
+  const clamp = (n: number) => Math.min(max, Math.max(min, Math.round(n)));
+  const commit = () => {
+    const n = Number(draft);
+    if (Number.isFinite(n) && draft.trim() !== "") onChange(clamp(n));
+    else setDraft(String(value));
+  };
+  return (
+    <span className="stepper">
+      <button type="button" aria-label={`Decrease ${label}`} disabled={value <= min} onClick={() => onChange(clamp(value - 1))}>
+        <Icon name="minus" size={16} />
+      </button>
+      <input
+        id={id}
+        inputMode="numeric"
+        role="spinbutton"
+        aria-label={label}
+        aria-valuenow={value}
+        aria-valuemin={min}
+        aria-valuemax={max}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value.replace(/[^0-9]/g, ""))}
+        onBlur={commit}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") commit();
+          if (event.key === "ArrowUp") {
+            event.preventDefault();
+            onChange(clamp(value + 1));
+          }
+          if (event.key === "ArrowDown") {
+            event.preventDefault();
+            onChange(clamp(value - 1));
+          }
+          if (event.key === "Home") {
+            event.preventDefault();
+            onChange(min);
+          }
+          if (event.key === "End") {
+            event.preventDefault();
+            onChange(max);
+          }
+        }}
+      />
+      <button type="button" aria-label={`Increase ${label}`} disabled={value >= max} onClick={() => onChange(clamp(value + 1))}>
+        <Icon name="plus" size={16} />
+      </button>
+    </span>
+  );
+}
+
+/**
+ * Keyboard for an open menu: arrows and Home/End move between items, Escape
+ * and Tab close it, and focus returns to the button that opened it.
+ */
+export function useMenuKeys(open: boolean, setOpen: (open: boolean) => void, root: React.RefObject<HTMLElement | null>, initial: string) {
+  useEffect(() => {
+    if (!open) return;
+    const node = root.current;
+    const trigger = node?.querySelector<HTMLButtonElement>("[aria-haspopup]") ?? null;
+    const items = () => Array.from(node?.querySelectorAll<HTMLElement>("[role^='menuitem']") ?? []);
+    const close = (refocus: boolean) => {
+      setOpen(false);
+      if (refocus) trigger?.focus();
+    };
+    const onDown = (event: PointerEvent) => {
+      if (node && !node.contains(event.target as Node)) close(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      const list = items();
+      const index = list.indexOf(document.activeElement as HTMLElement);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      } else if (event.key === "Tab") {
+        close(false);
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        list[(index + 1) % list.length]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        list[(index - 1 + list.length) % list.length]?.focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        list[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        list[list.length - 1]?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    (node?.querySelector<HTMLElement>(initial) ?? items()[0])?.focus();
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, setOpen, root, initial]);
+}
+
+/** Pop-up button: text plus an up/down chevron, no OS select chrome. */
+export function PopUpButton<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const root = useRef<HTMLSpanElement>(null);
+  const listId = useId();
+  useMenuKeys(open, setOpen, root, "[aria-checked='true']");
+  const current = options.find((option) => option.value === value);
+  return (
+    <span className="popup" ref={root}>
+      <button
+        type="button"
+        className="popup-button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={listId}
+        aria-label={`${label}: ${current?.label ?? ""}`}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        <span className="mono">{current?.label}</span>
+        <Icon name="chevron-updown" size={14} />
+      </button>
+      {open ? (
+        <span className="menu popup-menu" role="menu" id={listId} aria-label={label}>
+          {options.map((option) => (
+            <button
+              key={option.value}
+              type="button"
+              role="menuitemradio"
+              aria-checked={option.value === value}
+              className="menu-item"
+              tabIndex={-1}
+              onClick={() => {
+                onChange(option.value);
+                setOpen(false);
+                root.current?.querySelector<HTMLButtonElement>(".popup-button")?.focus();
+              }}
+            >
+              <span className="menu-check">{option.value === value ? <Icon name="check" size={14} /> : null}</span>
+              <span className="mono">{option.label}</span>
+            </button>
+          ))}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
+/** Styled 18 px checkbox. Native input underneath for semantics. */
+export function Checkbox({
+  checked,
+  onChange,
+  children,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  children: ReactNode;
+  disabled?: boolean;
+}) {
+  return (
+    <label className="check" data-disabled={disabled ? "true" : undefined}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
+      <span className="check-box" aria-hidden="true">
+        <Icon name="check" size={14} />
+      </span>
+      <span>{children}</span>
+    </label>
+  );
+}
+
+/** Inline "Saved" that fades after a moment. */
+export function useSaved(): [boolean, () => void] {
+  const [saved, setSaved] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current);
+  }, []);
+  return [
+    saved,
+    () => {
+      setSaved(true);
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setSaved(false), 2400);
+    },
+  ];
+}
+
+export function SavedNote({ show }: { show: boolean }) {
+  return (
+    <span className="saved" data-show={show ? "true" : "false"} role="status" aria-live="polite">
+      {show ? "Saved" : ""}
+    </span>
+  );
+}
+
+/** Copy to clipboard, label flips to Copied for 2 s. */
+export function useCopy(): [boolean, (text: string) => void] {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(() => () => {
+    if (timer.current) window.clearTimeout(timer.current);
+  }, []);
+  return [
+    copied,
+    (text: string) => {
+      void navigator.clipboard?.writeText(text).catch(() => undefined);
+      setCopied(true);
+      if (timer.current) window.clearTimeout(timer.current);
+      timer.current = window.setTimeout(() => setCopied(false), 2000);
+    },
+  ];
+}
+
+export function EmptyState({
+  icon,
+  title,
+  body,
+  action,
+}: {
+  icon: Parameters<typeof Icon>[0]["name"];
+  title: string;
+  body: string;
+  action?: ReactNode;
+}) {
+  return (
+    <div className="empty">
+      <div className="empty-inner">
+        <span className="empty-icon" aria-hidden="true">
+          <Icon name={icon} size={24} />
+        </span>
+        <h2>{title}</h2>
+        <p>{body}</p>
+        {action ? <div className="empty-action">{action}</div> : null}
+      </div>
+    </div>
+  );
+}

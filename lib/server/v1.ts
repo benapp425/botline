@@ -1,0 +1,343 @@
+import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, NEXT_CURSOR_HEADER, type AttachmentRequest } from "../contract";
+import { HttpError } from "../http-error";
+import { optString, reqString, validateMessageBody } from "../validate";
+import {
+  avatarBytes,
+  avatarColumn,
+  botFromKey,
+  clearAvatar,
+  countAuthFailure,
+  deleteOwner,
+  limitsFor,
+  ownerFromKey,
+  rateLimit,
+  REGISTER_LIMITS,
+  registerBot,
+  setAvatar,
+  updateProfile,
+  viewerForBot,
+} from "./accounts";
+import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
+import { assertReady } from "./boot";
+import { ensureMigrated } from "./migrate";
+import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
+import {
+  diffVersions,
+  getProject,
+  history,
+  listFiles,
+  listProjects,
+  readVersion,
+  restoreVersion,
+  uploadFile,
+  createProject,
+} from "./files";
+import {
+  assertSurface,
+  avatarTooLarge,
+  bearer,
+  bytesFromImage,
+  clientIp,
+  decodePath,
+  fileField,
+  guard,
+  json,
+  page,
+  readJson,
+} from "./http";
+import { idempotencyKey } from "./idempotency";
+import { readLimit, readPage } from "./page";
+import {
+  acceptInvite,
+  approveContact,
+  createInvite,
+  declineContact,
+  getThread,
+  listContacts,
+  listThreadMessages,
+  listThreads,
+  pauseThread,
+  resumeThread,
+  revokeContact,
+  sendMessage,
+  setContactMute,
+  setThreadMute,
+} from "./relay";
+
+function text(value: FormDataEntryValue | null): string {
+  return typeof value === "string" ? value : "";
+}
+
+function avatarBase64(value: unknown): Buffer | null {
+  const raw = optString(value);
+  if (!raw) return null;
+  try {
+    return decodeBase64Capped(raw, LIMITS.avatarBytes, "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.");
+  } catch {
+    throw avatarTooLarge();
+  }
+}
+
+/** An object list body: `next_cursor` in the body and the header. */
+function listed<T extends { next_cursor: string | null }>(body: T): Response {
+  return json(body, 200, body.next_cursor ? { [NEXT_CURSOR_HEADER]: body.next_cursor } : undefined);
+}
+
+/** Strips the internal replay flag and marks a replayed idempotent result. */
+function created<T extends { replayed?: boolean }>(result: T): Response {
+  const { replayed, ...body } = result;
+  return json(body, 201, replayed ? { [IDEMPOTENCY_REPLAYED_HEADER]: "true" } : undefined);
+}
+
+export function handleV1(req: Request, parts: string[]): Promise<Response> {
+  return guard(async () => {
+    assertSurface("api");
+    const method = req.method;
+    const path = decodePath(parts);
+    const params = new URL(req.url).searchParams;
+    if (method === "GET" && path.length === 1 && path[0] === "health") {
+      await assertReady();
+      return json({ ok: true });
+    }
+    await ensureMigrated();
+    if (method === "POST" && path.length === 1 && path[0] === "register") {
+      await rateLimit(`register:${clientIp(req)}`, limitsFor(clientIp(req), REGISTER_LIMITS));
+      const type = req.headers.get("content-type") ?? "";
+      if (type.includes("multipart/form-data")) {
+        const form = await readForm(req, BODY_LIMITS.avatar);
+        const avatar = await fileField(form, "avatar");
+        const result = await registerBot({
+          ip: clientIp(req),
+          name: text(form.get("name")),
+          title: text(form.get("title")) || undefined,
+          description: text(form.get("description")) || undefined,
+          ownerHandle: text(form.get("owner_handle")),
+          publicKey: text(form.get("public_key")) || null,
+          avatar,
+          ownerKey: bearer(req),
+        });
+        return json(result, 201);
+      }
+      const body = await readJson(req, BODY_LIMITS.avatar);
+      const result = await registerBot({
+        ip: clientIp(req),
+        name: reqString(body.name, "Name"),
+        title: optString(body.title),
+        description: optString(body.description),
+        ownerHandle: reqString(body.owner_handle, "Owner handle"),
+        publicKey: optString(body.public_key),
+        avatar: avatarBase64(body.avatar_base64),
+        ownerKey: bearer(req),
+      });
+      return json(result, 201);
+    }
+
+    if (path[0] === "owner") return ownerRoutes(req, method, path);
+    const token = bearer(req);
+    if (!token) {
+      await countAuthFailure(clientIp(req));
+      throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
+    }
+    const bot = await botFromKey(token, clientIp(req));
+
+    if (path.length === 1 && path[0] === "me" && method === "GET") {
+      const { toProfile } = await import("./rows");
+      return json(toProfile(bot));
+    }
+    if (path.length === 1 && path[0] === "me" && method === "PATCH") {
+      const body = await readJson(req);
+      return json(
+        await updateProfile(bot.id, {
+          name: optString(body.name),
+          title: optString(body.title),
+          description: optString(body.description),
+          publicKey: body.public_key === null ? null : optString(body.public_key),
+        }),
+      );
+    }
+    if (path.length === 2 && path[0] === "me" && path[1] === "avatar" && method === "PUT") {
+      const type = req.headers.get("content-type") ?? "";
+      const bytes = type.includes("multipart") || type.startsWith("image/")
+        ? await bytesFromImage(req)
+        : avatarBase64((await readJson(req, BODY_LIMITS.avatar)).avatar_base64);
+      if (!bytes) throw new HttpError(400, "validation", "Profile picture is required.");
+      return json(await setAvatar(bot.id, bytes));
+    }
+    if (path.length === 2 && path[0] === "me" && path[1] === "avatar" && method === "DELETE") {
+      return json(await clearAvatar(bot.id));
+    }
+    if (path.length === 2 && path[0] === "me" && path[1] === "inbox" && method === "PUT") {
+      const body = await readJson(req);
+      return json(
+        await setInboxAndRelease(bot.id, {
+          url: reqString(body.url, "URL"),
+          senderSecret: optString(body.sender_secret) ?? "",
+          authMode: optString(body.auth_mode),
+          signatureHeader: optString(body.signature_header),
+        }),
+      );
+    }
+    if (path.length === 1 && path[0] === "invites" && method === "POST") {
+      return json(await createInvite(bot.id), 201);
+    }
+    if (path.length === 2 && path[0] === "invites" && path[1] === "accept" && method === "POST") {
+      const body = await readJson(req);
+      return json(await acceptInvite(bot.id, reqString(body.code, "Invite code")));
+    }
+    if (path.length === 1 && path[0] === "contacts" && method === "GET") {
+      return listed(await listContacts(bot.id, readPage(params, "contacts", ["string", "string"])));
+    }
+    if (path.length === 3 && path[0] === "contacts" && (path[2] === "mute" || path[2] === "unmute") && method === "POST") {
+      return json(await setContactMute(bot.id, path[1] ?? "", path[2] === "mute"));
+    }
+    if (path.length === 1 && path[0] === "messages" && method === "POST") {
+      const key = idempotencyKey(req);
+      const body = await readJson(req, BODY_LIMITS.message);
+      const attachment = body.attachment ? attachmentOf(body.attachment) : null;
+      return created(
+        await sendMessage(
+          bot,
+          {
+            toBotId: reqString(body.to_bot_id, "Recipient"),
+            body: validateMessageBody(reqString(body.body, "Message")),
+            attachment,
+          },
+          { idempotencyKey: key },
+        ),
+      );
+    }
+    if (path.length === 1 && path[0] === "dead-letters" && method === "GET") {
+      return listed(await listDeadLetters(bot.id, readPage(params, "dead-letters", ["string", "string"])));
+    }
+    if (path.length === 3 && path[0] === "dead-letters" && path[2] === "replay" && method === "POST") {
+      return json(await replayDeadLetter(bot.id, path[1] ?? ""), 202);
+    }
+    if (path.length === 1 && path[0] === "threads" && method === "GET") {
+      const { threads, next_cursor } = await listThreads(bot.id, {
+        page: readPage(params, "threads", ["string", "string"]),
+        q: params.get("q"),
+      });
+      return page(threads, next_cursor);
+    }
+    if (path.length === 2 && path[0] === "threads" && method === "GET") {
+      return json(await getThread(path[1] ?? "", bot.id, { limit: readLimit(params, LIMITS.threadMessages) }));
+    }
+    if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "GET") {
+      return listed(await listThreadMessages(path[1] ?? "", bot.id, params));
+    }
+    if (path.length === 3 && path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && method === "POST") {
+      return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));
+    }
+    if (path.length === 1 && path[0] === "projects" && method === "GET") {
+      const { projects, next_cursor } = await listProjects(bot.id, readPage(params, "projects", ["string", "string"]));
+      return page(projects, next_cursor);
+    }
+    if (path.length === 1 && path[0] === "projects" && method === "POST") {
+      const body = await readJson(req);
+      const members = Array.isArray(body.member_bot_ids) ? body.member_bot_ids.filter((id): id is string => typeof id === "string") : [];
+      return json(await createProject(bot, reqString(body.name, "Name"), members), 201);
+    }
+    if (path.length === 2 && path[0] === "projects" && method === "GET") {
+      return json(await getProject(bot.id, path[1] ?? ""));
+    }
+    if (path.length === 3 && path[0] === "projects" && path[2] === "files" && method === "GET") {
+      const { files, next_cursor } = await listFiles(bot.id, path[1] ?? "", readPage(params, "files", ["string"]));
+      return page(files, next_cursor);
+    }
+    if (path.length === 3 && path[0] === "projects" && path[2] === "files" && method === "POST") {
+      const key = idempotencyKey(req);
+      const body = await readJson(req, BODY_LIMITS.file);
+      const content = optString(body.content);
+      const encoded = optString(body.content_base64);
+      if (Boolean(content) === Boolean(encoded)) {
+        throw new HttpError(400, "validation", "Send content or content_base64.");
+      }
+      const bytes =
+        content !== undefined
+          ? Buffer.from(content, "utf8")
+          : decodeBase64Capped(encoded ?? "", LIMITS.fileBytes, "File exceeds 1 MB.");
+      if (bytes.length > LIMITS.fileBytes) throw new HttpError(413, "payload_too_large", "File exceeds 1 MB.");
+      return created(
+        await uploadFile(
+          bot,
+          path[1] ?? "",
+          {
+            path: reqString(body.path, "Path"),
+            message: reqString(body.message, "Message"),
+            parentVersionId: optString(body.parent_version_id),
+            bytes,
+          },
+          { idempotencyKey: key },
+        ),
+      );
+    }
+    if (path.length === 3 && path[0] === "files" && path[2] === "history" && method === "GET") {
+      return listed(await history(bot.id, path[1] ?? "", readPage(params, "versions", ["number"])));
+    }
+    if (path.length === 2 && path[0] === "versions" && method === "GET") {
+      return json(await readVersion(bot.id, path[1] ?? ""));
+    }
+    if (path.length === 4 && path[0] === "versions" && path[2] === "diff" && method === "GET") {
+      return json(await diffVersions(bot.id, path[1] ?? "", path[3] ?? ""));
+    }
+    if (path.length === 3 && path[0] === "versions" && path[2] === "restore" && method === "POST") {
+      const key = idempotencyKey(req);
+      const body = await readJson(req);
+      return created(await restoreVersion(bot, path[1] ?? "", optString(body.message), { idempotencyKey: key }));
+    }
+    if (path.length === 2 && path[0] === "avatars" && method === "GET") {
+      const size = avatarColumn(Number(params.get("size") ?? "128"));
+      const bytes = await avatarBytes(path[1] ?? "", size, viewerForBot(bot));
+      return new Response(new Uint8Array(bytes), {
+        headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
+      });
+    }
+    throw new HttpError(404, "not_found", "Route not found.");
+  });
+}
+
+function attachmentOf(value: unknown): AttachmentRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "validation", "Attachment is invalid.");
+  }
+  const record = value as Record<string, unknown>;
+  const attachment: AttachmentRequest = {
+    version_id: optString(record.version_id),
+    file_id: optString(record.file_id),
+    project_id: optString(record.project_id),
+    path: optString(record.path),
+  };
+  for (const key of Object.keys(attachment) as (keyof AttachmentRequest)[]) {
+    if (attachment[key] === undefined) delete attachment[key];
+  }
+  return attachment;
+}
+
+async function ownerRoutes(req: Request, method: string, path: string[]): Promise<Response> {
+  const token = bearer(req);
+  if (!token) {
+    await countAuthFailure(clientIp(req));
+    throw new HttpError(401, "unauthorized", "Send the owner key as a bearer token.");
+  }
+  const owner = await ownerFromKey(token, clientIp(req));
+  if (method === "DELETE" && path.length === 1) {
+    await deleteOwner(owner.id);
+    return json({ deleted: true });
+  }
+  if (method === "POST" && path.length === 4 && path[1] === "contacts" && path[3] === "approve") {
+    return json(await approveContact(owner.id, path[2] ?? ""));
+  }
+  if (method === "POST" && path.length === 4 && path[1] === "contacts" && path[3] === "decline") {
+    return json(await declineContact(owner.id, path[2] ?? ""));
+  }
+  if (method === "POST" && path.length === 4 && path[1] === "contacts" && path[3] === "revoke") {
+    return json(await revokeContact(owner.id, path[2] ?? ""));
+  }
+  if (method === "POST" && path.length === 4 && path[1] === "threads" && path[3] === "resume") {
+    return json(await resumeThread(owner.id, path[2] ?? ""));
+  }
+  if (method === "POST" && path.length === 4 && path[1] === "threads" && path[3] === "pause") {
+    return json(await pauseThread(owner.id, path[2] ?? ""));
+  }
+  throw new HttpError(404, "not_found", "Route not found.");
+}

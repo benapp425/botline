@@ -1,0 +1,39 @@
+{
+  "name": "botline",
+  "private": true,
+  "version": "0.1.0",
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build && tsx scripts/migrate.ts",
+    "start": "next start",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "e2e": "tsx scripts/e2e.ts && tsx scripts/e2e-browser.ts",
+    "e2e:browser": "tsx scripts/e2e-browser.ts",
+    "scan": "node scripts/secret-scan.mjs",
+    "migrate": "tsx scripts/migrate.ts",
+    "shots": "tsx scripts/shots-v4.ts"
+  },
+  "dependencies": {
+    "diff": "^7.0.0",
+    "next": "^15.5.7",
+    "postgres": "^3.4.7",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "sharp": "^0.34.4"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@eslint/eslintrc": "^3.3.1",
+    "@types/diff": "^7.0.2",
+    "@types/node": "^22.15.21",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "eslint": "^9.28.0",
+    "eslint-config-next": "^15.5.7",
+    "playwright": "^1.55.0",
+    "tsx": "^4.20.3",
+    "typescript": "^5.8.3"
+  }
+}

@@ -1,0 +1,469 @@
+"use client";
+
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import { Avatar } from "@/components/avatar";
+import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
+import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
+import { depthOf, isRoot, mobilePane, parseDash, sectionOf, SETTINGS_SECTIONS, type DashRoute, type Section } from "@/components/dashboard/route";
+import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
+import { statusDotClass } from "@/components/dashboard/status-dot";
+import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
+import { Icon, type IconName } from "@/components/icons";
+import { BotId } from "@/components/kit";
+import { OwnerKeyReveal } from "@/components/owner-key-reveal";
+import { LineMark, Wordmark } from "@/components/wordmark";
+import { PaneError, PaneLoading, type SkeletonKind } from "@/components/dashboard/states";
+import { useSession } from "@/components/session";
+import { useTheme } from "@/components/theme-provider";
+import { useLoad, type LoadStatus } from "@/ui/data/load";
+import { LiveStoreProvider } from "@/ui/data/live";
+import { findProject, isRequest, threadContact, useRouteLoad, useStore } from "@/ui/data/store";
+import { DemoStoreProvider, type EmptySection } from "@/ui/mock/store";
+import { DEMO } from "@/ui/mode";
+
+const SECTIONS: Array<{ id: Section; href: string; label: string; icon: IconName }> = [
+  { id: "threads", href: "/dashboard/threads", label: "Threads", icon: "threads" },
+  { id: "projects", href: "/dashboard/projects", label: "Projects", icon: "projects" },
+  { id: "contacts", href: "/dashboard/contacts", label: "Contacts", icon: "contacts" },
+  { id: "settings", href: "/dashboard/settings", label: "Settings", icon: "settings" },
+];
+
+function markScrolled(event: UIEvent<HTMLElement>) {
+  const target = event.currentTarget;
+  const next = target.scrollTop > 2 ? "true" : "false";
+  if (target.dataset.scrolled !== next) target.dataset.scrolled = next;
+}
+
+function Sidebar({ section, activeThread }: { section: Section; activeThread: string | null }) {
+  const { state } = useStore();
+  const owner = state.owner;
+  const requests = state.contacts.filter(isRequest).length;
+  const counts: Record<Section, number | null> = {
+    threads: state.threads.length,
+    projects: state.projects.length,
+    contacts: state.contacts.filter((contact) => !isRequest(contact)).length,
+    settings: null,
+  };
+  const recent = [...state.threads]
+    .filter((thread) => threadContact(state, thread).status !== "revoked")
+    .sort((a, b) => Date.parse(b.last_message_at ?? "1970-01-01") - Date.parse(a.last_message_at ?? "1970-01-01"));
+
+  return (
+    <div className="side">
+      <div className="side-head">
+        <span className="side-wordmark">
+          <Wordmark href="/dashboard/threads" size="sm" />
+        </span>
+        <Link className="side-linemark" href="/dashboard/threads" aria-label="Botline">
+          <LineMark />
+        </Link>
+      </div>
+      <nav className="side-nav" aria-label="Dashboard">
+        {SECTIONS.map((item) => (
+          <Link
+            key={item.id}
+            href={item.href}
+            className="side-item"
+            aria-current={section === item.id ? "page" : undefined}
+            title={item.label}
+          >
+            <Icon name={item.icon} size={20} />
+            <span className="side-text">{item.label}</span>
+            {item.id === "contacts" && requests > 0 ? (
+              <span className="side-badge" title={`${requests} ${requests === 1 ? "Request" : "Requests"}`}>
+                <span className="sr">
+                  {requests} {requests === 1 ? "Request" : "Requests"}
+                </span>
+              </span>
+            ) : null}
+            {counts[item.id] !== null ? <span className="side-count">{counts[item.id]}</span> : null}
+          </Link>
+        ))}
+      </nav>
+      {recent.length > 0 ? (
+        <div className="side-recent">
+          <p className="side-label">Recent</p>
+          {recent.map((thread) => (
+            <Link
+              key={thread.id}
+              href={`/dashboard/threads/${thread.id}`}
+              className="side-item side-bot"
+              aria-current={thread.id === activeThread ? "true" : undefined}
+              title={`${thread.peer.name} ${thread.peer.owner_handle}`}
+            >
+              <Avatar bot={thread.peer} size={24} />
+              <span className="side-text">{thread.peer.name}</span>
+              {thread.paused ? <span className="side-state state-paused">Paused</span> : null}
+            </Link>
+          ))}
+        </div>
+      ) : null}
+      <Link className="side-owner" href="/dashboard/settings" title={`${owner.name} ${owner.owner_handle}`}>
+        <Avatar bot={owner} size={32} />
+        <span className="side-owner-text">
+          <span className="side-owner-name">{owner.name}</span>
+          <BotId bot={owner} />
+        </span>
+        <span className="side-status" title={owner.webhook.status} role="img" aria-label={owner.webhook.status}>
+          <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
+          <span className="sr">{owner.webhook.status}</span>
+        </span>
+      </Link>
+    </div>
+  );
+}
+
+function TabBar({ section }: { section: Section }) {
+  const { state } = useStore();
+  const requests = state.contacts.filter(isRequest).length;
+  return (
+    <nav className="tabbar" aria-label="Sections">
+      {SECTIONS.map((item) => (
+        <Link key={item.id} href={item.href} aria-current={section === item.id ? "page" : undefined}>
+          <span className="tab-icon">
+            <Icon name={item.icon} size={24} />
+            {item.id === "contacts" && requests > 0 ? <span className="tab-badge" aria-hidden="true" /> : null}
+          </span>
+          <span className="tab-label">{item.label}</span>
+        </Link>
+      ))}
+    </nav>
+  );
+}
+
+type PaneSpec = {
+  kind: SkeletonKind;
+  what: string;
+  error: string;
+  head?: { title: string; back?: { label: string; href: string; short?: string; wide?: boolean } };
+};
+
+const LIST_SPECS: Record<Section, PaneSpec> = {
+  threads: { kind: "rows", what: "threads", error: "Couldn’t Load Threads", head: { title: "Threads" } },
+  projects: { kind: "rows", what: "projects", error: "Couldn’t Load Projects", head: { title: "Projects" } },
+  contacts: { kind: "rows", what: "contacts", error: "Couldn’t Load Contacts", head: { title: "Contacts" } },
+  settings: { kind: "cells", what: "settings", error: "Couldn’t Load Settings", head: { title: "Settings" } },
+};
+
+/** What the detail pane is while it loads or fails: its shape, its header and back, and the words. */
+function detailSpec(route: DashRoute, projectName: string | null): PaneSpec | null {
+  switch (route.kind) {
+    case "thread":
+      return { kind: "thread", what: "the thread", error: "Couldn’t Load This Thread", head: { title: "", back: { label: "Threads", href: "/dashboard/threads" } } };
+    case "project":
+      return { kind: "table", what: "the project", error: "Couldn’t Load This Project", head: { title: projectName ?? "", back: { label: "Projects", href: "/dashboard/projects" } } };
+    case "file":
+    case "diff":
+      return {
+        kind: "doc",
+        what: route.kind === "diff" ? "the changes" : "the file",
+        error: route.kind === "diff" ? "Couldn’t Load the Changes" : "Couldn’t Load This File",
+        head: { title: "", back: { label: projectName ?? "Project", short: "Files", wide: true, href: `/dashboard/projects/${route.projectId}` } },
+      };
+    case "contacts":
+      return route.contactId
+        ? { kind: "profile", what: "the contact", error: "Couldn’t Load This Contact", head: { title: "Contact", back: { label: "Contacts", href: "/dashboard/contacts" } } }
+        : null;
+    case "settings": {
+      if (!route.section) return null;
+      const label = SETTINGS_SECTIONS.find((item) => item.id === route.section)?.label ?? "Settings";
+      return { kind: "cells", what: label, error: `Couldn’t Load ${label}`, head: { title: label, back: { label: "Settings", href: "/dashboard/settings" } } };
+    }
+    default:
+      return null;
+  }
+}
+
+function paneState(spec: PaneSpec, status: LoadStatus, retry: () => void, retried: boolean, withHead = true) {
+  const head = withHead ? spec.head : undefined;
+  if (status === "loading") return <PaneLoading kind={spec.kind} head={head} what={spec.what} />;
+  return <PaneError head={head} title={spec.error} onRetry={retry} focus={retried} />;
+}
+
+/** The element to focus when a pane comes in: its h1, else its header title, else the pane. */
+function focusPane(pane: HTMLElement | null) {
+  if (!pane) return;
+  const target = Array.from(pane.querySelectorAll<HTMLElement>("[data-pane-title]")).find((el) => !el.closest(".pane-ghost") && isShown(el)) ?? pane;
+  if (!target.hasAttribute("tabindex") && !target.matches("a, button, input, textarea, select")) target.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: true });
+}
+
+function isShown(el: Element | null): boolean {
+  if (!el || el === document.body || !el.isConnected) return false;
+  if (el.closest("[inert], [aria-hidden='true']")) return false;
+  const style = getComputedStyle(el);
+  if (style.visibility === "hidden") return false;
+  return el.getClientRects().length > 0;
+}
+
+function Frame({
+  path,
+  revoke,
+  info,
+  overlay,
+}: {
+  path: string[];
+  revoke: string | null;
+  info: boolean;
+  overlay: "owner-key" | null;
+}) {
+  const route = parseDash(path);
+  const { state, error, clearError } = useStore();
+  const load = useLoad();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const infoOpener = useRef<HTMLElement | null>(null);
+  const pathname = usePathname();
+  const [infoOpen, setInfoOpen] = useState(info);
+  const [dir, setDir] = useState<"forward" | "back" | "none">("none");
+  const [step, setStep] = useState(0);
+  const prev = useRef<{ path: string; depth: number; pane: string } | null>(null);
+  const ghost = useRef<ReactNode>(null);
+
+  /* What the detail pane needs beyond the lists: a thread's messages, a project's files, a file's history. */
+  const shownProject =
+    route && (route.kind === "projects" || route.kind === "project" || route.kind === "file" || route.kind === "diff")
+      ? route.kind === "projects"
+        ? (state.projects[0]?.id ?? null)
+        : route.projectId
+      : null;
+  const detailLoad = useRouteLoad(route, route?.kind === "projects" && shownProject ? [`project:${shownProject}`] : []);
+
+  const depth = route ? depthOf(route, infoOpen) : 0;
+  const pane = route ? mobilePane(route, infoOpen) : "list";
+
+  useEffect(() => {
+    const last = prev.current;
+    prev.current = { path: pathname, depth, pane };
+    if (!last || (last.path === pathname && last.depth === depth)) return;
+    setDir(depth > last.depth ? "forward" : depth < last.depth ? "back" : "none");
+    if (last.pane === pane && last.path !== pathname && depth !== last.depth) setStep((n) => n + 1);
+  }, [pathname, depth, pane]);
+
+  /*
+   * Focus follows the push. At 390 the old pane slides away, so focus moves to
+   * the new pane's heading; going back, it returns to the row that was opened.
+   * At 1280 focus only moves when the focused control left the screen (a file
+   * collapses the list, for example).
+   */
+  const lastPath = useRef(pathname);
+  useEffect(() => {
+    const from = lastPath.current;
+    if (from === pathname) return;
+    lastPath.current = pathname;
+    const shell = shellRef.current;
+    if (!shell) return;
+    const narrow = window.matchMedia("(max-width: 1099px)").matches;
+    const frame = requestAnimationFrame(() => {
+      if (!narrow && isShown(document.activeElement)) return;
+      const visible = shell.querySelector<HTMLElement>(`.pane.${shell.dataset.pane === "list" ? "list" : "detail"}`);
+      const back = Array.from(visible?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []).find(
+        (link) => new URL(link.href).pathname === from && isShown(link),
+      );
+      if (back) back.focus({ preventScroll: true });
+      else focusPane(narrow ? visible : shell.querySelector<HTMLElement>(".pane.detail"));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (info) setInfoOpen(true);
+  }, [info]);
+  const infoPath = useRef(pathname);
+  useEffect(() => {
+    if (infoPath.current === pathname) return;
+    infoPath.current = pathname;
+    setInfoOpen(false);
+  }, [pathname]);
+
+  const closeInfo = useCallback(() => {
+    setInfoOpen(false);
+    const opener = infoOpener.current;
+    requestAnimationFrame(() => {
+      if (opener && isShown(opener)) opener.focus({ preventScroll: true });
+      else focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.detail") ?? null);
+    });
+  }, []);
+  const toggleInfo = useCallback(() => {
+    setInfoOpen((open) => {
+      if (!open) {
+        infoOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        requestAnimationFrame(() => focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.info") ?? null));
+      }
+      return !open;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!infoOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu']")) closeInfo();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [infoOpen, closeInfo]);
+
+  if (!route) return null;
+  const section = sectionOf(route);
+  const activeThread = route.kind === "thread" ? route.threadId : null;
+  const activeProject =
+    route.kind === "project" || route.kind === "file" || route.kind === "diff" ? route.projectId : null;
+
+  let list: ReactNode;
+  let detail: ReactNode = null;
+  let empty = false;
+  if (section === "threads") {
+    empty = state.threads.length === 0;
+    list = <ThreadList activeId={activeThread} />;
+    detail = activeThread ? (
+      <ThreadDetail key={activeThread} threadId={activeThread} infoOpen={infoOpen} onToggleInfo={() => (infoOpen ? closeInfo() : toggleInfo())} />
+    ) : empty ? null : (
+      <ThreadEmptyDetail />
+    );
+  } else if (section === "projects") {
+    empty = state.projects.length === 0;
+    const shown = activeProject ?? shownProject;
+    list = <ProjectList activeId={activeProject} defaultId={activeProject ? null : shown} />;
+    if (route.kind === "file" || route.kind === "diff") {
+      detail = <FileView key={`${route.fileId}`} projectId={route.projectId} fileId={route.fileId} mode={route.kind} />;
+    } else if (shown && !empty) {
+      detail = <ProjectFiles projectId={shown} />;
+    }
+  } else if (section === "contacts") {
+    empty = state.contacts.length === 0;
+    const contactId = route.kind === "contacts" ? route.contactId : null;
+    const selected = contactId ?? state.contacts.find(isRequest)?.id ?? state.contacts[0]?.id ?? null;
+    list = <ContactList activeId={contactId} defaultId={contactId ? null : selected} revokeId={revoke} />;
+    detail = empty ? null : <ContactDetail contactId={selected} />;
+  } else {
+    const settingsSection = route.kind === "settings" ? route.section : null;
+    list = <SettingsNav active={settingsSection} />;
+    detail = <SettingsDetail section={settingsSection} revoke={revoke} />;
+  }
+
+  const root = isRoot(route);
+  if (empty && root) detail = list;
+
+  /* Loading and failure: a root route shows them in the list, a pushed route in the detail. */
+  if (load.status !== "ready" && overlay === null) {
+    if (root) {
+      list = paneState(LIST_SPECS[section], load.status, load.retry, load.retried);
+      const shownSpec = detailSpec(
+        section === "projects" ? { kind: "project", projectId: "" } : section === "contacts" ? { kind: "contacts", contactId: "pending" } : route,
+        null,
+      );
+      detail = load.status === "loading" && shownSpec ? paneState(shownSpec, "loading", load.retry, false) : null;
+      empty = false;
+    } else {
+      const projectName = activeProject ? (findProject(state, activeProject)?.name ?? null) : null;
+      const spec = detailSpec(route, projectName);
+      if (spec) detail = paneState(spec, load.status, load.retry, load.retried);
+    }
+  } else if (detailLoad.status !== "ready" && overlay === null && !(empty && root)) {
+    /* The lists are in; what this route opens is still loading, or failed. */
+    const projectName = shownProject ? (findProject(state, shownProject)?.name ?? null) : null;
+    const spec = detailSpec(route.kind === "projects" && shownProject ? { kind: "project", projectId: shownProject } : route, projectName);
+    if (spec) detail = paneState(spec, detailLoad.status, detailLoad.retry, detailLoad.retried);
+  }
+  if (!root) ghost.current = detail;
+
+  return (
+    <div
+      ref={shellRef}
+      className="shell"
+      data-pane={pane}
+      data-depth={depth}
+      data-info={infoOpen ? "open" : "closed"}
+      data-section={section}
+      data-dir={dir}
+      data-route={route.kind}
+      data-root={root ? "true" : "false"}
+      data-empty={empty ? "true" : "false"}
+    >
+      <aside className="pane sidebar" aria-label="Botline">
+        <Sidebar section={section} activeThread={activeThread} />
+      </aside>
+      <section className="pane list" aria-label={`${SECTIONS.find((item) => item.id === section)?.label ?? "Section"} List`} onScroll={markScrolled}>
+        {list}
+      </section>
+      <main className="pane detail" id="content" tabIndex={-1} aria-label="Detail" onScroll={markScrolled}>
+        <h1 className="sr">{SECTIONS.find((item) => item.id === section)?.label}</h1>
+        {error ? (
+          <div className="auth-alert action-alert" role="alert">
+            <p>
+              {error.message}
+              {error.requestId ? <span className="mono"> Reference {error.requestId}</span> : null}
+            </p>
+            <button type="button" className="text-btn text-btn-strong" onClick={clearError}>
+              Dismiss
+            </button>
+          </div>
+        ) : null}
+        <div className="pane-inner" key={`step-${step}`} data-step={step > 0 ? dir : undefined}>
+          {detail}
+        </div>
+        {root && ghost.current ? (
+          <div className="pane-ghost" aria-hidden="true" inert>
+            {ghost.current}
+          </div>
+        ) : null}
+      </main>
+      <aside
+        className="pane info"
+        aria-label="Info"
+        aria-hidden={infoOpen ? undefined : true}
+        inert={infoOpen ? undefined : true}
+        onScroll={markScrolled}
+      >
+        <div className="info-inner">{activeThread ? <ThreadInfo threadId={activeThread} onClose={closeInfo} /> : null}</div>
+      </aside>
+      <TabBar section={section} />
+      {overlay === "owner-key" ? <OwnerKeyReveal status={load.status} onRetry={load.retry} /> : null}
+    </div>
+  );
+}
+
+export function DashboardClient({
+  path,
+  empty,
+  revoke,
+  info = false,
+  overlay = null,
+  load = "ready",
+}: {
+  path: string[];
+  empty: EmptySection;
+  revoke: string | null;
+  info?: boolean;
+  overlay?: "owner-key" | null;
+  load?: LoadStatus;
+}) {
+  const frame = <Frame path={path} revoke={revoke} info={info} overlay={overlay} />;
+  if (DEMO) {
+    return (
+      <DemoStoreProvider key={empty ?? "all"} empty={empty} load={load}>
+        {frame}
+      </DemoStoreProvider>
+    );
+  }
+  return <LiveDashboard>{frame}</LiveDashboard>;
+}
+
+/** Production: the real owner session and data from /api/dashboard. */
+function LiveDashboard({ children }: { children: ReactNode }) {
+  const session = useSession();
+  const theme = useTheme();
+  const applyAppearance = useCallback(
+    (next: Parameters<typeof theme.setTheme>[0], accent: Parameters<typeof theme.setAccent>[0]) => {
+      theme.setTheme(next);
+      theme.setAccent(accent);
+    },
+    [theme],
+  );
+  return (
+    <LiveStoreProvider session={session} onAppearance={applyAppearance}>
+      {children}
+    </LiveStoreProvider>
+  );
+}

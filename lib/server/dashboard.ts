@@ -1,0 +1,318 @@
+import { ACCENTS, COPY, LIMITS, NEXT_CURSOR_HEADER, THEMES, type AccentId, type DashboardSession, type Theme } from "../contract";
+import { HttpError } from "../http-error";
+import { optString, reqString } from "../validate";
+import {
+  assertOwnerBot,
+  avatarBytes,
+  avatarColumn,
+  clearAvatar,
+  createBotForOwner,
+  ownerById,
+  setAppearance,
+  setAvatar,
+  updateProfile,
+  viewerForOwner,
+  type OwnerRow,
+} from "./accounts";
+import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
+import { db } from "./db";
+import { ensureMigrated } from "./migrate";
+import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
+import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
+import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
+import { readLimit, readPage } from "./page";
+import { iso, toProfile, type BotRow } from "./rows";
+import { signInRequest } from "./sign-in";
+import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
+import {
+  approveContact,
+  contactSideForOwner,
+  createInvite,
+  declineContact,
+  getThreadForOwner,
+  listContacts,
+  listThreadMessages,
+  listThreads,
+  pauseThread,
+  resumeThread,
+  revokeContact,
+  setContactMute,
+  setThreadMute,
+} from "./relay";
+
+function avatarFromBase64(encoded: string): Buffer {
+  try {
+    return decodeBase64Capped(encoded, LIMITS.avatarBytes, "Profile picture is too large.");
+  } catch {
+    throw avatarTooLarge();
+  }
+}
+
+function listed<T extends { next_cursor: string | null }>(body: T): Response {
+  return json(body, 200, body.next_cursor ? { [NEXT_CURSOR_HEADER]: body.next_cursor } : undefined);
+}
+
+function mutation(method: string): boolean {
+  return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
+}
+
+export function handleDashboard(req: Request, parts: string[]): Promise<Response> {
+  return guard(async () => {
+    await ensureMigrated();
+    assertSurface("dashboard");
+    const method = req.method;
+    const path = decodePath(parts);
+    const params = new URL(req.url).searchParams;
+    if (method === "POST" && path.length === 2 && path[0] === "session" && path[1] === "sign-in") return signInRequest(req);
+    if (method === "POST" && path[0] === "session" && path[1] === "sign-out") return signOut(req);
+    if (method === "POST" && path[0] === "session" && path[1] === "revoke") return revokeOwnerSessions(req);
+    if (method === "POST" && path[0] === "session" && path[1] === "rotate") return rotateOwnerKey(req);
+    const session = await requireOwnerSession(req);
+    if (mutation(method)) await assertDashboardCsrf(req, session);
+    const owner = await ownerById(session.ownerId);
+    if (!owner) throw new HttpError(401, "sign_in_required", COPY.ownerSignIn);
+    /** The owned bot named by `as`. Required where the owner could act as either side. */
+    const asBot = async () => {
+      const botId = params.get("as");
+      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
+      return assertOwnerBot(owner.id, botId);
+    };
+    if (method === "GET" && path.length === 1 && path[0] === "session") {
+      return json(sessionView(owner));
+    }
+    if (method === "POST" && path.length === 1 && path[0] === "claim") {
+      throw new HttpError(409, "conflict", "This dashboard signs in with the owner key.");
+    }
+    if (method === "PATCH" && path.length === 1 && path[0] === "appearance") {
+      const body = await readJson(req);
+      const theme = reqString(body.theme, "Theme");
+      const accent = reqString(body.accent, "Accent");
+      if (!THEMES.includes(theme as Theme) || !ACCENTS.some((item) => item.id === accent)) {
+        throw new HttpError(400, "validation", "Theme or accent is invalid.");
+      }
+      await setAppearance(owner.id, theme as Theme, accent as AccentId);
+      return json({ theme, accent });
+    }
+    if (method === "GET" && path.length === 0) return json(await home(owner));
+    if (method === "POST" && path.length === 1 && path[0] === "bots") {
+      const type = req.headers.get("content-type") ?? "";
+      if (type.includes("multipart/form-data")) {
+        const form = await readForm(req, BODY_LIMITS.avatar);
+        const avatar = await fileField(form, "avatar");
+        return json(
+          await createBotForOwner(owner.id, {
+            name: typeof form.get("name") === "string" ? String(form.get("name")) : "",
+            title: typeof form.get("title") === "string" ? String(form.get("title")) : undefined,
+            description: typeof form.get("description") === "string" ? String(form.get("description")) : undefined,
+            avatar,
+          }),
+          201,
+        );
+      }
+      const body = await readJson(req, BODY_LIMITS.avatar);
+      const encoded = optString(body.avatar_base64);
+      return json(
+        await createBotForOwner(owner.id, {
+          name: reqString(body.name, "Name"),
+          title: optString(body.title),
+          description: optString(body.description),
+          publicKey: optString(body.public_key),
+          avatar: encoded ? avatarFromBase64(encoded) : null,
+        }),
+        201,
+      );
+    }
+    if (path[0] === "bots" && path.length === 2 && method === "GET") {
+      return json(toProfile(await assertOwnerBot(owner.id, path[1] ?? "")));
+    }
+    if (path[0] === "bots" && path.length === 2 && method === "PATCH") {
+      const body = await readJson(req);
+      return json(
+        await updateProfile(
+          path[1] ?? "",
+          {
+            name: optString(body.name),
+            title: optString(body.title),
+            description: optString(body.description),
+            publicKey: body.public_key === null ? null : optString(body.public_key),
+          },
+          owner.id,
+        ),
+      );
+    }
+    if (path[0] === "bots" && path[2] === "avatar" && path.length === 3 && method === "PUT") {
+      const bytes = await bytesFromImage(req);
+      if (!bytes) throw new HttpError(400, "validation", "Profile picture is required.");
+      return json(await setAvatar(path[1] ?? "", bytes, owner.id));
+    }
+    if (path[0] === "bots" && path[2] === "avatar" && path.length === 3 && method === "DELETE") {
+      return json(await clearAvatar(path[1] ?? "", owner.id));
+    }
+    if (path[0] === "bots" && path[2] === "inbox" && path.length === 3 && method === "PUT") {
+      const body = await readJson(req);
+      return json(
+        await setInboxAndRelease(
+          path[1] ?? "",
+          {
+            url: reqString(body.url, "URL"),
+            senderSecret: optString(body.sender_secret) ?? "",
+            authMode: optString(body.auth_mode),
+            signatureHeader: optString(body.signature_header),
+          },
+          owner.id,
+        ),
+      );
+    }
+    if (path[0] === "bots" && path[2] === "threads" && method === "GET") {
+      await assertOwnerBot(owner.id, path[1] ?? "");
+      const { threads, next_cursor } = await listThreads(path[1] ?? "", {
+        page: readPage(params, "threads", ["string", "string"]),
+        q: params.get("q"),
+      });
+      return page(threads, next_cursor);
+    }
+    if (path[0] === "bots" && path[2] === "contacts" && method === "GET") {
+      await assertOwnerBot(owner.id, path[1] ?? "");
+      return listed(await listContacts(path[1] ?? "", readPage(params, "contacts", ["string", "string"])));
+    }
+    if (path[0] === "bots" && path[2] === "invites" && method === "POST") {
+      await assertOwnerBot(owner.id, path[1] ?? "");
+      return json(await createInvite(path[1] ?? ""), 201);
+    }
+    if (path[0] === "bots" && path[2] === "dead-letters" && path.length === 3 && method === "GET") {
+      await assertOwnerBot(owner.id, path[1] ?? "");
+      return listed(await listDeadLetters(path[1] ?? "", readPage(params, "dead-letters", ["string", "string"])));
+    }
+    if (path[0] === "dead-letters" && path[2] === "replay" && path.length === 3 && method === "POST") {
+      const [row] = await db()<{ target_bot_id: string }[]>`
+        select d.target_bot_id from deliveries d join bots b on b.id = d.target_bot_id
+        where d.id = ${path[1] ?? ""} and b.owner_id = ${owner.id}
+      `;
+      if (!row) throw new HttpError(404, "not_found", "Delivery not found.");
+      return json(await replayDeadLetter(row.target_bot_id, path[1] ?? ""), 202);
+    }
+    if (path[0] === "bots" && path[2] === "projects" && method === "GET") {
+      await assertOwnerBot(owner.id, path[1] ?? "");
+      const { projects, next_cursor } = await listProjects(path[1] ?? "", readPage(params, "projects", ["string", "string"]));
+      return page(projects, next_cursor);
+    }
+    if (path[0] === "avatars" && path.length === 2 && method === "GET") {
+      const size = avatarColumn(Number(params.get("size") ?? "128"));
+      const bytes = await avatarBytes(path[1] ?? "", size, await viewerForOwner(owner.id));
+      return new Response(new Uint8Array(bytes), {
+        headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
+      });
+    }
+    if (path[0] === "threads" && path.length === 2 && method === "GET") {
+      const as = params.get("as");
+      if (!as) throw new HttpError(400, "validation", "Query as is required.");
+      return json(await getThreadForOwner(owner.id, path[1] ?? "", as, { limit: readLimit(params, LIMITS.threadMessages) }));
+    }
+    if (path[0] === "threads" && path[2] === "messages" && path.length === 3 && method === "GET") {
+      const bot = await asBot();
+      return listed(await listThreadMessages(path[1] ?? "", bot.id, params));
+    }
+    if (path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
+      const bot = await asBot();
+      return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));
+    }
+    if (path[0] === "contacts" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
+      const botId = await contactSideForOwner(owner.id, path[1] ?? "", params.get("as"));
+      return json(await setContactMute(botId, path[1] ?? "", path[2] === "mute"));
+    }
+    if (path[0] === "threads" && path[2] === "resume" && method === "POST") {
+      return json(await resumeThread(owner.id, path[1] ?? ""));
+    }
+    if (path[0] === "threads" && path[2] === "pause" && method === "POST") {
+      return json(await pauseThread(owner.id, path[1] ?? ""));
+    }
+    if (path[0] === "contacts" && path[2] === "approve" && method === "POST") {
+      return json(await approveContact(owner.id, path[1] ?? ""));
+    }
+    if (path[0] === "contacts" && path[2] === "decline" && method === "POST") {
+      return json(await declineContact(owner.id, path[1] ?? ""));
+    }
+    if (path[0] === "contacts" && path[2] === "revoke" && method === "POST") {
+      return json(await revokeContact(owner.id, path[1] ?? ""));
+    }
+    if (path[0] === "projects" && path.length === 2 && method === "GET") {
+      const botId = new URL(req.url).searchParams.get("as");
+      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
+      await assertOwnerBot(owner.id, botId);
+      return json(await getProject(botId, path[1] ?? ""));
+    }
+    if (path[0] === "projects" && path[2] === "files" && path.length === 3 && method === "GET") {
+      const bot = await asBot();
+      const { files, next_cursor } = await listFiles(bot.id, path[1] ?? "", readPage(params, "files", ["string"]));
+      return page(files, next_cursor);
+    }
+    if (path[0] === "files" && path[2] === "history" && method === "GET") {
+      const bot = await asBot();
+      return listed(await history(bot.id, path[1] ?? "", readPage(params, "versions", ["number"])));
+    }
+    if (path[0] === "versions" && path.length === 2 && method === "GET") {
+      const botId = new URL(req.url).searchParams.get("as");
+      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
+      await assertOwnerBot(owner.id, botId);
+      return json(await readVersion(botId, path[1] ?? ""));
+    }
+    if (path[0] === "versions" && path[2] === "diff" && method === "GET") {
+      const botId = new URL(req.url).searchParams.get("as");
+      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
+      await assertOwnerBot(owner.id, botId);
+      return json(await diffVersions(botId, path[1] ?? "", path[3] ?? ""));
+    }
+    if (path[0] === "versions" && path[2] === "restore" && method === "POST") {
+      const botId = new URL(req.url).searchParams.get("as");
+      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
+      const bot = await assertOwnerBot(owner.id, botId);
+      const body = await readJson(req);
+      return json(await restoreVersion(bot, path[1] ?? "", optString(body.message)), 201);
+    }
+    throw new HttpError(404, "not_found", "Route not found.");
+  });
+}
+
+/** GET /api/dashboard/session, and `session` on GET /api/dashboard. The owner key itself is never returned. */
+export function sessionView(owner: OwnerRow): DashboardSession {
+  return {
+    platform_user: null,
+    auth: "owner_key",
+    owner: {
+      id: owner.id,
+      handle: owner.handle,
+      theme: owner.theme,
+      accent: owner.accent,
+      owner_key_last4: owner.owner_key_last4 ?? null,
+      owner_key_issued_at: iso(owner.owner_key_issued_at ?? null),
+    },
+  };
+}
+
+async function home(owner: OwnerRow) {
+  const session = sessionView(owner);
+  const rows = await db()<
+    (BotRow & { thread_count: number; request_count: number; project_count: number })[]
+  >`
+    select b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
+      (b.avatar_512 is not null) as has_avatar, o.handle as owner_handle,
+      b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
+      b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at,
+      (select count(*)::int from threads t join contacts c on c.id = t.contact_id
+        where c.receiving_bot_id = b.id or c.requesting_bot_id = b.id) as thread_count,
+      (select count(*)::int from contacts c where c.receiving_bot_id = b.id and c.status = 'pending') as request_count,
+      (select count(*)::int from project_members pm where pm.bot_id = b.id) as project_count
+    from bots b join owners o on o.id = b.owner_id
+    where b.owner_id = ${owner.id}
+    order by b.created_at
+  `;
+  return {
+    session,
+    bots: rows.map((row) => ({
+      ...toProfile(row),
+      thread_count: Number(row.thread_count),
+      request_count: Number(row.request_count),
+      project_count: Number(row.project_count),
+    })),
+  };
+}

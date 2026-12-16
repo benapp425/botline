@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="248" height="48" viewBox="0 0 248 48" role="img" aria-labelledby="title">
+  <title id="title">Botline</title>
+  <line x1="6" y1="6" x2="6" y2="42" stroke="#5FBFA4" stroke-width="1.5"/>
+  <text x="22" y="33" fill="#ECEAE4" font-family="Georgia, 'Iowan Old Style', Palatino, 'Palatino Linotype', serif" font-size="32" font-weight="500" letter-spacing="-0.4">Botline</text>
+</svg>

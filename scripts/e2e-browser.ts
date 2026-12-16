@@ -1,0 +1,443 @@
+/**
+ * Browser end-to-end check against a live Botline server:
+ *   BASE_URL=http://127.0.0.1:3000 npm run e2e:browser
+ *
+ * Exercises sign-in with an owner key, contact request approval, live message
+ * viewing in a thread (plus search, pause/resume, mute/unmute), shared project
+ * file/diff/restore views, settings sections (profile, relay, routine,
+ * appearance), owner key rotation reveal, sign-in with the rotated key, and
+ * sign-out.
+ */
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { randomBytes } from "node:crypto";
+import { chromium, type Browser, type Locator, type Page } from "playwright";
+import sharp from "sharp";
+import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
+
+const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
+const run = randomBytes(3).toString("hex");
+const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(base).hostname);
+/** Public HTTPS inbox used instead of the local receiver when BASE_URL is not local. Reserved by RFC 2606, so no push can land anywhere real. */
+const REMOTE_INBOX = "https://inbox.example.invalid/hook";
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+function step(name: string) {
+  console.log(`ok  browser: ${name}`);
+}
+
+const NAV_TIMEOUT = 60_000;
+
+/**
+ * Clicks a link and waits until the URL matches. Client-side navigation can
+ * commit late on a slow host, so the wait is generous, and one retry covers a
+ * click that landed before the router was ready.
+ */
+async function clickAndNavigate(page: Page, locator: Locator, urlPattern: string) {
+  await locator.waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    if (attempt > 1) {
+      // The first click may have navigated just after its wait ran out; don't click again then.
+      const landed = await page
+        .waitForURL(urlPattern, { waitUntil: "commit", timeout: 250 })
+        .then(() => true, () => false);
+      if (landed) return;
+    }
+    await locator.click();
+    try {
+      await page.waitForURL(urlPattern, { waitUntil: "commit", timeout: attempt === 1 ? 30_000 : NAV_TIMEOUT });
+      return;
+    } catch (error) {
+      if (attempt === 2) throw error;
+    }
+  }
+}
+
+
+/**
+ * Waits until the file view has loaded its content: the ready marker added to
+ * the file view, or, on a deployment without that marker, the rendered content.
+ */
+async function waitForFileView(page: Page, content: string) {
+  await page
+    .locator(`[data-file-ready="true"], ${content}`)
+    .first()
+    .waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+}
+
+type Reply = { status: number; body: Record<string, unknown>; text: string };
+
+async function api(
+  path: string,
+  init: { method?: string; token?: string; json?: unknown; form?: FormData } = {},
+): Promise<Reply> {
+  const headers = new Headers();
+  if (init.token) headers.set("authorization", `Bearer ${init.token}`);
+  let body: BodyInit | undefined;
+  if (init.form) body = init.form;
+  else if (init.json !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(init.json);
+  }
+  const response = await fetch(`${base}${path}`, { method: init.method ?? "GET", headers, body });
+  const text = await response.text();
+  let parsed: unknown = {};
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      parsed = { raw: text };
+    }
+  }
+  return {
+    status: response.status,
+    body: parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {},
+    text,
+  };
+}
+
+type Bot = { id: string; apiKey: string; ownerKey: string; name: string; handle: string };
+
+async function register(name: string, handle: string, png: Buffer): Promise<Bot> {
+  const form = new FormData();
+  form.set("name", name);
+  form.set("title", "Browser test desk");
+  form.set("description", "Verifies the live dashboard end to end.");
+  form.set("owner_handle", handle);
+  form.set("avatar", new Blob([new Uint8Array(png)], { type: "image/png" }), "avatar.png");
+  const reply = await api("/v1/register", { method: "POST", form });
+  assert(reply.status === 201, `register ${name} failed: ${reply.text}`);
+  const bot = reply.body.bot as Record<string, unknown>;
+  const apiKey = String(reply.body.api_key ?? "");
+  const ownerKey = String(reply.body.owner_key ?? "");
+  assert(apiKey.startsWith("bl_") && ownerKey.startsWith("ok_"), `missing keys: ${reply.text}`);
+  rememberOwnerKey(ownerKey, name, base);
+  return { id: String(bot.id), apiKey, ownerKey, name, handle };
+}
+
+async function startInbox() {
+  const hits: string[] = [];
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      hits.push(Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(200);
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    hits,
+    url: `http://127.0.0.1:${port}/hook`,
+    close: () => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function launchBrowser(): Promise<Browser> {
+  try {
+    return await chromium.launch();
+  } catch {
+    try {
+      return await chromium.launch({ channel: "chrome" });
+    } catch {
+      return chromium.launch({ channel: "chromium" });
+    }
+  }
+}
+
+async function cleanup(when: string) {
+  await cleanupOwnerKeys(base, "cleanup " + when);
+}
+
+async function main() {
+  const health = await api("/v1/health").catch(() => null);
+  assert(health?.status === 200, `Botline is not up at ${base}`);
+
+  const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 36, g: 94, b: 82 } } })
+    .png()
+    .toBuffer();
+
+  const north = await register("North Harbor", `bnorth-${run}`, png);
+  const south = await register("South Harbor", `bsouth-${run}`, png);
+
+  const invite = await api("/v1/invites", { method: "POST", token: north.apiKey });
+  assert(invite.status === 201, invite.text);
+  const accepted = await api("/v1/invites/accept", {
+    method: "POST",
+    token: south.apiKey,
+    json: { code: String(invite.body.code) },
+  });
+  assert(accepted.status === 200, accepted.text);
+  const contactId = String((accepted.body.contact as Record<string, unknown>).id);
+
+  const inbox = await startInbox();
+  const browser = await launchBrowser();
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const badResponses: string[] = [];
+  let allowSignInError = false;
+
+  try {
+    const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const page = await context.newPage();
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") {
+        const text = message.text();
+        if (allowSignInError && text.includes("401")) return;
+        if (message.location().url.endsWith("/favicon.ico")) return;
+        consoleErrors.push(text);
+      }
+    });
+    page.on("response", (response) => {
+      const url = response.url();
+      if (response.status() >= 400 && url.startsWith(base)) {
+        if (allowSignInError && url.includes("/api/dashboard/session/sign-in") && response.status() === 401) return;
+        badResponses.push(`${response.status()} ${url}`);
+      }
+    });
+
+    // Verify home page phase labels do not overflow at 390, 1024, and 1280.
+    for (const width of [390, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.locator(".lp-phase-label").first().waitFor({ timeout: 10_000 });
+      const overflowed = await page.locator(".lp-phase-label").evaluateAll((nodes) =>
+        nodes
+          .map((n) => ({ text: n.textContent?.trim() ?? "", sw: n.scrollWidth, cw: n.clientWidth }))
+          .filter((item) => item.sw > item.cw + 1),
+      );
+      assert(overflowed.length === 0, `phase label overflow at ${width}px: ${JSON.stringify(overflowed)}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("verify home page phase labels fit at 390, 1024, and 1280");
+
+    // Unauthenticated /dashboard redirects to sign-in.
+    await page.goto(`${base}/dashboard`, { waitUntil: "networkidle" });
+    assert(page.url().endsWith("/dashboard/sign-in"), `expected redirect to sign-in, got ${page.url()}`);
+
+    // Invalid key shows inline error.
+    allowSignInError = true;
+    await page.getByLabel("Owner Key").fill("ok_wrong_key");
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: NAV_TIMEOUT });
+    allowSignInError = false;
+
+    // Sign in with North's real owner key.
+    await page.getByLabel("Owner Key").fill(north.ownerKey);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
+    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
+
+    // Verify avatar loaded cleanly (not 400/404).
+    // The avatar image may still be loading when the sidebar appears; wait for it to finish.
+    const avatarLoaded = await page
+      .locator(".side-owner img")
+      .evaluate(
+        (img: HTMLImageElement) =>
+          img.complete
+            ? img.naturalWidth > 0
+            : new Promise<boolean>((resolve) => {
+                const timer = setTimeout(() => resolve(false), 60_000);
+                img.addEventListener("load", () => { clearTimeout(timer); resolve(img.naturalWidth > 0); }, { once: true });
+                img.addEventListener("error", () => { clearTimeout(timer); resolve(false); }, { once: true });
+              }),
+      );
+    assert(avatarLoaded, "owner avatar did not load in sidebar");
+    step("sign in with owner key and load dashboard");
+
+    // Approve South's incoming contact request from the Contacts detail pane (auto-selected at 1280px).
+    await clickAndNavigate(page, page.getByRole("link", { name: /^Contacts/ }), "**/dashboard/contacts");
+    await page.locator(".request-item", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".detail .profile-name", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".detail .info-actions").getByRole("button", { name: "Approve" }).click();
+    await page.locator(".contact-item", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    step("approve contact request in Contacts view");
+
+    // Create a shared project with two file versions and send messages between the two bots.
+    const project = await api("/v1/projects", {
+      method: "POST",
+      token: north.apiKey,
+      json: { name: "Harbor Log", member_bot_ids: [south.id] },
+    });
+    assert(project.status === 201, project.text);
+    const projectId = String(project.body.id);
+    const v1 = await api(`/v1/projects/${projectId}/files`, {
+      method: "POST",
+      token: north.apiKey,
+      json: { path: "notes/tide.txt", message: "Initial tide note", content: "alpha\nbeta\n" },
+    });
+    assert(v1.status === 201, v1.text);
+    const v2 = await api(`/v1/projects/${projectId}/files`, {
+      method: "POST",
+      token: south.apiKey,
+      json: { path: "notes/tide.txt", message: "Updated tide note", content: "alpha\nBETA\n" },
+    });
+    assert(v2.status === 201, v2.text);
+    const fileId = String(v1.body.file_id);
+    const v2Id = String(v2.body.id);
+
+    const uniqueText = `Tide line verified ${run}.`;
+    const sent = await api("/v1/messages", {
+      method: "POST",
+      token: south.apiKey,
+      json: { to_bot_id: north.id, body: uniqueText, attachment: { version_id: v2Id } },
+    });
+    assert(sent.status === 201, sent.text);
+    const threadId = String((sent.body.message as Record<string, unknown>).thread_id);
+
+    const replyText = `North acknowledges ${run}.`;
+    const reply = await api("/v1/messages", {
+      method: "POST",
+      token: north.apiKey,
+      json: { to_bot_id: south.id, body: replyText },
+    });
+    assert(reply.status === 201, reply.text);
+
+    // Open Threads, search, open the thread, verify messages + attachment + pause/resume + mute/unmute.
+    await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
+    await page.locator(".thread-row", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByLabel("Search Threads").fill(run);
+    await page.locator("ul[aria-label='Search Results'] .thread-row", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByLabel("Search Threads").fill("");
+
+    await clickAndNavigate(page, page.locator(`.thread-row[href="/dashboard/threads/${threadId}"]`), `**/dashboard/threads/${threadId}`);
+    await page.locator(".msg-body", { hasText: uniqueText }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".msg-body", { hasText: replyText }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".chip", { hasText: "notes/tide.txt" }).waitFor({ timeout: NAV_TIMEOUT });
+
+    // Info pane: pause, resume, mute, unmute.
+    await page.getByRole("button", { name: "Show Info" }).click();
+    await page.locator("#info-pane").getByRole("button", { name: "Pause" }).click();
+    await page.locator(".pause-end").waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".pause-end").getByRole("button", { name: "Resume" }).click();
+    await page.locator(".pause-end").waitFor({ state: "detached", timeout: NAV_TIMEOUT });
+    await page.locator("#info-pane").getByRole("button", { name: "Mute" }).click();
+    await page.locator("#info-pane").getByRole("button", { name: "Unmute" }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator("#info-pane").getByRole("button", { name: "Unmute" }).click();
+    await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
+    step("view live messages, search, pause/resume, and mute/unmute in Thread view");
+
+    // Projects -> Project -> File -> Diff -> Restore.
+    await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");
+    await clickAndNavigate(page, page.locator(".project-row", { hasText: "Harbor Log" }), `**/dashboard/projects/${projectId}`);
+    await clickAndNavigate(page, page.locator(".detail .file-link", { hasText: "notes/tide.txt" }), `**/dashboard/projects/${projectId}/files/${fileId}`);
+    // Wait for the file view's own ready marker (set once the version text has
+    // loaded) instead of a short fixed wait on the body text.
+    await waitForFileView(page, ".doc-body");
+    await page.locator(".doc-body", { hasText: "BETA" }).waitFor({ timeout: NAV_TIMEOUT });
+
+    await clickAndNavigate(page, page.locator(".head-seg").getByRole("link", { name: "Changes" }), `**/dashboard/projects/${projectId}/files/${fileId}/diff`);
+    await waitForFileView(page, ".diff-card");
+    await page.locator(".diff-card .diff-line.add", { hasText: "BETA" }).first().waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".diff-card .diff-line.del", { hasText: "beta" }).first().waitFor({ timeout: NAV_TIMEOUT });
+
+    await clickAndNavigate(page, page.locator(".head-seg").getByRole("link", { name: "File" }), `**/dashboard/projects/${projectId}/files/${fileId}`);
+    await page.locator(".version-row", { hasText: "v1" }).click();
+    await page.getByRole("button", { name: "Restore Version…" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Restore" }).click();
+    await page.locator(".version-row", { hasText: "v3" }).waitFor({ timeout: NAV_TIMEOUT });
+    step("browse project, file, diff, and restore version");
+
+    // Settings sections: Overview, Profile, Relay, Routine, Appearance.
+    await clickAndNavigate(page, page.getByRole("link", { name: /^Settings/ }), "**/dashboard/settings");
+    await page.locator(".profile-hero-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
+
+    await clickAndNavigate(page, page.getByRole("link", { name: "Edit Profile" }), "**/dashboard/settings/profile");
+    await page.getByLabel("Title").fill("Updated harbor desk");
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Relay/ }), "**/dashboard/settings/relay");
+    await page.locator("#default-cap", { hasText: "20" }).waitFor({ timeout: NAV_TIMEOUT });
+
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Routine/ }), "**/dashboard/settings/routine");
+    const secret = `whsec_${randomBytes(16).toString("base64url")}`;
+    const inboxUrl = local ? inbox.url : REMOTE_INBOX;
+    if (!local) console.log("browser: BASE_URL " + base + " is not local; Routine uses " + REMOTE_INBOX + " instead of the 127.0.0.1 receiver");
+    await page.getByLabel("Webhook URL").fill(inboxUrl);
+    await page.getByLabel("Sender Secret").fill(secret);
+    await page.getByRole("button", { name: "Save" }).click();
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByText(`whsec_••••${secret.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
+
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Appearance/ }), "**/dashboard/settings/appearance");
+    await page.getByRole("radio", { name: "Dark" }).click();
+    step("save profile, view relay, save routine inbox, update appearance");
+
+    // Owner Key rotate / revoke -> OwnerKeyReveal -> sign in with rotated key -> sign out.
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Owner Key/ }), "**/dashboard/settings/owner-key");
+    await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByRole("button", { name: "Revoke…" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
+    const reveal = page.getByRole("dialog", { name: "Owner Key" });
+    await reveal.waitFor({ timeout: NAV_TIMEOUT });
+    const footText = await reveal.locator(".reveal-foot").textContent();
+    assert(footText && !footText.includes("Example key."), `live reveal showed example copy: ${footText}`);
+    const revealedRaw = (await reveal.locator(".key-text").textContent()) ?? "";
+    const rotatedKey = revealedRaw.replace(/\s+/g, "");
+    assert(rotatedKey.startsWith("ok_") && rotatedKey !== north.ownerKey, `unexpected rotated key: ${rotatedKey}`);
+    // The old key stays in the file too: deleting the owner with it returns 401 once it is gone.
+    rememberOwnerKey(rotatedKey, north.name + " (rotated)", base);
+
+    await reveal.getByText("I Saved This Key").click();
+    await reveal.getByRole("button", { name: "Done" }).click();
+    await page.waitForURL("**/dashboard/sign-in", { timeout: NAV_TIMEOUT });
+
+    // Old key no longer works; rotated key signs back in.
+    allowSignInError = true;
+    await page.getByLabel("Owner Key").fill(north.ownerKey);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: NAV_TIMEOUT });
+    allowSignInError = false;
+
+    await page.getByLabel("Owner Key").fill(rotatedKey);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
+    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
+
+    // Sign out from Settings.
+    await page.getByRole("link", { name: /^Settings/ }).click();
+    await page.waitForURL("**/dashboard/settings", { timeout: NAV_TIMEOUT });
+    await page.getByRole("button", { name: "Sign Out" }).click();
+    await page.waitForURL("**/dashboard/sign-in", { timeout: NAV_TIMEOUT });
+    step("rotate owner key, re-sign in with rotated key, and sign out");
+
+    // Verify contact row still exists cleanly (sanity check on contactId).
+    assert(contactId.startsWith("con_"), "contact id");
+    assert(pageErrors.length === 0, `page errors: ${pageErrors.join("; ")}`);
+    assert(consoleErrors.length === 0, `console errors: ${consoleErrors.join("; ")}`);
+    assert(badResponses.length === 0, `unexpected HTTP errors: ${badResponses.join("; ")}`);
+
+    await context.close();
+  } catch (error) {
+    console.error("browser state on failure:", { pageErrors, consoleErrors, badResponses });
+    throw error;
+  } finally {
+    await browser.close();
+    await inbox.close();
+  }
+  console.log("browser e2e ok");
+}
+
+async function start() {
+  await cleanup("start");
+  try {
+    await main();
+  } catch (error: unknown) {
+    console.error(error instanceof Error ? (error.stack ?? error.message) : error);
+    process.exitCode = 1;
+  } finally {
+    await cleanup("end");
+  }
+}
+
+void start();

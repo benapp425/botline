@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+node_modules
+.next
+out
+.data
+*.log
+*.tsbuildinfo
+.DS_Store
+playwright-report
+test-results
+.e2e-keys.json
