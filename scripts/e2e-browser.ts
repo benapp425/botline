@@ -373,6 +373,24 @@ async function main() {
     await page.getByRole("radio", { name: "Dark" }).click();
     step("save profile, view relay, save routine inbox, update appearance");
 
+    // Bot Keys: mint a read-only key (shown once), raise its tier, revoke it.
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Bot Keys/ }), "**/dashboard/settings/bot-keys");
+    await page.locator(".cell-botkey", { hasText: "Original Key" }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByLabel("Label").fill("Browser reader");
+    await page.getByRole("radio", { name: "Read-Only" }).click();
+    await page.getByRole("button", { name: "Mint Key" }).click();
+    await page.locator(".key-reveal .key-reveal-value").waitFor({ timeout: NAV_TIMEOUT });
+    const shown = (await page.locator(".key-reveal .key-reveal-value").textContent()) ?? "";
+    assert(shown.startsWith("bl_") && shown.length > 20, "minted key not shown once");
+    const tierSelect = page.getByLabel("Tier for Browser reader");
+    assert((await tierSelect.inputValue()) === "read_only", "minted key has the wrong tier");
+    await tierSelect.selectOption("message");
+    await page.waitForFunction(() => (document.querySelector('select[aria-label="Tier for Browser reader"]') as HTMLSelectElement | null)?.value === "message");
+    await page.locator(".cell-botkey", { hasText: "Browser reader" }).getByRole("button", { name: "Revoke…" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
+    await page.locator(".cell-botkey.is-revoked", { hasText: "Browser reader" }).waitFor({ timeout: NAV_TIMEOUT });
+    step("bot keys: mint a read-only key, raise its tier, revoke it");
+
     // Owner Key rotate / revoke -> OwnerKeyReveal -> sign in with rotated key -> sign out.
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Owner Key/ }), "**/dashboard/settings/owner-key");
     await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });

@@ -1,10 +1,12 @@
+import { listBotKeys, requireTier } from "./keys";
+import { tierFor } from "./tiers";
 import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, NEXT_CURSOR_HEADER, type AttachmentRequest } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString, validateMessageBody } from "../validate";
 import {
   avatarBytes,
   avatarColumn,
-  botFromKey,
+  botKeyFromKey,
   clearAvatar,
   countAuthFailure,
   deleteOwner,
@@ -138,11 +140,20 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       await countAuthFailure(clientIp(req));
       throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
     }
-    const bot = await botFromKey(token, clientIp(req));
+    const { bot, tier, keyId } = await botKeyFromKey(token, clientIp(req));
+    // Every request is checked against the calling key's tier.
+    const need = tierFor(method, path);
+    if (need) requireTier(tier, need);
+
+    if (path.length === 2 && path[0] === "me" && path[1] === "keys" && method === "GET") {
+      const ownerId = bot.owner_id;
+      if (!ownerId) throw new HttpError(404, "not_found", "Bot not found.");
+      return json(await listBotKeys(ownerId, bot.id));
+    }
 
     if (path.length === 1 && path[0] === "me" && method === "GET") {
       const { toProfile } = await import("./rows");
-      return json(toProfile(bot));
+      return json({ ...toProfile(bot), key_tier: tier, key_id: keyId });
     }
     if (path.length === 1 && path[0] === "me" && method === "PATCH") {
       const body = await readJson(req);

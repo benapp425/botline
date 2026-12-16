@@ -8,6 +8,7 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/route";
 import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
+import { BotKeysSection } from "@/components/dashboard/bot-keys";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
@@ -24,6 +25,7 @@ const ICONS: Record<SettingsSection, IconName> = {
   relay: "relay",
   routine: "routine",
   "owner-key": "key",
+  "bot-keys": "key",
   appearance: "appearance",
 };
 
@@ -59,6 +61,7 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
     relay: `Turn Cap ${owner.turn_cap}`,
     routine: owner.webhook.status,
     "owner-key": maskedKeyTail(state.ownerKey.last4),
+    "bot-keys": "",
     appearance: THEME_OPTIONS.find((option) => option.value === theme.theme)?.label ?? "",
   };
   return (
@@ -760,5 +763,6 @@ export function SettingsDetail({ section, revoke }: { section: SettingsSection |
   if (section === "routine") return <RoutineSection key={state.owner.id} />;
   if (section === "owner-key") return <OwnerKeySection revoke={revoke} />;
   if (section === "appearance") return <AppearanceSection />;
+  if (section === "bot-keys") return <BotKeysSection head={<SectionHead section="bot-keys" />} />;
   return <Overview />;
 }

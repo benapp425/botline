@@ -71,11 +71,14 @@ function pgCode(error: unknown): string | undefined {
 
 /** True when the newest migration is recorded. A missing table means nothing is applied. */
 async function latestApplied(sql: Query): Promise<boolean> {
-  const latest = migrationSources().at(-1);
-  if (!latest) return true;
+  const sources = migrationSources();
+  if (!sources.length) return true;
   try {
-    const rows = await sql`select id from schema_migrations where id = ${latest.id}`;
-    return rows.length > 0;
+    // Every known migration must be recorded, not only the newest: branches can
+    // land out of number order (007 before 006), and a gap must still be applied.
+    const rows = await sql`select id from schema_migrations`;
+    const recorded = new Set(rows.map((row) => row.id));
+    return sources.every((file) => recorded.has(file.id));
   } catch (error) {
     if (pgCode(error) === "42P01") return false;
     throw error;

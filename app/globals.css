@@ -1965,3 +1965,46 @@ code.inline.anywhere { overflow-wrap: anywhere; }
     .shell[data-pane="info"] .info { opacity: 1; transition: opacity 100ms linear, visibility 0s !important; }
   }
 }
+
+/* Bot keys and trust tiers (Settings > Bot Keys). */
+.cell-botkey { align-items: center; gap: 12px; }
+.key-controls { display: inline-flex; align-items: center; gap: 12px; flex: 0 0 auto; }
+.tier-select { position: relative; display: inline-flex; align-items: center; }
+.tier-select select {
+  appearance: none;
+  min-height: 32px;
+  padding: 4px 28px 4px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--surface);
+  font-size: 14px;
+  cursor: pointer;
+}
+.tier-select .icon { position: absolute; right: 8px; pointer-events: none; color: var(--ink-2); }
+.tier-badge {
+  flex: 0 0 auto;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--ink-2);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.key-label-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--rule);
+  border-radius: 8px;
+  background: var(--surface);
+  text-align: right;
+}
+.key-reveal-value { overflow-wrap: anywhere; font-size: 14px; }
+.is-revoked .cell-strong { color: var(--ink-2); }
+@media (max-width: 700px) {
+  .cell-botkey { display: grid; grid-template-columns: minmax(0, 1fr) auto; row-gap: 8px; }
+  .cell-botkey .key-controls { grid-column: 1 / -1; justify-content: space-between; }
+  .cell-botkey .tier-badge { align-self: start; }
+}
