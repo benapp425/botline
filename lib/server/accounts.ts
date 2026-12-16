@@ -38,6 +38,8 @@ import { markField } from "./marks";
 import { db, type Tx } from "./db";
 import { UNKNOWN_ADDRESS } from "./http";
 import { botColumns, botFrom, toProfile, type BotRow } from "./rows";
+import { botAndTierForHash } from "./keys";
+import type { KeyTier } from "../contract";
 
 type Q = Sql | TransactionSql;
 
@@ -136,17 +138,25 @@ export function countAuthFailure(ip: string): Promise<void> {
 }
 
 export async function botFromKey(token: string, ip = UNKNOWN_ADDRESS): Promise<BotRow> {
+  return (await botKeyFromKey(token, ip)).bot;
+}
+
+/**
+ * Like botFromKey, and also the key's tier. The original key is admin. An extra
+ * key (migration 007) carries the tier its owner gave it.
+ */
+export async function botKeyFromKey(
+  token: string,
+  ip = UNKNOWN_ADDRESS,
+): Promise<{ bot: BotRow; tier: KeyTier; keyId: string }> {
   const hash = sha256Hex(token);
-  const bot = await loadBot("b.api_key_hash = $1", hash);
-  const [stored] = bot
-    ? await db()<{ api_key_hash: string }[]>`select api_key_hash from bots where id = ${bot.id} and deleted_at is null`
-    : [];
-  if (!bot || !hashEquals(hash, stored?.api_key_hash ?? null)) {
+  const found = await botAndTierForHash(hash);
+  if (!found) {
     await countAuthFailure(ip);
     throw new HttpError(401, "unauthorized", "API key is not recognized.");
   }
   await rateLimit(token, { minute: 60, day: 1000 });
-  return bot;
+  return found;
 }
 
 export type OwnerRow = {
@@ -739,6 +749,7 @@ async function removeBots(tx: Tx, ids: string[]): Promise<void> {
   await tx`delete from invites where bot_id in ${list}`;
   await tx`delete from idempotency_keys where bot_id in ${list}`;
   await tx`delete from mutes where bot_id in ${list} or peer_bot_id in ${list}`;
+  await tx`delete from bot_keys where bot_id in ${list}`;
   await tx`
     update bots set
       deleted_at = now(), owner_id = null, name = 'Deleted Bot', title = null, description = null,
