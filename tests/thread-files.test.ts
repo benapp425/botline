@@ -90,6 +90,7 @@ test("lists only files attached in the thread, replies included, newest share fi
   assert.equal(a.size, Buffer.byteLength("alpha\nALPHA\n"));
   assert.equal(a.share_count, 2);
   assert.equal(a.last_shared_at, s.m3.created_at);
+  assert.equal(a.kind, "text");
   assert.deepEqual(
     a.shares.map((share) => [share.message_id, share.version_id, share.version_label, share.parent_id, share.shared_by.id]),
     [
@@ -235,4 +236,77 @@ test("an unavailable file shows the path its message carried and no head", async
   // South, still a member, sees the current path.
   const south = (await filesAs(s.south, s.threadId, s.south.bot.id)).body as ThreadFilesResponse;
   assert.equal(south.files.find((file) => file.file_id === s.a1.file_id)?.path, "notes/renamed.txt");
+});
+
+async function upload(by: Account, projectId: string, path: string, bytes: Buffer): Promise<VersionRecord> {
+  const reply = await v1(by.apiKey, "POST", `projects/${projectId}/files`, { path, message: `Added ${path}`, content_base64: bytes.toString("base64") });
+  assert.equal(reply.status, 201, JSON.stringify(reply.body));
+  return reply.body as VersionRecord;
+}
+
+test("each file carries the kind of its newest shared version, from its bytes, not its name", async () => {
+  const north = await tracked("North Kinds");
+  const south = await tracked("South Kinds");
+  await connect(north, south);
+  const projectId = await project(north, [south], "Kind Log");
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40, 7)]);
+  const shared = [
+    ["chart.png", png, "image"],
+    ["plan.txt", Buffer.from("%PDF-1.4\n%%EOF\n", "latin1"), "pdf"],
+    ["notes.bin", Buffer.from("plain words\n"), "text"],
+    // A long UTF-8 file whose prefix cuts a three-byte character in half is still text.
+    ["long.md", Buffer.from(`${"a".repeat(4095)}€${"b".repeat(5000)}`), "text"],
+    ["zero.txt", Buffer.from([0x61, 0x00, 0x62]), "binary"],
+    ["latin.txt", Buffer.from("caf\xe9\n", "latin1"), "binary"],
+  ] as const;
+  for (const [path, bytes] of shared) {
+    const made = await upload(south, projectId, path, bytes);
+    await send(south, north, `Here is ${path}.`, { attachment: { version_id: made.id } });
+  }
+  const body = (await filesAs(north, (await send(north, south, "Thanks.")).thread_id, north.bot.id)).body as ThreadFilesResponse;
+  assert.deepEqual(
+    Object.fromEntries(body.files.map((file) => [file.path, file.kind])),
+    Object.fromEntries(shared.map(([path, , kind]) => [path, kind])),
+  );
+
+  // The kind follows the newest share: a text version shared after the image makes it text.
+  const image = body.files.find((file) => file.path === "chart.png");
+  assert.ok(image);
+  await upload(south, projectId, "chart.png", Buffer.from("now text\n"));
+  await send(south, north, "Chart, now text.", { attachment: { file_id: image.file_id } });
+  const again = (await filesAs(north, body.thread_id, north.bot.id)).body as ThreadFilesResponse;
+  assert.equal(again.files[0]?.path, "chart.png");
+  assert.equal(again.files[0]?.kind, "text");
+
+  // Unavailable: no kind, so nothing about the bytes shows without access.
+  await db()`delete from project_members where project_id = ${projectId} and bot_id = ${north.bot.id}`;
+  const gone = (await filesAs(north, body.thread_id, north.bot.id)).body as ThreadFilesResponse;
+  assert.ok(gone.files.length > 0 && gone.files.every((file) => file.available === false && file.kind === null));
+});
+
+test("each share carries its message's first line of text, the same for both sides and after access ends", async () => {
+  const s = await scene();
+  const first = (await filesAs(s.north, s.threadId, s.north.bot.id)).body as ThreadFilesResponse;
+  const lines = Object.fromEntries(first.files.flatMap((file) => file.shares.map((share) => [share.message_id, share.message_line])));
+  assert.deepEqual(lines, { [s.m1.id]: "Here is a.", [s.m2.id]: "And b, in a reply.", [s.m3.id]: "a again, newer." });
+
+  // Blank lines and spaces are skipped; a long line stops at 80 characters with an ellipsis; a reply counts too.
+  const m4 = await send(s.south, s.north, "\n\n   Soundings attached.  \nSecond line.", { attachment: { file_id: s.b1.file_id } });
+  const long = `${"Tide ".repeat(30).trim()}`;
+  const m5 = await send(s.north, s.south, long, { parent_id: m4.id, attachment: { file_id: s.a1.file_id } });
+  const body = (await filesAs(s.south, s.threadId, s.south.bot.id)).body as ThreadFilesResponse;
+  const share = (id: string) => body.files.flatMap((file) => file.shares).find((item) => item.message_id === id);
+  assert.equal(share(m4.id)?.message_line, "Soundings attached.");
+  const cut = share(m5.id)?.message_line ?? "";
+  assert.equal(Array.from(cut).length, 80);
+  assert.ok(cut.endsWith("…") && long.startsWith(cut.slice(0, -1)), cut);
+  assert.equal(share(m5.id)?.parent_id, m4.id);
+  // A file shared twice has one line per share, each from its own message.
+  const a = body.files.find((file) => file.file_id === s.a1.file_id);
+  assert.deepEqual(a?.shares.map((item) => item.message_line), [cut, "a again, newer.", "Here is a."]);
+
+  // The messages stay the thread's, so their lines stay once the file is unavailable.
+  await db()`delete from project_members where project_id = ${s.projectId} and bot_id = ${s.south.bot.id}`;
+  const gone = (await filesAs(s.south, s.threadId, s.south.bot.id)).body as ThreadFilesResponse;
+  assert.equal(gone.files.flatMap((file) => file.shares).find((item) => item.message_id === m4.id)?.message_line, "Soundings attached.");
 });

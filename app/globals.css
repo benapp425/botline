@@ -2440,6 +2440,30 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 @media (min-width: 1440px) {
   .shell[data-side="files"] { --side-pane-w: 400px; }
 }
+
+/*
+ * Opening and closing Files: the content slides 24 px in from the right and
+ * fades, 240 ms ease-out in, 180 ms out. The shell carries data-closing while
+ * it closes, with the content still in the pane. At 1280 the column eases
+ * with it and the content is pinned to the column's right edge, so it moves
+ * 24 px rather than riding the column's edge across the screen. At 390 Files
+ * opens over the thread, which stays put. Info keeps its own motion.
+ */
+@media (min-width: 1100px) {
+  .shell[data-side="files"] .info { display: flex; justify-content: flex-end; align-items: flex-start; }
+  .shell[data-side="files"] .info-inner { flex: none; transition-duration: 180ms; }
+  .shell[data-side="files"][data-info="open"] .info-inner { transition-duration: 240ms; }
+  .shell[data-side="files"][data-closing="true"] { transition-duration: 180ms; }
+}
+@media (max-width: 1099px) {
+  .shell[data-side="files"] .info { transition: none; }
+  .shell[data-side="files"][data-pane="info"] .info { animation: files-in 240ms var(--ease); }
+  .shell[data-side="files"][data-closing="true"]:not([data-pane="info"]) .info { animation: files-out 180ms var(--ease); }
+  .shell[data-side="files"][data-pane="info"] .detail { transform: none; filter: none; }
+}
+@keyframes files-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+@keyframes files-out { from { visibility: visible; opacity: 1; transform: none; } to { visibility: visible; opacity: 0; transform: translateX(24px); } }
+@keyframes files-fade-out { from { visibility: visible; opacity: 1; } to { visibility: visible; opacity: 0; } }
 .side-view { min-height: 100%; display: flex; flex-direction: column; }
 .side-view > * { flex: 1 0 auto; }
 .side-view[data-swap="true"] { animation: side-swap var(--motion) var(--ease); }
@@ -2457,9 +2481,28 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf .row-name, .tf-path, .tf .pane-title, .tf-intro, .tf-project, .tf-share-sub, .tf-binary-title, .tf .empty h2, .tf .empty p { font-variant-numeric: normal; }
 
 .tf-intro { padding: 2px 18px 2px; color: var(--ink-2); font-size: 13px; line-height: 18px; }
-.tf-rows .row { grid-template-columns: 40px minmax(0, 1fr); }
+/* A 36 px tile by file type; the two text lines (40 px) still set the row's height. */
+.tf-rows .row { grid-template-columns: 36px minmax(0, 1fr); }
 .tf-rows .row-name { font-weight: 500; font-size: 14px; }
-.tf-rows .row::after { left: 62px; }
+.tf-rows .row::after { left: 58px; }
+.tf-tile { position: relative; align-self: center; width: 36px; height: 36px; border-radius: 9px; color: var(--ink-2); overflow: hidden; }
+.tf-tile[data-kind="pdf"] > .icon { transform: translateY(-3px); }
+.tf-tile-tag {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--ink-2);
+  color: var(--paper);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 11px;
+  letter-spacing: 0.02em;
+}
+.tf-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.tf-thumb::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--hair); pointer-events: none; }
 .tf-meta { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
 .tf-meta .tf-by { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tf-version { font-size: 12.5px; color: var(--ink-2); }
@@ -2471,9 +2514,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf-path:focus { outline: none; }
 .tf-path:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
 .tf-project { color: var(--ink-2); font-size: 13px; line-height: 18px; }
-.tf-actions { display: flex; gap: 8px; margin-top: 10px; }
 .tf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 12px; }
-.tf-compare { color: var(--ink-2); font-size: 12.5px; }
 .tf-content { padding: 0 12px; min-width: 0; }
 .tf-content .diff { padding: 0; }
 .tf-content .state-view, .tf-content .empty { min-height: 0; }
@@ -2503,11 +2544,19 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 .tf-history { padding: 18px 8px 0; }
 .tf-history .list-label, .tf-label { padding: 4px 10px 8px; }
+/* Line 1: label, avatar, the full author name (it wraps, never cuts), time. Line 2: the note, then the chips. */
+.tf-version-line { align-items: flex-start; }
+.tf-version-line > .mono, .tf-version-line > .avatar, .tf-version-line > .version-time { flex: none; }
+.tf-version-author { min-width: 0; overflow-wrap: anywhere; }
+.tf-version-sub { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tf-version-note { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-tags { display: inline-flex; flex: none; gap: 6px; }
+.tf-tags .version-tag { white-space: nowrap; }
 .tf-section { padding: 18px 8px 0; }
 .tf-shares { display: grid; gap: 2px; }
 .tf-share {
   display: grid;
-  grid-template-columns: 24px minmax(0, 1fr) auto 14px;
+  grid-template-columns: 24px minmax(0, 1fr) 14px;
   align-items: center;
   column-gap: 10px;
   width: 100%;
@@ -2522,7 +2571,10 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf-share-text { display: grid; gap: 1px; min-width: 0; }
 .tf-share-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 14px; line-height: 20px; }
 .tf-share-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
-.tf-share-sub, .tf-share-time { color: var(--ink-2); font-size: 12.5px; line-height: 17px; white-space: nowrap; }
+/* Line 2: the sharing message's first line (cut with an ellipsis), then the time. */
+.tf-share-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--ink-2); font-size: 12.5px; line-height: 17px; }
+.tf-share-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-share-time { flex: none; white-space: nowrap; }
 
 /* Show in Thread: the message that shared the file glows for a moment. */
 .msg[data-jumped="true"]::after {
@@ -2552,6 +2604,20 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   .side-view[data-swap], .tf-view[data-dir] { animation: fade-only 100ms linear !important; }
+  /* Files opens and closes with the fade alone: 240 ms in, 180 ms out, no slide. */
+  .shell[data-side="files"] .info-inner { transition: opacity 180ms var(--ease) !important; }
+  .shell[data-side="files"][data-info="open"] .info-inner { transition-duration: 240ms !important; }
+  @media (min-width: 1100px) {
+    /* The column doesn't ease here, so it holds while Files fades out, then closes. */
+    .shell[data-side="files"][data-closing="true"][data-route="thread"] { --side-w: 64px; --info-w: var(--side-pane-w); }
+  }
+  @media (max-width: 1099px) {
+    .shell[data-side="files"] .info { transition: none !important; }
+    .shell[data-side="files"][data-pane="info"] .info { animation: fade-only 240ms var(--ease) !important; }
+    .shell[data-side="files"][data-closing="true"]:not([data-pane="info"]) .info { animation: files-fade-out 180ms var(--ease) !important; }
+    /* The thread stays under Files until it has faded in. */
+    .shell[data-side="files"][data-pane="info"] .detail { opacity: 1 !important; transition: visibility 0s linear 240ms !important; }
+  }
   .msg[data-jumped="true"]::after { animation: jump-glow 1600ms linear both; }
   .tf-share { transition: none; }
 }

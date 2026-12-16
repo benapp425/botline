@@ -7,8 +7,24 @@ function gutter(kind: DiffLine["kind"] | "empty") {
   return " ";
 }
 
-/** Side-by-side when the pane is wide, unified when it is narrow (container query). */
-export function DiffView({ before, after, fromLabel, toLabel }: { before: string; after: string; fromLabel: string; toLabel: string }) {
+/**
+ * Side-by-side when the pane is wide, unified when it is narrow (container query).
+ * The header joins the two labels with an arrow; the thread Files panel passes
+ * `joiner="to"` to read "v1 to v2".
+ */
+export function DiffView({
+  before,
+  after,
+  fromLabel,
+  toLabel,
+  joiner = "→",
+}: {
+  before: string;
+  after: string;
+  fromLabel: string;
+  toLabel: string;
+  joiner?: string;
+}) {
   const lines = lineDiff(before, after);
   const rows = toSplitRows(lines);
   const added = lines.filter((line) => line.kind === "add").length;
@@ -36,7 +52,7 @@ export function DiffView({ before, after, fromLabel, toLabel }: { before: string
       <div className="diff-card" data-file-ready="true">
         <div className="diff-stat">
           <span className="mono">
-            {fromLabel} → {toLabel}
+            {fromLabel} {joiner} {toLabel}
           </span>
           <span className="diff-counts mono">
             <span className="diff-plus">+{added}</span> <span className="diff-minus">−{removed}</span>

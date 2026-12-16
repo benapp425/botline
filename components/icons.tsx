@@ -20,6 +20,7 @@ export type IconName =
   | "copy"
   | "file"
   | "files"
+  | "lines"
   | "folder"
   | "person"
   | "relay"
@@ -52,6 +53,8 @@ const PATHS: Record<IconName, string> = {
   file: "M7 3.5h6.5L18.5 8.5v10.5a1.5 1.5 0 0 1-1.5 1.5H7a1.5 1.5 0 0 1-1.5-1.5V5A1.5 1.5 0 0 1 7 3.5zM13.5 3.5v5h5",
   // A paper clip: the files attached in a thread. Distinct from Copy's two sheets.
   files: "M15.5 7.5 9 14a1.75 1.75 0 0 0 2.5 2.5l7-7a3.75 3.75 0 0 0-5.3-5.3l-7.2 7.2a5.75 5.75 0 0 0 8.1 8.1L19.5 14",
+  // Text and code in the Files list: lines of uneven length, no page around them.
+  lines: "M5 6.5h14M5 10.5h10M5 14.5h14M5 18.5h7",
   folder: "M3.5 7.5a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z",
   person: "M12 12a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5",
   relay: "M12 3.5v17M12 7.5a1.5 1.5 0 1 0 0-.01M12 16.5a1.5 1.5 0 1 0 0-.01M6 12h3M15 12h3",

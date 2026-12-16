@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { announce } from "@/components/announcer";
 import { Avatar } from "@/components/avatar";
 import { PaneError, PaneLoading } from "@/components/dashboard/states";
@@ -9,6 +9,7 @@ import { Icon } from "@/components/icons";
 import { EmptyState, PaneHead, Segmented } from "@/components/kit";
 import type { PublicBot, ThreadFile, ThreadFileShare, VersionContent, VersionRecord } from "@/lib/contract";
 import { errorMessage, threadContact, useStore, visibleBot } from "@/ui/data/store";
+import { signatureOf } from "@/lib/file-kind";
 import { base64Bytes, PREVIEW_LINES, previewOf, shareCount } from "@/ui/data/thread-files";
 import { formatBytes, formatWhen } from "@/ui/format";
 
@@ -44,6 +45,145 @@ function Untrusted({ by, viewer }: { by: { id: string }; viewer: Viewer }) {
 }
 
 /**
+ * Version bytes read once per panel: the list's thumbnails and the detail's
+ * preview share them, so opening an image doesn't fetch it again. A failed
+ * read is forgotten so Try Again reads it afresh. Thumbnail URLs are revoked
+ * when the panel goes away.
+ */
+type VersionCache = {
+  read: (versionId: string) => Promise<VersionContent>;
+  /** A blob URL for an image version's bytes, or null when they aren't an image. */
+  thumb: (versionId: string) => Promise<string | null>;
+  /** The thumbnail URL if it is already made, so a row shows it on its first frame. */
+  thumbNow: (versionId: string) => string | null | undefined;
+};
+
+function useVersionCache(threadId: string): VersionCache {
+  const { threadVersion } = useStore();
+  const [cache] = useState(() => ({
+    reads: new Map<string, Promise<VersionContent>>(),
+    thumbs: new Map<string, Promise<string | null>>(),
+    made: new Map<string, string | null>(),
+    gone: false,
+  }));
+  useEffect(() => {
+    cache.gone = false;
+    return () => {
+      cache.gone = true;
+      for (const url of cache.made.values()) if (url) URL.revokeObjectURL(url);
+      cache.made.clear();
+      cache.thumbs.clear();
+    };
+  }, [cache]);
+  return useMemo(() => {
+    const read = (versionId: string) => {
+      const known = cache.reads.get(versionId);
+      if (known) return known;
+      const next = threadVersion(threadId, versionId);
+      cache.reads.set(versionId, next);
+      next.catch(() => cache.reads.delete(versionId));
+      return next;
+    };
+    const thumb = (versionId: string) => {
+      const known = cache.thumbs.get(versionId);
+      if (known) return known;
+      const next = read(versionId).then((content) => {
+        const bytes = base64Bytes(content.content_base64);
+        const signature = signatureOf(bytes);
+        const url = signature?.kind === "image" && !cache.gone ? URL.createObjectURL(new Blob([bytes as BlobPart], { type: signature.mime })) : null;
+        if (!cache.gone) cache.made.set(versionId, url);
+        return url;
+      });
+      cache.thumbs.set(versionId, next);
+      next.catch(() => cache.thumbs.delete(versionId));
+      return next;
+    };
+    return { read, thumb, thumbNow: (versionId: string) => cache.made.get(versionId) };
+  }, [cache, threadId, threadVersion]);
+}
+
+/**
+ * A row's 36 px tile, by what the newest shared version is: a thumbnail for
+ * an image, a page with a PDF tag, lines for text and code, else a page. An
+ * unavailable file, or one whose kind is unknown, gets the page.
+ */
+function FileTile({ file, versions }: { file: ThreadFile; versions: VersionCache }) {
+  const latest = file.shares[0];
+  const kind = file.available ? file.kind : null;
+  if (kind === "image" && latest) return <Thumbnail versionId={latest.version_id} versions={versions} />;
+  if (kind === "pdf") {
+    return (
+      <span className="tile tf-tile" data-kind="pdf" aria-hidden="true">
+        <Icon name="file" size={20} />
+        <span className="tf-tile-tag">PDF</span>
+      </span>
+    );
+  }
+  return (
+    <span className="tile tf-tile" data-kind={kind === "text" ? "text" : "file"} aria-hidden="true">
+      <Icon name={kind === "text" ? "lines" : "file"} size={20} />
+    </span>
+  );
+}
+
+/** Loads the image when its row comes near the screen; a page glyph if it can't be shown. */
+function Thumbnail({ versionId, versions }: { versionId: string; versions: VersionCache }) {
+  const [url, setUrl] = useState<string | null | undefined>(() => versions.thumbNow(versionId));
+  const [failed, setFailed] = useState(false);
+  const node = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    if (url !== undefined) return;
+    const target = node.current;
+    if (!target) return;
+    let live = true;
+    const start = () => {
+      versions
+        .thumb(versionId)
+        .then((next) => {
+          if (live) setUrl(next);
+        })
+        .catch(() => {
+          if (live) setFailed(true);
+        });
+    };
+    if (typeof IntersectionObserver === "undefined") {
+      start();
+      return () => {
+        live = false;
+      };
+    }
+    const watch = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        watch.disconnect();
+        start();
+      },
+      { root: target.closest(".pane"), rootMargin: "200px 0px" },
+    );
+    watch.observe(target);
+    return () => {
+      live = false;
+      watch.disconnect();
+    };
+  }, [url, versionId, versions]);
+  if (failed || url === null) {
+    return (
+      <span className="tile tf-tile" data-kind="file" aria-hidden="true">
+        <Icon name="file" size={20} />
+      </span>
+    );
+  }
+  return (
+    <span className="tile tf-tile tf-thumb" data-kind="image" data-thumb={url ? "ready" : "loading"} aria-hidden="true" ref={node}>
+      {url ? (
+        // A blob URL from the version's bytes; next/image can't optimise it.
+        <img src={url} alt="" decoding="async" onError={() => setFailed(true)} />
+      ) : null}
+    </span>
+  );
+}
+
+/**
  * The thread's Files panel: every file attached to a message in this thread
  * (replies included), newest share first. A file opens in place with a
  * preview, its history, the change from the version before, and the messages
@@ -66,6 +206,7 @@ export function ThreadFiles({
   const { state, threadFiles } = useStore();
   const thread = state.threads.find((item) => item.id === threadId);
   const viewer = useViewer(threadId);
+  const versions = useVersionCache(threadId);
   const [files, setFiles] = useState<ThreadFile[] | null>(null);
   const [status, setStatus] = useState<Status>("loading");
   const [retried, setRetried] = useState(false);
@@ -163,7 +304,7 @@ export function ThreadFiles({
       </>
     );
   } else if (file) {
-    body = <FileDetail key={file.file_id} threadId={threadId} file={file} viewer={viewer} onBack={back} done={done} onJump={onJump} />;
+    body = <FileDetail key={file.file_id} threadId={threadId} file={file} viewer={viewer} versions={versions} onBack={back} done={done} onJump={onJump} />;
   } else {
     const list = files ?? [];
     body = (
@@ -188,9 +329,7 @@ export function ThreadFiles({
                       }${item.share_count > 1 ? `, ${shareCount(item.share_count).toLowerCase()}` : ""}${item.available ? "" : ", unavailable"}`}
                       onClick={() => show(item.file_id)}
                     >
-                      <span className="tile tile-40" aria-hidden="true">
-                        <Icon name="file" size={20} />
-                      </span>
+                      <FileTile file={item} versions={versions} />
                       <span className="row-main">
                         <span className="row-line">
                           <span className="row-name mono" title={item.path}>
@@ -244,9 +383,10 @@ function ShareList({ file, viewer, onJump }: { file: ThreadFile; viewer: Viewer;
             <button
               type="button"
               className="tf-share"
-              aria-label={`Show in Thread: ${share.shared_by.name} shared ${share.version_label ?? "a removed version"}${share.parent_id ? " in a reply" : ""}, ${sharedWhen(share)}${
-                share.shared_by.id !== viewer.as ? ", untrusted" : ""
-              }`}
+              data-message-id={share.message_id}
+              aria-label={`Show Message: ${share.shared_by.name} shared ${share.version_label ?? "a removed version"}${share.parent_id ? " in a reply" : ""}, ${
+                share.message_line ? `“${share.message_line}”, ` : ""
+              }${sharedWhen(share)}${share.shared_by.id !== viewer.as ? ", untrusted" : ""}`}
               onClick={() => onJump(share)}
             >
               <Avatar bot={viewer.show(share.shared_by)} size={24} />
@@ -256,11 +396,16 @@ function ShareList({ file, viewer, onJump }: { file: ThreadFile; viewer: Viewer;
                   {share.version_label ? <span className="mono tf-version">{share.version_label}</span> : null}
                   <Untrusted by={share.shared_by} viewer={viewer} />
                 </span>
-                <span className="tf-share-sub">{share.parent_id ? "In a reply" : "In the thread"}</span>
+                <span className="tf-share-sub">
+                  {/* The message's first line; with none, where it was shared. */}
+                  <span className={share.message_line ? "tf-share-msg" : "tf-share-msg tf-share-where"}>
+                    {share.message_line || (share.parent_id ? "In a reply" : "In the thread")}
+                  </span>
+                  <time className="tf-share-time" dateTime={share.shared_at}>
+                    {sharedWhen(share)}
+                  </time>
+                </span>
               </span>
-              <time className="tf-share-time" dateTime={share.shared_at}>
-                {sharedWhen(share)}
-              </time>
               <Icon name="chevron-right" size={14} />
             </button>
           </li>
@@ -276,6 +421,7 @@ function FileDetail({
   threadId,
   file,
   viewer,
+  versions: cache,
   onBack,
   done,
   onJump,
@@ -283,11 +429,13 @@ function FileDetail({
   threadId: string;
   file: ThreadFile;
   viewer: Viewer;
+  versions: VersionCache;
   onBack: () => void;
   done: React.ReactNode;
   onJump: (share: ThreadFileShare) => void;
 }) {
-  const { threadFileHistory, threadVersion } = useStore();
+  const { threadFileHistory } = useStore();
+  const pathId = useId();
   const [versions, setVersions] = useState<VersionRecord[] | null>(null);
   const [historyStatus, setHistoryStatus] = useState<Status>(file.available ? "loading" : "ready");
   const [historyTry, setHistoryTry] = useState(0);
@@ -328,14 +476,15 @@ function FileDetail({
   const fetchVersion = useCallback(
     (id: string) => {
       setContents((current) => ({ ...current, [id]: "loading" }));
-      threadVersion(threadId, id)
+      cache
+        .read(id)
         .then((body) => setContents((current) => ({ ...current, [id]: body })))
         .catch((error: unknown) => {
           setContents((current) => ({ ...current, [id]: "error" }));
           announce(errorMessage(error));
         });
     },
-    [threadId, threadVersion],
+    [cache],
   );
   useEffect(() => {
     for (const id of neededKey ? neededKey.split("|") : []) {
@@ -343,42 +492,21 @@ function FileDetail({
     }
   }, [contents, fetchVersion, neededKey]);
 
-  const latest = file.shares[0];
-
-  const head = (
-    <PaneHead
-      center
-      heading={false}
-      back={{ label: "Files", onClick: onBack, wide: true }}
-      title={
-        <span className="pane-title mono" title={file.path}>
-          {basename(file.path)}
-        </span>
-      }
-      trailing={done}
-    />
-  );
+  /* The bar holds only Back and Done; the path below it is the view's heading and takes focus on open. */
+  const head = <PaneHead center heading={false} back={{ label: "Files", onClick: onBack, wide: true }} title={null} trailing={done} />;
 
   const summary = (
     <div className="tf-head">
-      <h3 className="tf-path mono" data-pane-title="" tabIndex={-1}>
+      <h2 className="tf-path mono" id={pathId} data-pane-title="" tabIndex={-1}>
         {file.path}
-      </h3>
+      </h2>
       <p className="tf-project">{file.available ? file.project_name : "Unavailable"}</p>
-      {latest ? (
-        <div className="tf-actions">
-          <button type="button" className="btn btn-secondary btn-small" onClick={() => onJump(latest)}>
-            <Icon name="threads" size={16} />
-            <span>Show in Thread</span>
-          </button>
-        </div>
-      ) : null}
     </div>
   );
 
   if (!file.available) {
     return (
-      <div className="tf-detail">
+      <div className="tf-detail" role="region" aria-labelledby={pathId}>
         {head}
         {summary}
         <div className="tf-gone-state">
@@ -443,12 +571,12 @@ function FileDetail({
     } else if (before.binary || after.binary) {
       content = <EmptyState icon="file" title="Can’t Compare" body={`${previous.version_label} or ${version.version_label} isn’t text, so there are no line changes to show.`} />;
     } else {
-      content = <DiffView before={before.text ?? ""} after={after.text ?? ""} fromLabel={previous.version_label} toLabel={version.version_label} />;
+      content = <DiffView before={before.text ?? ""} after={after.text ?? ""} fromLabel={previous.version_label} toLabel={version.version_label} joiner="to" />;
     }
   }
 
   return (
-    <div className="tf-detail">
+    <div className="tf-detail" role="region" aria-labelledby={pathId}>
       {head}
       {summary}
       <div className="tf-toolbar">
@@ -461,11 +589,6 @@ function FileDetail({
           ]}
           onChange={setMode}
         />
-        {mode === "changes" && version && previous ? (
-          <span className="tf-compare mono" aria-live="polite">
-            {previous.version_label} to {version.version_label}
-          </span>
-        ) : null}
       </div>
       <div className="tf-content" key={`${mode}:${version?.id ?? ""}`}>
         {content}
@@ -487,17 +610,23 @@ function FileDetail({
                   >
                     <span className="version-mark" aria-hidden="true" />
                     <span className="version-copy">
-                      <span className="version-line">
+                      <span className="version-line tf-version-line">
                         <span className="mono version-label">{item.version_label}</span>
                         <Avatar bot={viewer.show(item.author)} size={20} />
-                        <span className="version-author">{item.author.name}</span>
-                        {item.id === file.head_version_id ? <span className="version-tag">Current</span> : null}
-                        {sharedIds.has(item.id) ? <span className="version-tag tf-tag-shared">Shared</span> : null}
+                        <span className="tf-version-author">{item.author.name}</span>
                         <time className="version-time" dateTime={item.created_at}>
                           {formatWhen(item.created_at)}
                         </time>
                       </span>
-                      <span className="version-note">{item.message}</span>
+                      <span className="tf-version-sub">
+                        <span className="version-note tf-version-note">{item.message}</span>
+                        {item.id === file.head_version_id || sharedIds.has(item.id) ? (
+                          <span className="tf-tags">
+                            {item.id === file.head_version_id ? <span className="version-tag">Current</span> : null}
+                            {sharedIds.has(item.id) ? <span className="version-tag tf-tag-shared">Shared</span> : null}
+                          </span>
+                        ) : null}
+                      </span>
                     </span>
                   </button>
                 </li>

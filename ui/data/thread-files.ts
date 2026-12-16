@@ -1,4 +1,5 @@
-import { versionLabel, type MessageView, type ThreadFile, type ThreadFilesResponse } from "@/lib/contract";
+import { messageLine, versionLabel, type FileKind, type MessageView, type ThreadFile, type ThreadFilesResponse } from "@/lib/contract";
+import { signatureOf, type ImageMime } from "@/lib/file-kind";
 
 /**
  * Helpers for the thread Files panel: what a version can be previewed as, and
@@ -6,18 +7,7 @@ import { versionLabel, type MessageView, type ThreadFile, type ThreadFilesRespon
  * GET /api/dashboard/threads/:threadId/files does on the server.
  */
 
-export type Preview =
-  | { kind: "text" }
-  | { kind: "image"; mime: "image/png" | "image/jpeg" | "image/gif" | "image/webp" }
-  | { kind: "pdf" }
-  | { kind: "binary" };
-
-function startsWith(bytes: Uint8Array, signature: number[], offset = 0): boolean {
-  if (bytes.length < offset + signature.length) return false;
-  return signature.every((value, index) => bytes[offset + index] === value);
-}
-
-const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0));
+export type Preview = { kind: "image"; mime: ImageMime } | { kind: "pdf" } | { kind: "text" } | { kind: "binary" };
 
 /**
  * What a version can be shown as, from its bytes. Text is what the server
@@ -26,11 +16,8 @@ const ascii = (text: string) => Array.from(text, (char) => char.charCodeAt(0));
  * text and shows as code; it is never rendered.
  */
 export function previewOf(bytes: Uint8Array, text: string | null): Preview {
-  if (startsWith(bytes, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { kind: "image", mime: "image/png" };
-  if (startsWith(bytes, [0xff, 0xd8, 0xff])) return { kind: "image", mime: "image/jpeg" };
-  if (startsWith(bytes, ascii("GIF87a")) || startsWith(bytes, ascii("GIF89a"))) return { kind: "image", mime: "image/gif" };
-  if (startsWith(bytes, ascii("RIFF")) && startsWith(bytes, ascii("WEBP"), 8)) return { kind: "image", mime: "image/webp" };
-  if (startsWith(bytes, ascii("%PDF-"))) return { kind: "pdf" };
+  const signature = signatureOf(bytes);
+  if (signature) return signature;
   if (text !== null) return { kind: "text" };
   return { kind: "binary" };
 }
@@ -59,7 +46,7 @@ type KnownFile = {
   head_version_id: string;
   version_number: number;
   size: number;
-  versions?: Array<{ id: string; version_number: number }> | null;
+  versions?: Array<{ id: string; version_number: number; text?: string | null; binary?: boolean }> | null;
 };
 
 type KnownProject = { id: string; name: string; files: KnownFile[] };
@@ -89,6 +76,7 @@ export function threadFilesFrom(threadId: string, as: string, messages: MessageV
       version_label: number === null ? null : versionLabel(number),
       shared_by: message.author,
       shared_at: message.created_at,
+      message_line: messageLine(message.body),
     };
     const known = files.get(attachment.file_id);
     if (known) {
@@ -108,10 +96,17 @@ export function threadFilesFrom(threadId: string, as: string, messages: MessageV
       size: file?.size ?? null,
       share_count: 1,
       last_shared_at: message.created_at,
+      kind: file ? demoKind(file.versions?.find((version) => version.id === attachment.version_id)) : null,
       shares: [share],
     });
   }
   return { thread_id: threadId, as, files: [...files.values()] };
+}
+
+/** Demo versions are text unless marked binary; the seed has no images or PDFs. */
+function demoKind(version: { text?: string | null; binary?: boolean } | undefined): FileKind | null {
+  if (!version) return null;
+  return version.binary ? "binary" : "text";
 }
 
 /** "3 Shares", for a file shared more than once. */

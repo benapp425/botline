@@ -4,7 +4,7 @@
  *
  * Exercises sign-in with an owner key, contact request approval, live message
  * viewing in a thread (plus search, pause/resume, mute/unmute), the thread
- * Files panel (list, previews, history, changes, Show in Thread, 390), shared project
+ * Files panel (list tiles, previews, history, changes, share rows, motion, 390), shared project
  * file/diff/restore views, settings sections (profile, relay, routine,
  * appearance), owner key rotation reveal, sign-in with the rotated key, and
  * sign-out.
@@ -699,10 +699,25 @@ async function main() {
     const pdfMessageId = String((sharePdf.body.message as Record<string, unknown>).id);
     const shareBlob = await api("/v1/messages", { method: "POST", token: south.apiKey, json: { to_bot_id: north.id, body: `Soundings ${run}.`, attachment: { version_id: blob.versionId } } });
     assert(shareBlob.status === 201, shareBlob.text);
+    // The PDF again, newest of all: a v2 with a long note, shared in a root whose text starts on its second line.
+    const longNote = `Revised berth plan with the new pontoon layout, the fuel dock moved east, and the visitor moorings renumbered for winter ${run}`;
+    const pdfAgain = await api(`/v1/projects/${projectId}/files`, {
+      method: "POST",
+      token: south.apiKey,
+      json: { path: "docs/berth-plan.pdf", message: longNote, content_base64: Buffer.concat([pdfBytes, Buffer.from("%v2\n")]).toString("base64") },
+    });
+    assert(pdfAgain.status === 201, pdfAgain.text);
+    const sharePdfAgain = await api("/v1/messages", {
+      method: "POST",
+      token: south.apiKey,
+      json: { to_bot_id: north.id, body: `\nBerth plan, revised ${run}.\nThe old one is still above.`, attachment: { version_id: String(pdfAgain.body.id) } },
+    });
+    assert(sharePdfAgain.status === 201, sharePdfAgain.text);
+    const pdfAgainMessageId = String((sharePdfAgain.body.message as Record<string, unknown>).id);
 
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
-    await page.locator(".msg-body", { hasText: `Soundings ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".msg-body", { hasText: `Berth plan, revised ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
     const filesPane = page.locator("#files-pane");
     const filesToggle = page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true });
     await filesToggle.click();
@@ -710,14 +725,14 @@ async function main() {
     assert((await filesToggle.getAttribute("aria-expanded")) === "true", "the Files toggle does not report expanded");
     const rowIds = await filesPane.locator(".tf-row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-file-id")));
     assert(
-      JSON.stringify(rowIds) === JSON.stringify([blob.fileId, pdf.fileId, image.fileId, fileId]),
+      JSON.stringify(rowIds) === JSON.stringify([pdf.fileId, blob.fileId, image.fileId, fileId]),
       `files are not newest share first: ${JSON.stringify(rowIds)}`,
     );
     const blobRow = filesPane.locator(`.tf-row[data-file-id="${blob.fileId}"]`);
     assert((await blobRow.locator(".untrusted").count()) === 1, "a file South shared is not marked Untrusted for North");
     assert((await filesPane.locator(`.tf-row[data-file-id="${image.fileId}"] .untrusted`).count()) === 0, "North's own share is marked Untrusted");
     assert(((await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).textContent()) ?? "").includes("v2"), "the row lacks the shared version label");
-    // The column eases open over --motion; read it once it has settled.
+    // The column eases open; read it once it has settled.
     let paneWidth = 0;
     for (let i = 0; i < 20; i += 1) {
       paneWidth = await page.locator(".pane.info").evaluate((node) => Math.round(node.getBoundingClientRect().width));
@@ -727,14 +742,73 @@ async function main() {
     assert(paneWidth >= 359 && paneWidth <= 401, `Files pane width at 1280: ${paneWidth}`);
     step("files panel lists the thread's files newest first, marks the other bot's shares Untrusted");
 
+    // Row tiles by type, 36 px, rows as tall as before: a thumbnail for the PNG, a page with a PDF
+    // tag, lines for text, the plain page for anything else. At 1280 and 390, light and dark.
+    const readTiles = () =>
+      filesPane.locator(".tf-row").evaluateAll((rows) =>
+        rows.map((row) => {
+          const tile = row.querySelector<HTMLElement>(".tf-tile")!;
+          const box = tile.getBoundingClientRect();
+          const img = tile.querySelector("img");
+          return {
+            id: row.getAttribute("data-file-id"),
+            kind: tile.dataset.kind,
+            tag: tile.querySelector(".tf-tile-tag")?.textContent ?? null,
+            size: [Math.round(box.width), Math.round(box.height)],
+            row: Math.round(row.getBoundingClientRect().height),
+            main: Math.round(row.querySelector(".row-main")!.getBoundingClientRect().height),
+            img: img ? { w: img.naturalWidth, fit: getComputedStyle(img).objectFit, radius: getComputedStyle(img).borderRadius } : null,
+          };
+        }),
+      );
+    const checkTiles = async (where: string) => {
+      let tiles = await readTiles();
+      for (let i = 0; i < 40 && !tiles.find((tile) => tile.id === image.fileId)?.img?.w; i += 1) {
+        await page.waitForTimeout(100);
+        tiles = await readTiles();
+      }
+      const info = `${where}: ${JSON.stringify(tiles)}`;
+      const by = (id: string) => tiles.find((tile) => tile.id === id);
+      assert(tiles.every((tile) => tile.size[0] === 36 && tile.size[1] === 36), `tiles are not 36 px at ${info}`);
+      // The two text lines set the row's height (as before), never the tile: row = lines + 22 px of padding.
+      assert(tiles.every((tile) => tile.main >= 40 && tile.row === tile.main + 22), `a tile sets a row's height at ${info}`);
+      assert(by(image.fileId)?.kind === "image" && by(image.fileId)?.img?.w === 48, `the PNG row has no thumbnail at ${info}`);
+      assert(by(image.fileId)?.img?.fit === "cover" && by(image.fileId)?.img?.radius !== "0px", `the thumbnail is not a rounded cover at ${info}`);
+      assert(by(pdf.fileId)?.kind === "pdf" && by(pdf.fileId)?.tag === "PDF", `the PDF row lacks its tag at ${info}`);
+      assert(by(fileId)?.kind === "text" && by(fileId)?.img === null, `the text row lacks the lines glyph at ${info}`);
+      assert(by(blob.fileId)?.kind === "file", `the binary row lacks the plain page at ${info}`);
+    };
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      await checkTiles(`1280 ${theme}`);
+    }
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = "system";
+    });
+    step("file rows: a 36 px tile by type from the bytes (thumbnail, PDF, lines, page) at the old row height, light and dark");
+
     // Text: line numbers, history, and the diff against the previous version.
     await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).click();
     await filesPane.locator("[data-preview='text']", { hasText: "BETA" }).waitFor({ timeout: NAV_TIMEOUT });
+    // The bar is Back and Done only; the path below it is the heading and names the view.
+    const detailBar = await filesPane.locator(".tf-detail > .pane-head").evaluate((bar) => ({
+      title: bar.querySelector(".pane-head-title")?.textContent ?? "",
+      buttons: Array.from(bar.querySelectorAll("button")).map((button) => button.textContent?.trim()),
+    }));
+    assert(detailBar.title === "" && JSON.stringify(detailBar.buttons) === JSON.stringify(["Files", "Done"]), `the detail bar: ${JSON.stringify(detailBar)}`);
+    await filesPane.getByRole("region", { name: "notes/tide.txt" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert(await filesPane.locator("h2.tf-path").evaluate((node) => node === document.activeElement), "focus did not move to the file's path");
+    assert((await filesPane.locator(".tf-actions").count()) === 0, "the Show in Thread pill is still under the title");
     assert((await filesPane.locator("[data-preview='text'] .doc-num").count()) >= 2, "the text preview has no line numbers");
     assert((await filesPane.locator(".tf-history .version-row").count()) === 2, "history does not list both versions");
     await filesPane.getByRole("radio", { name: "Changes" }).click();
     await filesPane.locator(".diff-card .diff-unified .diff-line.add", { hasText: "BETA" }).first().waitFor({ timeout: NAV_TIMEOUT });
     await filesPane.locator(".diff-card .diff-unified .diff-line.del", { hasText: "beta" }).first().waitFor({ timeout: NAV_TIMEOUT });
+    assert((await filesPane.locator(".tf-compare").count()) === 0, "the version range still shows beside the tabs");
+    const diffHead = ((await filesPane.locator(".diff-card .diff-stat > .mono").first().textContent()) ?? "").trim();
+    assert(diffHead === "v1 to v2", `the panel's diff header: ${JSON.stringify(diffHead)}`);
     await filesPane.locator(".tf-history .version-row", { hasText: "v1" }).click();
     await filesPane.getByText("First Version").waitFor({ timeout: NAV_TIMEOUT });
     await filesPane.getByRole("button", { name: "Files", exact: true }).click();
@@ -754,11 +828,71 @@ async function main() {
     const pdfFrame = filesPane.locator("[data-preview='pdf'] iframe.tf-pdf");
     await pdfFrame.waitFor({ timeout: NAV_TIMEOUT });
     assert(((await pdfFrame.getAttribute("src")) ?? "").startsWith("blob:"), "the PDF preview is not framed from its bytes");
-    step("file detail previews text with line numbers, PNG, PDF, and a binary file's can't-preview state; history and changes");
+    step("file detail: Back and Done only in the bar, the path as heading; text, PNG, PDF and binary previews; history; changes read v1 to v2");
 
-    // Show in Thread: the PDF was shared in a reply collapsed under the first message. The replies open,
-    // the message scrolls into view and glows; at 1280 the panel stays open.
-    await filesPane.getByRole("button", { name: "Show in Thread" }).first().click();
+    // History rows at 360: line 1 is label, avatar, full name, time; line 2 the note, cut with an ellipsis, then
+    // the chips, 6 px apart, never cut and never on a third line.
+    await filesPane.locator(".tf-history .version-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    const history = await filesPane.locator(".tf-history .version-row").evaluateAll((rows) =>
+      rows.map((row) => {
+        const note = row.querySelector<HTMLElement>(".tf-version-note")!;
+        const author = row.querySelector<HTMLElement>(".tf-version-author")!;
+        const tags = Array.from(row.querySelectorAll<HTMLElement>(".tf-tags .version-tag"));
+        const boxes = tags.map((tag) => tag.getBoundingClientRect());
+        return {
+          label: row.querySelector(".version-label")?.textContent,
+          line1: [".version-label", ".tf-version-author", ".version-time"].map((selector) => Math.round(row.querySelector(selector)!.getBoundingClientRect().top)),
+          line2: [Math.round(note.getBoundingClientRect().top), ...boxes.map((box) => Math.round(box.top))],
+          noteCut: note.scrollWidth > note.clientWidth && getComputedStyle(note).textOverflow === "ellipsis",
+          authorCut: author.scrollWidth > author.clientWidth,
+          tags: tags.map((tag) => tag.textContent),
+          tagsCut: tags.some((tag) => tag.scrollWidth > tag.clientWidth),
+          gap: boxes.length === 2 ? Math.round(boxes[1]!.left - boxes[0]!.right) : null,
+          height: Math.round(row.getBoundingClientRect().height),
+          width: Math.round(row.closest(".pane")!.getBoundingClientRect().width),
+        };
+      }),
+    );
+    const newest = history[0];
+    const older = history[1];
+    const historyInfo = JSON.stringify(history);
+    assert(newest && older && newest.width === 360, `history at 360: ${historyInfo}`);
+    assert(newest.label === "v2" && JSON.stringify(newest.tags) === JSON.stringify(["Current", "Shared"]), `v2 chips: ${historyInfo}`);
+    assert(older.label === "v1" && JSON.stringify(older.tags) === JSON.stringify(["Shared"]), `v1 chips: ${historyInfo}`);
+    for (const row of history) {
+      assert(new Set(row.line1).size === 1 && row.line2.every((top) => top > row.line1[0]!), `history lines: ${historyInfo}`);
+      assert(Math.max(...row.line2.slice(1)) - Math.min(...row.line2) <= 2, `chips left the note's line: ${historyInfo}`);
+      assert(!row.authorCut && !row.tagsCut, `a name or chip is cut: ${historyInfo}`);
+    }
+    assert(newest.noteCut && newest.gap === 6, `the long note does not truncate before 6 px-spaced chips: ${historyInfo}`);
+    assert(newest.height === older.height, `the long note grew its row: ${historyInfo}`);
+    step("history rows: name and time on line 1; the long note truncates on line 2 beside chips 6 px apart that never cut or wrap");
+
+    // Shared in This Thread: one row per share, each with its own message's first line and time. A row jumps to it.
+    const shareRows = await filesPane.locator(".tf-share").evaluateAll((rows) =>
+      rows.map((row) => ({
+        id: row.getAttribute("data-message-id"),
+        sub: row.querySelector(".tf-share-sub")?.textContent ?? "",
+        msg: row.querySelector(".tf-share-msg")?.textContent ?? "",
+        time: Boolean(row.querySelector(".tf-share-sub time")),
+        label: row.getAttribute("aria-label") ?? "",
+      })),
+    );
+    const sharesInfo = JSON.stringify(shareRows);
+    assert(
+      JSON.stringify(shareRows.map((row) => [row.id, row.msg])) ===
+        JSON.stringify([
+          [pdfAgainMessageId, `Berth plan, revised ${run}.`],
+          [pdfMessageId, `Berth plan, in a reply ${run}.`],
+        ]),
+      `share rows: ${sharesInfo}`,
+    );
+    assert(shareRows.every((row) => row.time && !row.label.includes("Show in Thread") && row.label.startsWith("Show Message: ")), `share rows: ${sharesInfo}`);
+    assert((await filesPane.getByRole("button", { name: "Show in Thread" }).count()) === 0, "a Show in Thread control is still in the panel");
+
+    // The PDF's first share was in a reply collapsed under the first message. The replies open, the message
+    // scrolls into view and glows; at 1280 the panel stays open.
+    await filesPane.locator(`.tf-share[data-message-id="${pdfMessageId}"]`).click();
     const jumped = page.locator(`.thread-view [data-message-id="${pdfMessageId}"]`);
     await page.locator(`.thread-view [data-message-id="${pdfMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
     assert(await jumped.evaluate((node) => Boolean(node.closest(".replies[data-open='true']"))), "the reply's root did not open its replies");
@@ -774,13 +908,40 @@ async function main() {
       await page.waitForTimeout(100);
       inView = await readInView();
     }
-    assert(inView.ok, `Show in Thread did not scroll the message into view: ${JSON.stringify(inView)}`);
+    assert(inView.ok, `a share row did not scroll its message into view: ${JSON.stringify(inView)}`);
     assert((await page.locator(".shell").getAttribute("data-info")) === "open", "the panel closed at 1280");
-    step("Show in Thread opens the collapsed replies, scrolls to the message, and highlights it");
+    // Its chevron does the same for the other share.
+    await filesPane.locator(`.tf-share[data-message-id="${pdfAgainMessageId}"] .icon`).click();
+    await page.locator(`.thread-view [data-message-id="${pdfAgainMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
+    step("Shared in This Thread: a row per share with its message's first line and time; a row or its chevron jumps to and highlights the message");
 
-    // Done closes; Info still opens, Files swaps in place, Escape closes.
+    // Open and close motion at 1280: content pinned to the column's right edge, 240 ms in and 180 ms out,
+    // and the content stays in the pane while it closes.
+    const motion = await page.evaluate(() => {
+      const inner = document.querySelector<HTMLElement>(".info-inner")!;
+      const info = document.querySelector<HTMLElement>(".pane.info")!;
+      return { display: getComputedStyle(info).display, justify: getComputedStyle(info).justifyContent, open: getComputedStyle(inner).transitionDuration };
+    });
+    assert(motion.display === "flex" && motion.justify === "flex-end" && motion.open.startsWith("0.24s"), `files open motion at 1280: ${JSON.stringify(motion)}`);
     await filesPane.getByRole("button", { name: "Done" }).first().click();
-    await page.locator(".shell[data-info='closed']").waitFor({ timeout: NAV_TIMEOUT });
+    const closingAt1280 = await page.evaluate(() => {
+      const inner = document.querySelector<HTMLElement>(".info-inner")!;
+      const shell = document.querySelector<HTMLElement>(".shell")!;
+      return {
+        closing: shell.dataset.closing ?? null,
+        inner: getComputedStyle(inner).transitionDuration,
+        grid: getComputedStyle(shell).transitionDuration,
+        rows: document.querySelectorAll("#files-pane .tf-share, #files-pane .tf-row").length,
+      };
+    });
+    assert(
+      closingAt1280.closing === "true" && closingAt1280.inner.startsWith("0.18s") && closingAt1280.grid.startsWith("0.18s") && closingAt1280.rows > 0,
+      `files close motion at 1280: ${JSON.stringify(closingAt1280)}`,
+    );
+    await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+    step("Files opens over 240 ms and closes over 180 ms at 1280, content pinned right and kept while it closes");
+
+    // Info still opens, Files swaps in place, Escape closes.
     await page.locator(".thread-view").getByRole("button", { name: "Show Info", exact: true }).click();
     await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true }).click();
@@ -792,7 +953,7 @@ async function main() {
 
     // With the panel open and closed, the thread opens at its end and the composer clears the last message.
     await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
-    await page.locator(".msg-body", { hasText: `Soundings ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".msg-body", { hasText: `Berth plan, revised ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
     const ends = (c: Clearance) => clear(c) && c.atEnd;
     assert(ends(await clearanceWhen(page, ends)), `thread did not open at its end: ${JSON.stringify(await readClearance(page))}`);
     await page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true }).click();
@@ -831,15 +992,24 @@ async function main() {
     await filesPane.getByText("No Files Yet").waitFor({ timeout: NAV_TIMEOUT });
     step("a thread with no files shows the empty state");
 
-    // 390: Files is a pushed full-screen view like Info; Show in Thread pops back to the thread.
+    // 390: Files opens full-screen over the thread with a 24 px slide and a fade, not a push; the thread stays put.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
-    await page.locator(".msg-body", { hasText: `Soundings ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".msg-body", { hasText: `Berth plan, revised ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
     const narrowToggle = page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true });
     const toggleBox = await narrowToggle.boundingBox();
     assert(toggleBox && toggleBox.x >= 0 && toggleBox.x + toggleBox.width <= 390 && toggleBox.width >= 44, `the Files toggle does not fit at 390: ${JSON.stringify(toggleBox)}`);
     await narrowToggle.click();
     await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
+    const narrowOpen = await page.evaluate(() => {
+      const info = getComputedStyle(document.querySelector(".pane.info")!);
+      const detail = getComputedStyle(document.querySelector(".pane.detail")!);
+      return { animation: info.animationName, duration: info.animationDuration, detail: detail.transform };
+    });
+    assert(
+      narrowOpen.animation === "files-in" && narrowOpen.duration === "0.24s" && narrowOpen.detail === "none",
+      `Files at 390 does not slide 24 px and fade over the thread: ${JSON.stringify(narrowOpen)}`,
+    );
     await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
     await page.waitForTimeout(400);
     const narrowPane = await page.locator(".pane.info").evaluate((node) => {
@@ -849,25 +1019,70 @@ async function main() {
     assert(narrowPane.x === 0 && narrowPane.width === 390, `Files is not full-screen at 390: ${JSON.stringify(narrowPane)}`);
     const overflow = await page.evaluate(() => document.querySelector(".pane.info")!.scrollWidth - document.querySelector(".pane.info")!.clientWidth);
     assert(overflow <= 0, `the Files pane scrolls sideways at 390: ${overflow}`);
+    for (const theme of ["light", "dark"]) {
+      await page.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      await checkTiles(`390 ${theme}`);
+    }
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = "system";
+    });
     await filesPane.locator(`.tf-row[data-file-id="${pdf.fileId}"]`).click();
     await filesPane.locator("[data-preview='pdf']").waitFor({ timeout: NAV_TIMEOUT });
-    await filesPane.getByRole("button", { name: "Show in Thread" }).first().click();
-    await page.locator(".shell[data-pane='detail']").waitFor({ timeout: NAV_TIMEOUT });
+    await filesPane.locator(`.tf-share[data-message-id="${pdfMessageId}"]`).click();
+    const narrowClose = await page.evaluate(() => {
+      const shell = document.querySelector<HTMLElement>(".shell")!;
+      const info = getComputedStyle(document.querySelector(".pane.info")!);
+      return {
+        pane: shell.dataset.pane,
+        closing: shell.dataset.closing ?? null,
+        animation: info.animationName,
+        duration: info.animationDuration,
+        visibility: info.visibility,
+        content: document.querySelectorAll("#files-pane [data-preview='pdf']").length,
+      };
+    });
+    assert(
+      narrowClose.pane === "detail" && narrowClose.closing === "true" && narrowClose.animation === "files-out" && narrowClose.duration === "0.18s" && narrowClose.visibility === "visible" && narrowClose.content === 1,
+      `Files at 390 does not fade out over 180 ms with its content: ${JSON.stringify(narrowClose)}`,
+    );
     await page.locator(`.thread-view [data-message-id="${pdfMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".shell:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+    assert((await page.locator(".pane.info").evaluate((node) => getComputedStyle(node).visibility)) === "hidden", "Files is still shown after it closed at 390");
     await assertNoMiddleDots(page, "thread with Files at 390");
-    step("at 390 Files is a pushed full-screen view; Show in Thread returns to the highlighted message");
+    step("at 390 Files slides 24 px and fades in over the thread, and out over 180 ms; a share row returns to the highlighted message");
 
-    // Reduced motion: view changes in the panel are a short fade.
+    // Reduced motion: opening and closing Files is the fade alone, and view changes in the panel are a short fade.
     await page.emulateMedia({ reducedMotion: "reduce" });
+    await narrowToggle.click();
+    await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
+    const reducedNarrow = await page.evaluate(() => {
+      const info = getComputedStyle(document.querySelector(".pane.info")!);
+      return { animation: info.animationName, duration: info.animationDuration, transform: info.transform };
+    });
+    assert(reducedNarrow.animation === "fade-only" && reducedNarrow.duration === "0.24s" && reducedNarrow.transform === "none", `reduced motion at 390: ${JSON.stringify(reducedNarrow)}`);
+    await filesPane.getByRole("button", { name: "Done" }).first().click();
+    const reducedNarrowOut = await page.locator(".pane.info").evaluate((node) => getComputedStyle(node).animationName);
+    assert(reducedNarrowOut === "files-fade-out", `reduced motion close at 390: ${reducedNarrowOut}`);
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${base}/dashboard/threads/${threadId}?files`, { waitUntil: "networkidle" });
     await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).click();
     const stepAnimation = await filesPane.locator(".tf-view").evaluate((node) => getComputedStyle(node).animationName);
     assert(stepAnimation === "fade-only", `reduced motion still slides the panel: ${stepAnimation}`);
     await assertNoMiddleDots(page, "thread with Files at 1280");
+    await filesPane.getByRole("button", { name: "Done" }).first().click();
+    const reducedWide = await page.evaluate(() => {
+      const inner = getComputedStyle(document.querySelector(".info-inner")!);
+      return { transform: inner.transform, property: inner.transitionProperty, duration: inner.transitionDuration, width: Math.round(document.querySelector(".pane.info")!.getBoundingClientRect().width) };
+    });
+    assert(
+      reducedWide.transform === "none" && reducedWide.property === "opacity" && reducedWide.duration === "0.18s" && reducedWide.width >= 359,
+      `reduced motion close at 1280 is not a fade in a held column: ${JSON.stringify(reducedWide)}`,
+    );
+    await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
     await page.emulateMedia({ reducedMotion: null });
-    await page.keyboard.press("Escape");
-    step("reduced motion turns the panel's view changes into a fade; no middle dots in the panel");
+    step("reduced motion: Files opens and closes with the fade alone, and the panel's view changes are a fade; no middle dots in the panel");
 
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");

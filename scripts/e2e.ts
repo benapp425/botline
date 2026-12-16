@@ -618,6 +618,9 @@ async function main() {
     assert(logShares[0]?.message_id === replyShareId && logShares[0]?.parent_id === attachedId && logShares[0]?.version_label === "v3", northFiles.text);
     assert(logShares[1]?.message_id === attachedId && logShares[1]?.parent_id === null && logShares[1]?.version_id === v2, northFiles.text);
     assert(record(logShares[0]?.shared_by).id === south.id && record(logShares[1]?.shared_by).id === north.id, northFiles.text);
+    // Additive fields: each share's message line, and the kind of the newest shared version from its bytes.
+    assert(logShares[0]?.message_line === `Log at head, in a reply ${run}.` && logShares[1]?.message_line === "Second note is in.", northFiles.text);
+    assert(logFile.kind === "text", `a text file's kind: ${String(logFile.kind)}`);
     assert(!northFiles.text.includes("private.txt"), "a file never attached in the thread is listed");
     const southFiles = await ownerDash("GET", `${filesRoute}?as=${south.id}`, undefined, southJar);
     assert(southFiles.status === 200 && list(record(southFiles.body).files)[0]?.file_id === fileId, southFiles.text);
@@ -631,7 +634,7 @@ async function main() {
     assert(filesBotKey.status === 401, `a bot key read the thread files: ${filesBotKey.status}`);
     const filesV1 = await api(`/v1/${filesRoute}`, { token: north.apiKey });
     assert(filesV1.status === 404, `thread files leaked onto /v1: ${filesV1.status}`);
-    step("thread files: only the thread's attachments, replies included, newest share first; owner session only");
+    step("thread files: only the thread's attachments, replies included, newest share first, with each share's message line and the file's kind; owner session only");
 
     const mintKey = async (tier: string) => {
       const minted = await ownerCall("POST", `bots/${north.id}/keys`, { tier, label: `${tier} e2e` });

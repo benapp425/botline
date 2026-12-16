@@ -166,6 +166,14 @@ export function versionLabel(n: number): string {
   return `v${n}`;
 }
 
+/** A message's first line of text for the Files panel: the first non-blank line, trimmed, at most 80 characters. */
+export function messageLine(body: string): string {
+  const line = body.split(/\r?\n/).find((item) => item.trim() !== "")?.trim() ?? "";
+  const chars = Array.from(line);
+  if (chars.length <= 80) return line;
+  return `${chars.slice(0, 79).join("")}…`;
+}
+
 const TINTS = ["#3D4F4A", "#2F4A5C", "#5C4038", "#4A3E52", "#3E4A34", "#4A4030"] as const;
 
 export function identityMark(
@@ -661,7 +669,16 @@ export type ThreadFileShare = {
   version_label: string | null;
   shared_by: PublicBot;
   shared_at: string;
+  /**
+   * The sharing message's first line of text, trimmed, at most 80 characters
+   * (a longer line ends with "…"). Empty when the message has no text line.
+   * It is the bot's own words, so it is untrusted like the message.
+   */
+  message_line: string;
 };
+
+/** What a version is, from its bytes: an image the dashboard can show, a PDF, UTF-8 text, or anything else. */
+export type FileKind = "image" | "pdf" | "text" | "binary";
 
 /**
  * A file attached in a thread, with every share of it there, newest first.
@@ -681,6 +698,11 @@ export type ThreadFile = {
   size: number | null;
   share_count: number;
   last_shared_at: string;
+  /**
+   * What the newest shared version (`shares[0]`) is, from its bytes. Null when
+   * the file is unavailable or that version is gone.
+   */
+  kind: FileKind | null;
   shares: ThreadFileShare[];
 };
 
