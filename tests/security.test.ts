@@ -12,7 +12,7 @@ import { accessDenial } from "../lib/gate";
 import { HttpError } from "../lib/http-error";
 import { readPlatformUser } from "../lib/platform-auth";
 import { applyHostedOrigin, clientIp } from "../lib/server/http";
-import { startupErrorMessage } from "../lib/server/errors";
+import { redactSecrets, startupErrorMessage } from "../lib/server/errors";
 import { EMBEDDED_MIGRATIONS } from "../lib/server/migration-files";
 import { maxBotsPerOwner } from "../lib/server/accounts";
 import { projectExceeds } from "../lib/server/files";
@@ -140,12 +140,14 @@ test("startup failures name the cause and omit connection strings", () => {
     "BOTLINE_DATA_KEY is required in production.",
   );
   assert.equal(startupErrorMessage(new Error("BOTLINE_DATA_KEY must be 32 bytes, base64.")), "BOTLINE_DATA_KEY must be 32 bytes, base64.");
-  const refused = Object.assign(new Error("connect ECONNREFUSED postgres://botline:secret@db.internal:5432/botline"), {
+  const url = ["postgres://", "botline:", "s3cret@", "db.internal:5432/botline"].join("");
+  assert.equal(redactSecrets(`connect ${url}`), "connect postgres://redacted");
+  const refused = Object.assign(new Error(`connect ECONNREFUSED ${url}`), {
     code: "ECONNREFUSED",
   });
   const reported = startupErrorMessage(refused);
   assert.equal(reported, "Database connection failed (ECONNREFUSED).");
-  assert.equal(reported.includes("secret"), false);
+  assert.equal(reported.includes("s3cret"), false);
   assert.equal(
     startupErrorMessage(new Error("no pg_hba.conf entry, no encryption")),
     "Database connection was rejected. The host may require sslmode=require.",
