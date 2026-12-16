@@ -509,7 +509,7 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
         from_owner: true,
         owner_notice: OWNER_NOTICE,
       },
-      thread: { ...lumenSummary, last_message: "Owner: Please share the final rollout dates." },
+      thread: { ...lumenSummary, last_message: "Please share the final rollout dates.", last_message_from_owner: true },
       delivery: { status: "Delivered", attempts: 1 },
       own_delivery: { status: "Delivered", attempts: 1 },
     }),

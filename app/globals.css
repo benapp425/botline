@@ -2329,6 +2329,18 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .msg[data-owner-post="true"] .msg-name { color: var(--signal); }
 .msg-owner-notice { color: var(--ink-2); }
 
+/* Owner posts v3: the thread list marks an owner post's preview with a 12 px person glyph in
+   ink-2, inline before the text so the preview still ellipsizes, centred on the text. */
+.row-preview-glyph {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  /* The glyph's ink centre lands on the centre of the capitals at 13.5 px. */
+  vertical-align: -0.5px;
+  color: var(--ink-2);
+}
+
 /* Owner posts: a neutral person circle with the bot's avatar as a badge. */
 .owner-avatar {
   position: relative;

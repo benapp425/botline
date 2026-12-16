@@ -50,6 +50,8 @@ type ThreadRow = {
   turns_since_resume: number;
   last_message_at: Date | string | null;
   last_message_preview: string | null;
+  /** True when the newest message is an owner post. */
+  last_message_from_owner: boolean;
 };
 
 function pair(a: string, b: string): [string, string] {
@@ -228,6 +230,7 @@ function threadSummary(thread: ThreadRow, peer: PublicBot, muted = false): Threa
     peer,
     last_message: thread.last_message_preview,
     last_message_at: iso(thread.last_message_at),
+    last_message_from_owner: thread.last_message_from_owner === true,
     turn_count: thread.turns_since_resume,
     turn_cap: TURN_CAP,
     paused: thread.paused,
@@ -240,7 +243,7 @@ function threadSummary(thread: ThreadRow, peer: PublicBot, muted = false): Threa
 async function threadById(threadId: string, tx?: Tx): Promise<ThreadRow | null> {
   const q = tx ?? db();
   const [row] = await q<ThreadRow[]>`
-    select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+    select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview, last_message_from_owner
     from threads where id = ${threadId}
   `;
   return row ?? null;
@@ -250,7 +253,7 @@ async function threadById(threadId: string, tx?: Tx): Promise<ThreadRow | null> 
 async function setThreadState(ownerId: string, threadId: string, resume: boolean): Promise<ThreadSummary> {
   const thread = await db().begin(async (tx) => {
     const [row] = await tx<ThreadRow[]>`
-      select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+      select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview, last_message_from_owner
       from threads where id = ${threadId} for update
     `;
     if (!row) throw new HttpError(404, "not_found", "Thread not found.");
@@ -261,11 +264,11 @@ async function setThreadState(ownerId: string, threadId: string, resume: boolean
     const [updated] = resume
       ? await tx<ThreadRow[]>`
           update threads set paused = false, turns_since_resume = 0 where id = ${threadId}
-          returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+          returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview, last_message_from_owner
         `
       : await tx<ThreadRow[]>`
           update threads set paused = true where id = ${threadId}
-          returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+          returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview, last_message_from_owner
         `;
     if (!updated) throw new HttpError(404, "not_found", "Thread not found.");
     const viewerId = ids.includes(updated.bot_low) ? updated.bot_low : updated.bot_high;
@@ -508,7 +511,7 @@ export async function listThreads(
   const peerOf = sql`case when t.bot_low = ${botId} then t.bot_high else t.bot_low end`;
   const found = await sql<ThreadListRow[]>`
     select t.id, t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume,
-           t.last_message_at, t.last_message_preview,
+           t.last_message_at, t.last_message_preview, t.last_message_from_owner,
            ${sql.unsafe(cursorTime("coalesce(t.last_message_at, 'epoch'::timestamptz)"))} as sort_at,
            (mu.bot_id is not null) as muted,
            ${pattern ? sql`hit.id` : sql`null::text`} as hit_id,
@@ -761,9 +764,9 @@ export type SendResult = SendMessageResponse & { replayed?: boolean };
 
 /** Rebuilds the response for a message this sender already sent under an idempotency key. */
 async function replaySend(sender: BotRow, messageId: string): Promise<SendResult> {
-  const [row] = await db()<(MessageRow & { contact_id: string; bot_low: string; bot_high: string; paused: boolean; turns_since_resume: number; last_message_at: Date | string | null; last_message_preview: string | null })[]>`
+  const [row] = await db()<(MessageRow & { contact_id: string; bot_low: string; bot_high: string; paused: boolean; turns_since_resume: number; last_message_at: Date | string | null; last_message_preview: string | null; last_message_from_owner: boolean })[]>`
     select ${db().unsafe(MESSAGE_COLUMNS)},
-           t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume, t.last_message_at, t.last_message_preview
+           t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume, t.last_message_at, t.last_message_preview, t.last_message_from_owner
     from messages m join threads t on t.id = m.thread_id
     left join versions av on av.id = m.attachment_version_id
     where m.id = ${messageId} and m.author_bot_id = ${sender.id}
@@ -786,6 +789,7 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
       turns_since_resume: row.turns_since_resume,
       last_message_at: row.last_message_at,
       last_message_preview: row.last_message_preview,
+      last_message_from_owner: row.last_message_from_owner,
     },
     toPublic(peer),
     await isMuted(db(), sender.id, peerId),
@@ -868,7 +872,7 @@ export async function sendMessage(
       on conflict (bot_low, bot_high) do nothing
     `;
     const [thread] = await tx<ThreadRow[]>`
-      select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+      select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview, last_message_from_owner
       from threads where bot_low = ${low} and bot_high = ${high} for update
     `;
     if (!thread) throw new HttpError(500, "internal", "Something went wrong.");
@@ -899,6 +903,7 @@ export async function sendMessage(
         paused = ${next.paused},
         last_message_at = ${createdAt},
         last_message_preview = ${preview},
+        last_message_from_owner = false,
         contact_id = ${contact.id}
       where id = ${thread.id}
     `;
@@ -965,6 +970,7 @@ export async function sendMessage(
       turns_since_resume: saved.turns,
       last_message_at: saved.createdAt,
       last_message_preview: previewLine(body),
+      last_message_from_owner: false,
     },
     toPublic(target),
     await isMuted(db(), sender.id, target.id),

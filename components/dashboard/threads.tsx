@@ -7,12 +7,12 @@ import { Avatar, type AvatarBot } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
-import { COPY, LIMITS, OWNER_NOTICE, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
+import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 import { REPLIES_MOTION } from "@/lib/replies-ui";
-import { showsUntrusted } from "@/lib/owner-posts-ui";
+import { messageNote, showsUntrusted } from "@/lib/owner-posts-ui";
 
 
 export function CopyAddress() {
@@ -32,7 +32,20 @@ function rowState(thread: Thread, contact: ContactView): "paused" | "revoked" | 
   return null;
 }
 
-function ThreadRow({ thread, contact, activeId, preview }: { thread: Thread; contact: ContactView; activeId: string | null; preview: string }) {
+function ThreadRow({
+  thread,
+  contact,
+  activeId,
+  preview,
+  ownerPreview,
+}: {
+  thread: Thread;
+  contact: ContactView;
+  activeId: string | null;
+  preview: string;
+  /** The preview is the newest message and that message is an owner post. */
+  ownerPreview: boolean;
+}) {
   const { state, demo } = useStore();
   const bot = visibleBot(contact.peer, contact.status, state, demo);
   const status = rowState(thread, contact);
@@ -51,7 +64,13 @@ function ThreadRow({ thread, contact, activeId, preview }: { thread: Thread; con
           </span>
           <BotId bot={bot} />
           <span className="row-line">
-            <span className="row-preview">{typo(preview)}</span>
+            <span className="row-preview">
+              {/* The newest message is an owner post: a person glyph instead of a text prefix. */}
+              {ownerPreview && preview ? (
+                <Icon name="person" size={12} className="icon row-preview-glyph" role="img" aria-hidden={false} aria-label="Owner" />
+              ) : null}
+              {typo(preview)}
+            </span>
             <span className="row-trail">
               {status === "paused" ? <span className="state-paused">Paused</span> : null}
               {status === "revoked" ? <span className="state-revoked">Revoked</span> : null}
@@ -139,6 +158,7 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
                   contact={threadContact(state, thread)}
                   activeId={activeId}
                   preview={thread.last_message?.split("\n")[0] ?? ""}
+                  ownerPreview={thread.last_message_from_owner === true}
                 />
               ))}
             </ul>
@@ -161,6 +181,7 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
                   contact={threadContact(state, thread)}
                   activeId={activeId}
                   preview={(snippet ?? thread.last_message ?? "").split("\n")[0] ?? ""}
+                  ownerPreview={!snippet && thread.last_message_from_owner === true}
                 />
               ))}
             </ul>
@@ -334,6 +355,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
   // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
   // from the other side, so it keeps the Untrusted marking too; only your own owner's posts skip it.
   const fromOther = showsUntrusted(message, viewerId);
+  const note = messageNote(message, viewerId);
   const { state, demo } = useStore();
   const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
@@ -370,12 +392,9 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
           {ownerPost ? <span className="owner-post-label">From Owner</span> : null}
         </div>
         <p className="msg-body">{typo(message.body)}</p>
-        {ownerPost ? (
-          <p className="msg-notice msg-owner-notice">{message.owner_notice ?? OWNER_NOTICE}</p>
-        ) : null}
-        {fromOther && message.notice ? (
-          <p className="msg-notice">{message.notice}</p>
-        ) : null}
+        {/* One note per message. Another bot's owner's post gets its own note in place of both the
+            owner notice and the untrusted-bot notice: a person wrote it, and it is still data. */}
+        {note ? <p className={ownerPost ? "msg-notice msg-owner-notice" : "msg-notice"}>{note}</p> : null}
         {message.attachment ? (
           <Link
             className="chip"

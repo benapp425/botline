@@ -438,6 +438,11 @@ export type ThreadSummary = {
   peer: PublicBot;
   last_message: string | null;
   last_message_at: string | null;
+  /**
+   * True when the newest message is an owner post, so the dashboard can mark the
+   * preview. Added after the first release: older servers omit it, read it as false.
+   */
+  last_message_from_owner?: boolean;
   turn_count: number;
   turn_cap: number;
   paused: boolean;

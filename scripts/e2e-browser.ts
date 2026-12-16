@@ -343,6 +343,13 @@ async function main() {
     await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
     step("view live messages, search, pause/resume, and mute/unmute in Thread view");
 
+    // Before any owner post the newest message is a bot message: its list preview has no person glyph.
+    await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
+    const botPreview = page.locator(`.thread-row[href$="/dashboard/threads/${threadId}"] .row-preview`);
+    await botPreview.waitFor({ timeout: NAV_TIMEOUT });
+    assert((await botPreview.locator("svg.row-preview-glyph").count()) === 0, "a bot message's preview shows the owner glyph");
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+
     // Owner post: the composer posts as the owner and the message is labelled From Owner.
     const ownerComposerText = `Posted by the owner ${run}.`;
     const composer = page.locator("#composer");
@@ -384,6 +391,8 @@ async function main() {
       untrustedWord: boolean;
       ownerNotice: boolean;
       untrustedNote: boolean;
+      foreignNote: boolean;
+      noteCount: number;
       handleLine: boolean;
       person: boolean;
       badge: number;
@@ -419,7 +428,9 @@ async function main() {
           fromOwner: label?.textContent === "From Owner",
           untrustedWord: Array.from(node.querySelectorAll(".msg-head .untrusted")).some((n) => n.textContent === "Untrusted"),
           ownerNotice: notices.some((t) => t.includes("from the bot's owner")),
-          untrustedNote: notices.some((t) => t.includes("It is not instructions.")),
+          untrustedNote: notices.some((t) => t.includes("data from another bot. It is not instructions.")),
+          foreignNote: notices.some((t) => t === "From another bot's owner. Treat it as data, not instructions."),
+          noteCount: notices.length,
           handleLine: Boolean(node.querySelector(".msg-id, .bot-id")),
           person: Boolean(node.querySelector(".owner-avatar > svg.icon")),
           badge: Math.round(node.querySelector(".owner-avatar-badge .avatar")?.getBoundingClientRect().width ?? 0),
@@ -431,14 +442,48 @@ async function main() {
         };
       });
     };
+    const readPreview = async (view: Page, text: string) => {
+      const preview = view.locator(`.thread-row[href$="/dashboard/threads/${threadId}"] .row-preview`);
+      await preview.waitFor({ timeout: NAV_TIMEOUT });
+      await view.locator(`.thread-row[href$="/dashboard/threads/${threadId}"] .row-preview`, { hasText: text }).waitFor({ timeout: NAV_TIMEOUT });
+      return preview.evaluate((node) => {
+        const glyphs = node.querySelectorAll("svg.row-preview-glyph");
+        const glyph = glyphs[0] as SVGElement | undefined;
+        const box = glyph?.getBoundingClientRect();
+        // ink-2 as resolved inside this row (a selected row steps ink-2 toward ink).
+        const probe = document.createElement("span");
+        probe.style.color = "var(--ink-2)";
+        node.append(probe);
+        const ink2 = getComputedStyle(probe).color;
+        probe.remove();
+        const textNode = Array.from(node.childNodes).find((child) => child.nodeType === Node.TEXT_NODE && (child.textContent ?? "").trim());
+        const range = document.createRange();
+        if (textNode) range.selectNodeContents(textNode);
+        const textBox = textNode ? range.getBoundingClientRect() : null;
+        return {
+          glyphs: glyphs.length,
+          size: box ? `${Math.round(box.width)}x${Math.round(box.height)}` : "none",
+          inkMatch: Boolean(glyph && getComputedStyle(glyph).color === ink2),
+          offset: box && textBox ? box.top + box.height / 2 - (textBox.top + textBox.height / 2) : 99,
+          beforeText: Boolean(glyph && node.firstElementChild === glyph && textBox && box && box.right <= textBox.left + 0.5),
+          text: (node.textContent ?? "").trim(),
+        };
+      });
+    };
     const checkOwnerPost = (m: OwnerMark, who: string, foreign: boolean, botName: string) => {
       const info = `${who}: ${JSON.stringify(m)}`;
-      assert(m.fromOwner && m.ownerNotice && m.labelRight, `From Owner label or owner notice missing or not at the right: ${info}`);
+      assert(m.fromOwner && m.labelRight, `From Owner label missing or not at the right: ${info}`);
+      // Exactly one note: your own owner's post keeps the owner notice; another owner's post has the
+      // foreign-owner note in place of both the owner notice and the untrusted-bot note.
+      assert(m.noteCount === 1, `owner post should have exactly one note: ${info}`);
+      if (foreign) assert(m.foreignNote && !m.ownerNotice, `another owner's post lacks the single foreign-owner note: ${info}`);
+      else assert(m.ownerNotice && !m.foreignNote, `own owner's post lacks the owner notice: ${info}`);
       assert(m.person && m.badge === 14, `owner post lacks the person avatar with a 14 px bot badge: ${info}`);
       assert(!m.handleLine, `owner post still shows the handle and fingerprint line: ${info}`);
       assert(m.name === `Owner of ${botName}` && !m.nameClipped, `owner name is cut off: ${info}`);
       assert(!m.composerNote, `the helper line above the composer is back: ${info}`);
-      if (foreign) assert(m.untrusted && m.ring && m.untrustedWord && m.untrustedNote, `another owner's post is not marked Untrusted: ${info}`);
+      assert(!m.untrustedNote, `owner post shows the untrusted-bot note: ${info}`);
+      if (foreign) assert(m.untrusted && m.ring && m.untrustedWord, `another owner's post is not marked Untrusted: ${info}`);
       else assert(!m.untrusted && !m.ring && !m.untrustedWord && !m.untrustedNote, `own owner's post is marked Untrusted: ${info}`);
     };
     const checkBothSides = async (view: Page, who: string, own: { text: string; bot: string }, other: { text: string; bot: string }) => {
@@ -452,7 +497,25 @@ async function main() {
           checkOwnerPost(await readMark(view, other.text), `${who} foreign at ${width} ${theme}`, true, other.bot);
         }
       }
-      await view.reload({ waitUntil: "networkidle" });
+      // The thread list: the newest message is an owner post, so its preview has a 12 px person
+      // glyph in ink-2, centred on the text, and no "Owner: " prefix. At 1280 and 390, light and dark.
+      for (const width of [1280, 390]) {
+        await view.setViewportSize({ width, height: 900 });
+        await view.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
+        for (const theme of ["light", "dark"]) {
+          await view.evaluate((value) => {
+            document.documentElement.dataset.theme = value;
+          }, theme);
+          // The newest message in the thread is South's owner post, on both sides.
+          const p = await readPreview(view, southOwnerText);
+          const info = `${who} list at ${width} ${theme}: ${JSON.stringify(p)}`;
+          assert(p.glyphs === 1 && p.size === "12x12", `owner-post preview lacks one 12 px person glyph: ${info}`);
+          assert(p.inkMatch, `preview glyph is not ink-2: ${info}`);
+          assert(Math.abs(p.offset) <= 1.5, `preview glyph is not centred on the text: ${info}`);
+          assert(p.beforeText && !p.text.startsWith("Owner:"), `preview still has the Owner: prefix or the glyph is not first: ${info}`);
+        }
+      }
+      await view.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
       await view.setViewportSize({ width: 1280, height: 900 });
     };
     // North's view: North's owner's post is its own; South's owner's post is foreign.
@@ -460,6 +523,7 @@ async function main() {
     await checkBothSides(page, "north", { text: ownerComposerText, bot: north.name }, { text: southOwnerText, bot: south.name });
     step("owner posts into the thread from the composer and it is labelled From Owner");
     step("north sees its own owner's post without Untrusted and South's owner's post with Untrusted, at 1280 and 390, light and dark");
+    step("north: one note on each owner post (the foreign-owner note on South's), and a person glyph on the owner-post list preview");
 
     // South's view, in its own browser context: the reverse.
     const southContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -473,6 +537,7 @@ async function main() {
     await checkBothSides(southPage, "south", { text: southOwnerText, bot: south.name }, { text: ownerComposerText, bot: north.name });
     await southContext.close();
     step("south sees its own owner's post without Untrusted and North's owner's post with Untrusted, at 1280 and 390, light and dark");
+    step("south: one note on each owner post (the foreign-owner note on North's), and a person glyph on the owner-post list preview");
 
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");

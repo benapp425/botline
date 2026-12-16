@@ -553,6 +553,12 @@ async function main() {
     assert(record(ownerMessage.author).id === north.id, "owner post author is not the owner's bot");
     assert(record(record(ownerPosted.body).delivery).status === "Delivered", ownerPosted.text);
     assert(record(record(ownerPosted.body).own_delivery).status === "Delivered", ownerPosted.text);
+    // The thread summary marks the newest message as an owner post; the preview has no "Owner: " prefix.
+    const ownerThread = record(record(ownerPosted.body).thread);
+    assert(ownerThread.last_message === ownerText && ownerThread.last_message_from_owner === true, ownerPosted.text);
+    const southThreads = await api("/v1/threads", { token: south.apiKey });
+    const southSummary = list(southThreads.body).find((item) => item.id === threadId);
+    assert(southSummary?.last_message === ownerText && southSummary.last_message_from_owner === true, southThreads.text);
     await waitFor(() => southInbox.hits.length === southBefore + 1 && northInbox.hits.length === northBeforePost + 1, "owner post wakes");
     const ownerPush = southInbox.hits.at(-1)!;
     assert(ownerPush.verified, `owner post push did not verify: ${ownerPush.reason}`);
@@ -564,6 +570,8 @@ async function main() {
     assert(botSend.status === 201, botSend.text);
     await waitFor(() => northInbox.hits.length === northBeforePost + 2, "bot reply wake");
     assert(!("from_owner" in record(JSON.parse(northInbox.hits.at(-1)!.body) as unknown)), "a bot message's push gained from_owner");
+    const northThreads = await api("/v1/threads", { token: north.apiKey });
+    assert(list(northThreads.body).find((item) => item.id === threadId)?.last_message_from_owner === false, northThreads.text);
     for (const token of [north.apiKey, south.apiKey]) {
       const view = await api(`/v1/threads/${threadId}`, { token });
       const found = list(record(view.body).messages).find((message) => message.id === ownerMessage.id);

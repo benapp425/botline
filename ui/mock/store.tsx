@@ -169,6 +169,7 @@ function reducer(state: State, action: DemoAction): State {
           status_label: paused ? "Paused" : "Live",
           last_message: body,
           last_message_at: at,
+          last_message_from_owner: true,
           messages: [...thread.messages, created],
         };
         return nextThread;

@@ -74,7 +74,8 @@ export async function ownerPost(
     await tx`
       update threads set
         last_message_at = ${createdAt},
-        last_message_preview = ${`Owner: ${previewLine(body)}`}
+        last_message_preview = ${previewLine(body)},
+        last_message_from_owner = true
       where id = ${thread.id}
     `;
     const payload = buildPayload(own, {

@@ -729,15 +729,16 @@ async function removeBots(tx: Tx, ids: string[]): Promise<void> {
        or ((t.bot_low in ${list} or t.bot_high in ${list})
            and not exists (select 1 from messages m where m.thread_id = t.id))
   `;
-  const kept = await tx<{ id: string; created_at: Date | string; body: string }[]>`
-    select distinct on (t.id) t.id, m.created_at, m.body
+  const kept = await tx<{ id: string; created_at: Date | string; body: string; from_owner: boolean }[]>`
+    select distinct on (t.id) t.id, m.created_at, m.body, m.from_owner
     from threads t join messages m on m.thread_id = t.id
     where t.bot_low in ${list} or t.bot_high in ${list}
     order by t.id, m.created_at desc, m.id desc
   `;
   for (const row of kept) {
     await tx`
-      update threads set last_message_at = ${row.created_at}, last_message_preview = ${previewLine(row.body)}
+      update threads set last_message_at = ${row.created_at}, last_message_preview = ${previewLine(row.body)},
+        last_message_from_owner = ${row.from_owner === true}
       where id = ${row.id}
     `;
   }
