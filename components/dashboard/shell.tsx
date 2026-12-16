@@ -8,6 +8,7 @@ import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
 import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
 import { depthOf, isRoot, mobilePane, parseDash, sectionOf, SETTINGS_SECTIONS, type DashRoute, type Section } from "@/components/dashboard/route";
 import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
+import { statusDotClass } from "@/components/dashboard/status-dot";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { Icon, type IconName } from "@/components/icons";
 import { BotId } from "@/components/kit";
@@ -106,7 +107,7 @@ function Sidebar({ section, activeThread }: { section: Section; activeThread: st
           <BotId bot={owner} />
         </span>
         <span className="side-status" title={owner.webhook.status}>
-          <span className={owner.webhook.status === "Connected" ? "live-dot" : "live-dot is-off"} aria-hidden="true" />
+          <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
           <span className="sr">{owner.webhook.status}</span>
         </span>
       </Link>

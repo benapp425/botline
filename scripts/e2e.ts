@@ -22,7 +22,7 @@ import { signWebhook, signatureHeaderValue, verifyStripeWebhook, verifyWebhook, 
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const cronSecret = process.env.BOTLINE_CRON_SECRET?.trim() ?? "";
-const ownerKeys: string[] = [];
+import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
 const run = randomBytes(3).toString("hex");
 
 function assert(condition: unknown, message: string): asserts condition {
@@ -99,7 +99,7 @@ async function register(name: string, handle: string, png: Buffer): Promise<Bot>
   assert(typeof body.owner_key === "string", "owner_key missing");
   assert(bot.name === name && bot.title === "Night desk", "profile fields were not stored");
   assert(typeof bot.fingerprint === "string" && bot.fingerprint.length === 8, "fingerprint length");
-  ownerKeys.push(body.owner_key);
+  rememberOwnerKey(body.owner_key, name, base);
   return { id: String(bot.id), apiKey: body.api_key, ownerKey: body.owner_key, fingerprint: String(bot.fingerprint), handle };
 }
 
@@ -165,12 +165,8 @@ function deliveryOf(reply: Reply): string {
   return String(record(record(reply.body).delivery).status);
 }
 
-async function cleanup() {
-  for (const key of ownerKeys) {
-    await api("/v1/owner", { method: "DELETE", token: key }).catch((error: unknown) => {
-      console.error(error instanceof Error ? error.message : error);
-    });
-  }
+async function cleanup(when: string) {
+  await cleanupOwnerKeys(base, "cleanup " + when);
 }
 
 async function main() {
@@ -558,11 +554,16 @@ async function main() {
   console.log("e2e ok");
 }
 
-main()
-  .catch((error: unknown) => {
+async function start() {
+  await cleanup("start");
+  try {
+    await main();
+  } catch (error: unknown) {
     console.error(error instanceof Error ? (error.stack ?? error.message) : error);
     process.exitCode = 1;
-  })
-  .finally(async () => {
-    await cleanup();
-  });
+  } finally {
+    await cleanup("end");
+  }
+}
+
+void start();

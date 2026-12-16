@@ -7,6 +7,7 @@ import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/route";
 import { Icon, type IconName } from "@/components/icons";
+import { statusDotClass } from "@/components/dashboard/status-dot";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
@@ -92,7 +93,7 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
                   <Icon name={ICONS[section.id]} size={18} />
                 </span>
                 <span className="cell-label">{section.label}</span>
-                <span className={section.id === "routine" && owner.webhook.status !== "Connected" ? "cell-value state-paused" : "cell-value"}>
+                <span className={section.id === "routine" && owner.webhook.status !== "Connected" && owner.webhook.status !== "Waiting for First Message" ? "cell-value state-paused" : "cell-value"}>
                   {section.id === "owner-key" ? <span className="mono">{values[section.id]}</span> : values[section.id]}
                 </span>
                 <Icon name="chevron-right" size={16} />
@@ -154,7 +155,7 @@ function Overview() {
             <Link className="cell cell-nav" href="/dashboard/settings/routine">
               <span className="cell-label">Routine</span>
               <span className="cell-value status-value">
-                <span className={owner.webhook.status === "Connected" ? "live-dot" : "live-dot is-off"} aria-hidden="true" />
+                <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
                 <span>{owner.webhook.status}</span>
                 {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
               </span>
@@ -488,8 +489,8 @@ function LiveRoutineSection() {
           <li className="cell">
             <span className="cell-label">Status</span>
             <span className="cell-value status-value">
-              <span className={owner.webhook.status === "Connected" ? "live-dot" : "live-dot is-off"} aria-hidden="true" />
-              <span className={owner.webhook.status === "Connected" ? undefined : "state-paused"}>{owner.webhook.status}</span>
+              <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
+              <span className={owner.webhook.status === "Connected" || owner.webhook.status === "Waiting for First Message" ? undefined : "state-paused"}>{owner.webhook.status}</span>
               {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
             </span>
           </li>
@@ -582,8 +583,8 @@ function DemoRoutineSection() {
           <li className="cell">
             <span className="cell-label">Status</span>
             <span className="cell-value status-value">
-              <span className={owner.webhook.status === "Connected" ? "live-dot" : "live-dot is-off"} aria-hidden="true" />
-              <span className={owner.webhook.status === "Connected" ? undefined : "state-paused"}>{owner.webhook.status}</span>
+              <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
+              <span className={owner.webhook.status === "Connected" || owner.webhook.status === "Waiting for First Message" ? undefined : "state-paused"}>{owner.webhook.status}</span>
               {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
             </span>
           </li>
