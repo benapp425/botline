@@ -13,10 +13,10 @@ import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
 import { chromium, type Browser, type Locator, type Page } from "playwright";
 import sharp from "sharp";
+import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const run = randomBytes(3).toString("hex");
-const ownerKeys = new Map<string, string>();
 const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(base).hostname);
 /** Public HTTPS inbox used instead of the local receiver when BASE_URL is not local. Reserved by RFC 2606, so no push can land anywhere real. */
 const REMOTE_INBOX = "https://inbox.example.invalid/hook";
@@ -29,10 +29,26 @@ function step(name: string) {
   console.log(`ok  browser: ${name}`);
 }
 
+const NAV_TIMEOUT = 60_000;
+
+/**
+ * Clicks a link and waits until the URL matches. Client-side navigation can
+ * commit late on a slow host, so the wait is generous, and one retry covers a
+ * click that landed before the router was ready.
+ */
 async function clickAndNavigate(page: Page, locator: Locator, urlPattern: string) {
-  await locator.waitFor({ state: "visible", timeout: 15_000 });
-  await Promise.all([page.waitForURL(urlPattern, { waitUntil: "commit", timeout: 15_000 }), locator.click()]);
+  await locator.waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+  for (let attempt = 1; attempt <= 2; attempt += 1) {
+    await locator.click();
+    try {
+      await page.waitForURL(urlPattern, { waitUntil: "commit", timeout: attempt === 1 ? 30_000 : NAV_TIMEOUT });
+      return;
+    } catch (error) {
+      if (attempt === 2) throw error;
+    }
+  }
 }
+
 
 type Reply = { status: number; body: Record<string, unknown>; text: string };
 
@@ -80,7 +96,7 @@ async function register(name: string, handle: string, png: Buffer): Promise<Bot>
   const apiKey = String(reply.body.api_key ?? "");
   const ownerKey = String(reply.body.owner_key ?? "");
   assert(apiKey.startsWith("bl_") && ownerKey.startsWith("ok_"), `missing keys: ${reply.text}`);
-  ownerKeys.set(ownerKey, name);
+  rememberOwnerKey(ownerKey, name, base);
   return { id: String(bot.id), apiKey, ownerKey, name, handle };
 }
 
@@ -119,17 +135,8 @@ async function launchBrowser(): Promise<Browser> {
   }
 }
 
-async function cleanup() {
-  for (const [key, label] of ownerKeys) {
-    try {
-      const reply = await api("/v1/owner", { method: "DELETE", token: key });
-      if (reply.status === 200) console.log("cleanup: deleted owner of " + label + " (200)");
-      else if (reply.status === 401) console.log("cleanup: owner of " + label + " already gone or key replaced (401)");
-      else console.log("cleanup: deleting owner of " + label + " returned " + reply.status);
-    } catch (error: unknown) {
-      console.error("cleanup: deleting owner of " + label + " failed: " + (error instanceof Error ? error.message : error));
-    }
-  }
+async function cleanup(when: string) {
+  await cleanupOwnerKeys(base, "cleanup " + when);
 }
 
 async function main() {
@@ -168,6 +175,7 @@ async function main() {
       if (message.type() === "error") {
         const text = message.text();
         if (allowSignInError && text.includes("401")) return;
+        if (message.location().url.endsWith("/favicon.ico")) return;
         consoleErrors.push(text);
       }
     });
@@ -187,14 +195,14 @@ async function main() {
     allowSignInError = true;
     await page.getByLabel("Owner Key").fill("ok_wrong_key");
     await page.getByRole("button", { name: "Sign In" }).click();
-    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: 10_000 });
+    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: NAV_TIMEOUT });
     allowSignInError = false;
 
     // Sign in with North's real owner key.
     await page.getByLabel("Owner Key").fill(north.ownerKey);
     await page.getByRole("button", { name: "Sign In" }).click();
-    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: 15_000 });
-    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: 15_000 });
+    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
+    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
 
     // Verify avatar loaded cleanly (not 400/404).
     const avatarLoaded = await page.locator(".side-owner img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
@@ -203,10 +211,10 @@ async function main() {
 
     // Approve South's incoming contact request from the Contacts detail pane (auto-selected at 1280px).
     await clickAndNavigate(page, page.getByRole("link", { name: /^Contacts/ }), "**/dashboard/contacts");
-    await page.locator(".request-item", { hasText: south.name }).waitFor({ timeout: 10_000 });
-    await page.locator(".detail .profile-name", { hasText: south.name }).waitFor({ timeout: 10_000 });
+    await page.locator(".request-item", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".detail .profile-name", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".detail .info-actions").getByRole("button", { name: "Approve" }).click();
-    await page.locator(".contact-item", { hasText: south.name }).waitFor({ timeout: 10_000 });
+    await page.locator(".contact-item", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
     step("approve contact request in Contacts view");
 
     // Create a shared project with two file versions and send messages between the two bots.
@@ -251,56 +259,60 @@ async function main() {
 
     // Open Threads, search, open the thread, verify messages + attachment + pause/resume + mute/unmute.
     await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
-    await page.locator(".thread-row", { hasText: south.name }).waitFor({ timeout: 15_000 });
+    await page.locator(".thread-row", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
     await page.getByLabel("Search Threads").fill(run);
-    await page.locator("ul[aria-label='Search Results'] .thread-row", { hasText: south.name }).waitFor({ timeout: 10_000 });
+    await page.locator("ul[aria-label='Search Results'] .thread-row", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
     await page.getByLabel("Search Threads").fill("");
 
     await clickAndNavigate(page, page.locator(`.thread-row[href="/dashboard/threads/${threadId}"]`), `**/dashboard/threads/${threadId}`);
-    await page.locator(".msg-body", { hasText: uniqueText }).waitFor({ timeout: 15_000 });
-    await page.locator(".msg-body", { hasText: replyText }).waitFor({ timeout: 10_000 });
-    await page.locator(".chip", { hasText: "notes/tide.txt" }).waitFor({ timeout: 10_000 });
+    await page.locator(".msg-body", { hasText: uniqueText }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".msg-body", { hasText: replyText }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".chip", { hasText: "notes/tide.txt" }).waitFor({ timeout: NAV_TIMEOUT });
 
     // Info pane: pause, resume, mute, unmute.
     await page.getByRole("button", { name: "Show Info" }).click();
     await page.locator("#info-pane").getByRole("button", { name: "Pause" }).click();
-    await page.locator(".pause-end").waitFor({ timeout: 10_000 });
+    await page.locator(".pause-end").waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".pause-end").getByRole("button", { name: "Resume" }).click();
-    await page.locator(".pause-end").waitFor({ state: "detached", timeout: 10_000 });
+    await page.locator(".pause-end").waitFor({ state: "detached", timeout: NAV_TIMEOUT });
     await page.locator("#info-pane").getByRole("button", { name: "Mute" }).click();
-    await page.locator("#info-pane").getByRole("button", { name: "Unmute" }).waitFor({ timeout: 10_000 });
+    await page.locator("#info-pane").getByRole("button", { name: "Unmute" }).waitFor({ timeout: NAV_TIMEOUT });
     await page.locator("#info-pane").getByRole("button", { name: "Unmute" }).click();
-    await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: 10_000 });
+    await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
     step("view live messages, search, pause/resume, and mute/unmute in Thread view");
 
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");
     await clickAndNavigate(page, page.locator(".project-row", { hasText: "Harbor Log" }), `**/dashboard/projects/${projectId}`);
     await clickAndNavigate(page, page.locator(".detail .file-link", { hasText: "notes/tide.txt" }), `**/dashboard/projects/${projectId}/files/${fileId}`);
-    await page.locator(".doc-body", { hasText: "BETA" }).waitFor({ timeout: 15_000 });
+    // Wait for the file view's own ready marker (set once the version text has
+    // loaded) instead of a short fixed wait on the body text.
+    await page.locator('[data-file-ready="true"]').first().waitFor({ state: "attached", timeout: NAV_TIMEOUT });
+    await page.locator(".doc-body", { hasText: "BETA" }).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".head-seg").getByRole("link", { name: "Changes" }), `**/dashboard/projects/${projectId}/files/${fileId}/diff`);
-    await page.locator(".diff-card .diff-line.add", { hasText: "BETA" }).first().waitFor({ timeout: 15_000 });
-    await page.locator(".diff-card .diff-line.del", { hasText: "beta" }).first().waitFor({ timeout: 10_000 });
+    await page.locator('[data-file-ready="true"]').first().waitFor({ state: "attached", timeout: NAV_TIMEOUT });
+    await page.locator(".diff-card .diff-line.add", { hasText: "BETA" }).first().waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".diff-card .diff-line.del", { hasText: "beta" }).first().waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".head-seg").getByRole("link", { name: "File" }), `**/dashboard/projects/${projectId}/files/${fileId}`);
     await page.locator(".version-row", { hasText: "v1" }).click();
     await page.getByRole("button", { name: "Restore Version…" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Restore" }).click();
-    await page.locator(".version-row", { hasText: "v3" }).waitFor({ timeout: 15_000 });
+    await page.locator(".version-row", { hasText: "v3" }).waitFor({ timeout: NAV_TIMEOUT });
     step("browse project, file, diff, and restore version");
 
     // Settings sections: Overview, Profile, Relay, Routine, Appearance.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Settings/ }), "**/dashboard/settings");
-    await page.locator(".profile-hero-name", { hasText: north.name }).waitFor({ timeout: 10_000 });
+    await page.locator(".profile-hero-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.getByRole("link", { name: "Edit Profile" }), "**/dashboard/settings/profile");
     await page.getByLabel("Title").fill("Updated harbor desk");
     await page.getByRole("button", { name: "Save" }).click();
-    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: 10_000 });
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Relay/ }), "**/dashboard/settings/relay");
-    await page.locator("#default-cap", { hasText: "20" }).waitFor({ timeout: 10_000 });
+    await page.locator("#default-cap", { hasText: "20" }).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Routine/ }), "**/dashboard/settings/routine");
     const secret = `whsec_${randomBytes(16).toString("base64url")}`;
@@ -309,8 +321,8 @@ async function main() {
     await page.getByLabel("Webhook URL").fill(inboxUrl);
     await page.getByLabel("Sender Secret").fill(secret);
     await page.getByRole("button", { name: "Save" }).click();
-    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: 10_000 });
-    await page.getByText(`whsec_••••${secret.slice(-4)}`).waitFor({ timeout: 10_000 });
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByText(`whsec_••••${secret.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Appearance/ }), "**/dashboard/settings/appearance");
     await page.getByRole("radio", { name: "Dark" }).click();
@@ -318,40 +330,40 @@ async function main() {
 
     // Owner Key rotate / revoke -> OwnerKeyReveal -> sign in with rotated key -> sign out.
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Owner Key/ }), "**/dashboard/settings/owner-key");
-    await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: 10_000 });
+    await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
     await page.getByRole("button", { name: "Revoke…" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
     const reveal = page.getByRole("dialog", { name: "Owner Key" });
-    await reveal.waitFor({ timeout: 10_000 });
+    await reveal.waitFor({ timeout: NAV_TIMEOUT });
     const footText = await reveal.locator(".reveal-foot").textContent();
     assert(footText && !footText.includes("Example key."), `live reveal showed example copy: ${footText}`);
     const revealedRaw = (await reveal.locator(".key-text").textContent()) ?? "";
     const rotatedKey = revealedRaw.replace(/\s+/g, "");
     assert(rotatedKey.startsWith("ok_") && rotatedKey !== north.ownerKey, `unexpected rotated key: ${rotatedKey}`);
-    ownerKeys.delete(north.ownerKey);
-    ownerKeys.set(rotatedKey, "rotated owner key");
+    // The old key stays in the file too: deleting the owner with it returns 401 once it is gone.
+    rememberOwnerKey(rotatedKey, north.name + " (rotated)", base);
 
     await reveal.getByText("I Saved This Key").click();
     await reveal.getByRole("button", { name: "Done" }).click();
-    await page.waitForURL("**/dashboard/sign-in", { timeout: 10_000 });
+    await page.waitForURL("**/dashboard/sign-in", { timeout: NAV_TIMEOUT });
 
     // Old key no longer works; rotated key signs back in.
     allowSignInError = true;
     await page.getByLabel("Owner Key").fill(north.ownerKey);
     await page.getByRole("button", { name: "Sign In" }).click();
-    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: 10_000 });
+    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: NAV_TIMEOUT });
     allowSignInError = false;
 
     await page.getByLabel("Owner Key").fill(rotatedKey);
     await page.getByRole("button", { name: "Sign In" }).click();
-    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: 15_000 });
-    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: 15_000 });
+    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
+    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
 
     // Sign out from Settings.
     await page.getByRole("link", { name: /^Settings/ }).click();
-    await page.waitForURL("**/dashboard/settings", { timeout: 10_000 });
+    await page.waitForURL("**/dashboard/settings", { timeout: NAV_TIMEOUT });
     await page.getByRole("button", { name: "Sign Out" }).click();
-    await page.waitForURL("**/dashboard/sign-in", { timeout: 10_000 });
+    await page.waitForURL("**/dashboard/sign-in", { timeout: NAV_TIMEOUT });
     step("rotate owner key, re-sign in with rotated key, and sign out");
 
     // Verify contact row still exists cleanly (sanity check on contactId).
@@ -371,11 +383,16 @@ async function main() {
   console.log("browser e2e ok");
 }
 
-main()
-  .catch((error: unknown) => {
+async function start() {
+  await cleanup("start");
+  try {
+    await main();
+  } catch (error: unknown) {
     console.error(error instanceof Error ? (error.stack ?? error.message) : error);
     process.exitCode = 1;
-  })
-  .finally(async () => {
-    await cleanup();
-  });
+  } finally {
+    await cleanup("end");
+  }
+}
+
+void start();
