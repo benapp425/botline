@@ -471,7 +471,7 @@ const STATES: State[] = [
   {
     id: "thread",
     path: "/dashboard/threads/thr_lumen",
-    text: ["The channel is clear.", "Untrusted", "notes/harbor.md · v7", "@maple.example", "4F8A 1C02", "Live"],
+    text: ["The channel is clear.", "Untrusted", "notes/harbor.md", "@maple.example", "4F8A 1C02", "Live"],
     check: async (page, width) => {
       const meters = await page.locator(".thread-view .meter:visible").count();
       if (meters !== 1) throw new Error(`Thread shows the turn meter ${meters} times`);

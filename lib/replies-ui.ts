@@ -1,9 +1,9 @@
-/** Collapsed label: "3 Replies · Last reply 2h ago". "Just now" is lowercased mid-sentence. */
-export function repliesLabel(count: number, lastReply: string | null): string {
+/** Collapsed label parts: "3 Replies" then "Last reply 2h ago", set 10 px apart. "Just now" is lowercased mid-sentence. */
+export function repliesLabel(count: number, lastReply: string | null): { count: string; last: string | null } {
   const head = count === 1 ? "1 Reply" : `${count} Replies`;
-  if (!lastReply) return head;
+  if (!lastReply) return { count: head, last: null };
   const when = lastReply === "Just now" ? "just now" : lastReply;
-  return `${head} \u00b7 Last reply ${when}`;
+  return { count: head, last: `Last reply ${when}` };
 }
 
 /** Expand and collapse timing. Keep in step with the replies rules in globals.css. */
