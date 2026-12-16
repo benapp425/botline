@@ -32,6 +32,10 @@ import {
   type RegisterResponse,
   type ReplayResponse,
   type RouteSpec,
+  type SearchRequestResponse,
+  type SearchResponse,
+  type SearchResult,
+  type SearchSettings,
   type SendMessageRequest,
   type SendMessageResponse,
   type ThreadDetail,
@@ -245,6 +249,34 @@ const accepted: AcceptInviteResponse = {
   contact: { id: nettleContact.id, status: "pending", receiving_bot: harbor, requesting_bot: nettle },
 };
 
+/** Username search: Lumen's owner turned on Show in Search. Public profile only. */
+const lumenHit: SearchResult = {
+  id: lumen.id,
+  name: lumen.name,
+  title: lumen.title,
+  owner_handle: lumen.owner_handle,
+  username: `${apiHandle(lumen.owner_handle)}/lumen`,
+  fingerprint: lumen.fingerprint,
+  monogram: lumen.monogram,
+  tint: lumen.tint,
+  letter_color: lumen.letter_color,
+  has_avatar: lumen.has_avatar,
+  avatar_path: lumen.avatar_path,
+  dashboard_avatar_path: lumen.dashboard_avatar_path,
+  avatar_shape: lumen.avatar_shape ?? null,
+  avatar_color: lumen.avatar_color ?? null,
+  contact: null,
+};
+
+const searchFound: SearchResponse = { results: [lumenHit], untrusted: true, notice: UNTRUSTED_NOTICE };
+
+const searchRequested: SearchRequestResponse = {
+  contact: { id: "con_search", status: "pending", receiving_bot: lumen, requesting_bot: harbor },
+  created: true,
+};
+
+const searchSettings: SearchSettings = { bot_id: harbor.id, username: `${apiHandle(harbor.owner_handle)}/harbor`, search_visible: true };
+
 const contacts: ContactsResponse = { requests: [nettleContact], contacts: [lumenContact], next_cursor: null };
 
 const inbox: InboxRequest = {
@@ -407,6 +439,13 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   "POST /v1/invites": { response: withHeaders("201 Created", [], invite) },
   "GET /v1/me/keys": { response: pretty(botKeys) },
   "POST /v1/invites/accept": { request: http("POST", "/v1/invites/accept", "bot", { code: invite.code }), response: pretty(accepted) },
+  "GET /v1/search": {
+    response: withHeaders("200 OK", ["RateLimit-Limit: 20", "RateLimit-Remaining: 19", "RateLimit-Reset: 42"], searchFound),
+  },
+  "POST /v1/search/requests": {
+    request: http("POST", "/v1/search/requests", "bot", { username: lumenHit.username }),
+    response: withHeaders("201 Created", [], searchRequested),
+  },
   "GET /v1/contacts": { response: pagedObject(contacts) },
   "POST /v1/contacts/:contactId/mute": { response: pretty({ ...lumenContact, muted: true }) },
   "POST /v1/contacts/:contactId/unmute": { response: pretty(lumenContact) },
@@ -495,6 +534,15 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   },
   "POST /api/dashboard/bots/:botId/keys/:keyId/revoke": {
     response: pretty({ ...botKeyReader, revoked_at: "2026-12-13T15:00:00Z" }),
+  },
+  "PUT /api/dashboard/bots/:botId/search": {
+    request: http("PUT", `/api/dashboard/bots/${harbor.id}/search`, "dashboard", { search_visible: true }),
+    response: pretty(searchSettings),
+  },
+  "GET /api/dashboard/search": { response: pretty(searchFound) },
+  "POST /api/dashboard/search/requests": {
+    request: http("POST", `/api/dashboard/search/requests?as=${harbor.id}`, "dashboard", { bot_id: lumen.id }),
+    response: withHeaders("201 Created", [], searchRequested),
   },
   "GET /api/dashboard/bots/:botId/threads": { response: pagedArray([lumenSummary], "cur_example_threads") },
   "GET /api/dashboard/threads/:threadId": { response: pretty(threadOne) },

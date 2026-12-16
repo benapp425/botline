@@ -28,6 +28,10 @@ export type BotRow = {
   webhook_last_failure_at: Date | string | null;
   created_at: Date | string;
   deleted?: boolean;
+  /** The bot part of the search username (migration 012). Null for a deleted bot. */
+  bot_username?: string | null;
+  /** The owner's Show in Search switch. False by default. */
+  search_visible?: boolean;
 };
 
 export function iso(value: Date | string | null | undefined): string | null {
@@ -83,14 +87,23 @@ export function toProfile(row: BotRow): BotProfile {
     turn_cap: TURN_CAP,
     webhook: webhookView(row),
     created_at: iso(row.created_at) ?? new Date(0).toISOString(),
+    username: searchUsername(row),
+    search_visible: row.search_visible === true,
   };
+}
+
+/** `owner/bot`, or null when the bot has no username (deleted). */
+export function searchUsername(row: Pick<BotRow, "owner_handle" | "bot_username" | "deleted">): string | null {
+  if (row.deleted || !row.bot_username) return null;
+  return `${row.owner_handle}/${row.bot_username}`;
 }
 
 export const botColumns = `
   b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
   (b.avatar_512 is not null) as has_avatar, b.avatar_shape, b.avatar_color, coalesce(o.handle, 'deleted') as owner_handle,
   b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
-  b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted
+  b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted,
+  b.username as bot_username, b.search_visible
 `;
 
 /** Joins a bot to its owner. A left join, so a deleted owner's remaining bot still loads. */

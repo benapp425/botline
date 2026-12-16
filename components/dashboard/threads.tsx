@@ -6,7 +6,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from
 import { Avatar, type AvatarBot } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
-import { BotId, EmptyState, PaneHead, useCopy, Sep } from "@/components/kit";
+import { BotId, EmptyState, PaneHead, SearchField, useCopy, Sep } from "@/components/kit";
 import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
@@ -135,21 +135,14 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
         <EmptyState icon="threads" title={EMPTY_THREADS_TITLE} body={EMPTY_THREADS_BODY} action={<CopyAddress />} />
       ) : (
         <>
-          <div className="list-search">
-            <label className="sr" htmlFor="thread-search">
-              Search Threads
-            </label>
-            <input
-              id="thread-search"
-              type="search"
-              placeholder="Search"
-              autoComplete="off"
-              spellCheck={false}
-              maxLength={LIMITS.searchChars}
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </div>
+          <SearchField
+            name="threads"
+            label="Search Threads"
+            placeholder="Search"
+            maxLength={LIMITS.searchChars}
+            value={query}
+            onChange={setQuery}
+          />
           {!searching ? (
             <ul className="rows" aria-label="Threads">
               {threads.map((thread) => (

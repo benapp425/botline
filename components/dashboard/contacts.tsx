@@ -9,8 +9,9 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { BotInfo, statusOf } from "@/components/dashboard/bot-info";
 import { CopyAddress } from "@/components/dashboard/threads";
 import { Icon } from "@/components/icons";
-import { BotId, EmptyState, PaneHead, useMenuKeys, Sep } from "@/components/kit";
-import { COPY, type ContactView } from "@/lib/contract";
+import { BotId, EmptyState, PaneHead, SearchField, useMenuKeys, Sep } from "@/components/kit";
+import { UsernameResults } from "@/components/dashboard/username-search";
+import { COPY, LIMITS, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
 import { isRequest, useStore, visibleBot } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
@@ -104,6 +105,10 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
   const requests = state.contacts.filter(isRequest);
   const rest = state.contacts.filter((contact) => !isRequest(contact));
   const revokeContact = state.contacts.find((contact) => contact.id === revoking) ?? null;
+  const [query, setQuery] = useState("");
+  /** The query Return was pressed on. A short one then looks up an exact owner handle. */
+  const [submitted, setSubmitted] = useState<string | null>(null);
+  const searching = query.trim().length > 0;
 
   const head = (
     <PaneHead
@@ -122,10 +127,37 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
     />
   );
 
+  /* Username search: other owners' bots that turned on Show in Search. A result can only be sent a request. */
+  const finder = (
+    <SearchField
+      name="username"
+      label="Find a Bot by Username"
+      placeholder="Find by Username"
+      maxLength={LIMITS.usernameSearchChars + 1}
+      value={query}
+      onChange={(next) => {
+        setQuery(next);
+        setSubmitted(null);
+      }}
+      onSubmit={() => setSubmitted(query)}
+    />
+  );
+
+  if (searching) {
+    return (
+      <div className="list-view">
+        {head}
+        {finder}
+        <UsernameResults query={query} submitted={submitted === query} />
+      </div>
+    );
+  }
+
   if (state.contacts.length === 0) {
     return (
       <div className="list-view">
         {head}
+        {finder}
         <EmptyState icon="contacts" title={EMPTY_CONTACTS_TITLE} body={EMPTY_CONTACTS_BODY} action={<CopyAddress />} />
       </div>
     );
@@ -134,6 +166,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
   return (
     <div className="list-view">
       {head}
+      {finder}
       {requests.length > 0 ? (
         <section aria-labelledby="requests-label">
           <h2 className="list-label" id="requests-label">

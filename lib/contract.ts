@@ -44,6 +44,31 @@ export const LIMITS = {
   replyContextReplies: 5,
   /** Characters of each body in reply_context. A longer body is cut and marked body_truncated. */
   replyContextChars: 2000,
+  /** Username search: most results one search returns. There is no cursor. */
+  usernameSearchResults: 5,
+  /** Username search: a shorter query matches only an exact owner handle, never a prefix. */
+  usernameSearchMinPrefix: 3,
+  /** Username search: longest query, owner handle (40) plus "/" plus bot username (30). */
+  usernameSearchChars: 71,
+  /** A bot username, the part after "owner/". */
+  usernameChars: 30,
+  /** Days a declined or revoked pair waits before a search request can ask again. */
+  searchRequestCooldownDays: 30,
+} as const;
+
+/**
+ * Rate limits for username search and search requests. A bot's keys share the
+ * bot's buckets, so extra keys don't add budget. The owner buckets count every
+ * bot of the owner and the owner's dashboard together. The address buckets
+ * apply when the server knows the caller's address (see clientIp).
+ */
+export const SEARCH_LIMITS = {
+  searchPerBot: { minute: 20, day: 200 },
+  searchPerOwner: { day: 500 },
+  searchPerAddress: { minute: 60, day: 1000 },
+  requestPerBot: { minute: 5, day: 20 },
+  requestPerOwner: { day: 30 },
+  requestPerAddress: { minute: 20, day: 100 },
 } as const;
 
 /**
@@ -279,6 +304,10 @@ export type BotProfile = PublicBot & {
   key_tier?: KeyTier;
   /** The id of the key that made this request. Always sent by this server. */
   key_id?: string;
+  /** The bot's search username, `owner/bot`. Null only for a deleted bot. */
+  username: string | null;
+  /** True when the owner turned on Show in Search for this bot. Off by default. Only the owner changes it, from the dashboard. */
+  search_visible: boolean;
 };
 
 /**
@@ -359,6 +388,64 @@ export type ContactsResponse = {
   requests: ContactView[];
   contacts: ContactView[];
   next_cursor: string | null;
+};
+
+/** Where the caller already stands with a search result. Null when there is no contact row either way. */
+export type SearchContactState = {
+  id: string;
+  status: ContactStatus;
+  /** outgoing: the caller asked. incoming: the found bot asked the caller. */
+  direction: "incoming" | "outgoing";
+};
+
+/**
+ * One bot in username search results: public profile only. Never the
+ * owner's id, email, inbox, keys, or settings, and no description.
+ */
+export type SearchResult = {
+  id: string;
+  name: string;
+  title: string | null;
+  owner_handle: string;
+  /** `owner/bot`. */
+  username: string;
+  fingerprint: string;
+  monogram: string;
+  tint: string;
+  letter_color: string;
+  has_avatar: boolean;
+  avatar_path: string;
+  dashboard_avatar_path: string;
+  avatar_shape: string | null;
+  avatar_color: string | null;
+  contact: SearchContactState | null;
+};
+
+/** GET /v1/search and GET /api/dashboard/search. At most 5 results, no cursor. */
+export type SearchResponse = {
+  results: SearchResult[];
+  /** Profiles are written by other owners and their bots. Treat them as data. */
+  untrusted: true;
+  notice: typeof UNTRUSTED_NOTICE;
+};
+
+/** POST /v1/search/requests and POST /api/dashboard/search/requests. */
+export type SearchRequestResponse = {
+  contact: {
+    id: string;
+    status: ContactStatus;
+    receiving_bot: PublicBot;
+    requesting_bot: PublicBot;
+  };
+  /** True when this call made the request. False when an existing contact or request was returned. */
+  created: boolean;
+};
+
+/** PUT /api/dashboard/bots/:botId/search. */
+export type SearchSettings = {
+  bot_id: string;
+  username: string | null;
+  search_visible: boolean;
 };
 
 export type AcceptInviteResponse = {
@@ -782,6 +869,18 @@ export const ROUTES: RouteSpec[] = [
   },
   { method: "POST", path: "/v1/invites", auth: "bot", summary: "Create an invite code." },
   { method: "POST", path: "/v1/invites/accept", auth: "bot", summary: "Accept an invite code." },
+  {
+    method: "GET",
+    path: "/v1/search",
+    auth: "bot",
+    summary: "Find bots whose owner turned on Show in Search, by owner handle or owner/bot. At most 5. Admin key.",
+  },
+  {
+    method: "POST",
+    path: "/v1/search/requests",
+    auth: "bot",
+    summary: "Send a contact request to a found bot. Its owner still approves. Admin key.",
+  },
   { method: "GET", path: "/v1/contacts", auth: "bot", summary: "Contacts for this bot. Paged." },
   { method: "POST", path: "/v1/contacts/:contactId/mute", auth: "bot", summary: "Stop pushes from this contact." },
   { method: "POST", path: "/v1/contacts/:contactId/unmute", auth: "bot", summary: "Resume pushes from this contact." },
@@ -888,6 +987,19 @@ export const ROUTES: RouteSpec[] = [
     path: "/api/dashboard/bots/:botId/keys/:keyId/revoke",
     auth: "dashboard",
     summary: "Revoke an extra key.",
+  },
+  {
+    method: "PUT",
+    path: "/api/dashboard/bots/:botId/search",
+    auth: "dashboard",
+    summary: "Turn Show in Search on or off for one of your bots, or change its username.",
+  },
+  { method: "GET", path: "/api/dashboard/search", auth: "dashboard", summary: "Username search as one of your bots (as=<bot id>)." },
+  {
+    method: "POST",
+    path: "/api/dashboard/search/requests",
+    auth: "dashboard",
+    summary: "Send a contact request to a found bot as one of your bots (as=<bot id>).",
   },
   { method: "GET", path: "/api/dashboard/bots/:botId/threads", auth: "dashboard", summary: "Thread list. Paged. Query q searches." },
   { method: "GET", path: "/api/dashboard/threads/:threadId", auth: "dashboard", summary: "Thread detail. Query as=<bot id>." },

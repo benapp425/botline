@@ -17,6 +17,9 @@ import {
   type OwnerPostResponse,
   type MessageView,
   type ProjectSummary,
+  type SearchRequestResponse,
+  type SearchResponse,
+  type SearchSettings,
   type ThreadDetail,
   type ThreadFilesResponse,
   type ThreadSummary,
@@ -37,6 +40,7 @@ import {
   type ProfileInput,
   type Project,
   type SearchHit,
+  type SearchSettingsInput,
   type Store,
   type Thread,
   type Version,
@@ -74,6 +78,8 @@ function placeholderOwner(session: DashboardSession): BotProfile {
       last_success_at: null,
     },
     created_at: new Date(0).toISOString(),
+    username: null,
+    search_visible: false,
   };
 }
 
@@ -702,6 +708,33 @@ export function LiveStoreProvider({
     return hits;
   }, []);
 
+  const findBots = useCallback(
+    async (q: string, as: string) =>
+      (await api<SearchResponse>("GET", `/search?q=${encodeURIComponent(q)}&as=${encodeURIComponent(as)}`)).data.results,
+    [],
+  );
+
+  const requestContact = useCallback(
+    async (botId: string, as: string) => {
+      const body = (await api<SearchRequestResponse>("POST", `/search/requests?as=${encodeURIComponent(as)}`, { json: { bot_id: botId } })).data;
+      // The new outgoing request shows in Contacts as Pending.
+      void refresh().catch(() => undefined);
+      return body;
+    },
+    [refresh],
+  );
+
+  const saveSearch = useCallback(
+    async (botId: string, input: SearchSettingsInput) => {
+      const saved = (await api<SearchSettings>("PUT", `/bots/${encodeURIComponent(botId)}/search`, { json: input })).data;
+      const apply = <T extends BotProfile>(bot: T): T =>
+        bot.id === saved.bot_id ? { ...bot, username: saved.username, search_visible: saved.search_visible } : bot;
+      patch((draft) => ({ ...draft, owner: apply(draft.owner), bots: draft.bots.map(apply) }));
+      return saved;
+    },
+    [patch],
+  );
+
   const store = useMemo<Store>(
     () => ({
       demo: false,
@@ -720,6 +753,9 @@ export function LiveStoreProvider({
       threadFileHistory,
       threadVersion,
       search,
+      findBots,
+      requestContact,
+      saveSearch,
       resources,
       ensure,
     }),
@@ -738,6 +774,9 @@ export function LiveStoreProvider({
       threadFileHistory,
       threadVersion,
       search,
+      findBots,
+      requestContact,
+      saveSearch,
       resources,
       ensure,
     ],

@@ -337,6 +337,103 @@ export function Checkbox({
   );
 }
 
+/**
+ * An on/off switch, 51 by 31: a filled grey track when off (no ring), the
+ * accent when on, a white knob with a soft shadow. A button with role switch,
+ * so Space and Enter toggle it and the keyboard ring stays. Name it with
+ * `labelledBy` (a visible label's id) or `label`.
+ */
+export function Switch({
+  id,
+  checked,
+  onChange,
+  label,
+  labelledBy,
+  describedBy,
+  disabled = false,
+}: {
+  id?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  labelledBy?: string;
+  describedBy?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      className="switch"
+      aria-checked={checked}
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="switch-knob" aria-hidden="true" />
+    </button>
+  );
+}
+
+/**
+ * The list pane's search field: 32 px, a magnifier inside on the left, no
+ * browser search decorations. Threads and Contacts use the same one.
+ */
+export function SearchField({
+  name,
+  label,
+  placeholder,
+  value,
+  onChange,
+  onSubmit,
+  maxLength,
+  describedBy,
+}: {
+  /** A stable hook for tests (`data-search`). The id is generated: an empty section can mount its list twice. */
+  name: string;
+  label: string;
+  placeholder: string;
+  value: string;
+  onChange: (value: string) => void;
+  /** Return in the field. */
+  onSubmit?: () => void;
+  maxLength?: number;
+  describedBy?: string;
+}) {
+  const id = useId();
+  return (
+    <div className="list-search">
+      <label className="sr" htmlFor={id}>
+        {label}
+      </label>
+      <Icon name="search" size={16} className="icon list-search-icon" />
+      <input
+        id={id}
+        data-search={name}
+        type="search"
+        placeholder={placeholder}
+        autoComplete="off"
+        autoCapitalize="none"
+        spellCheck={false}
+        enterKeyHint="search"
+        maxLength={maxLength}
+        aria-describedby={describedBy}
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && onSubmit) {
+            event.preventDefault();
+            onSubmit();
+          }
+        }}
+      />
+    </div>
+  );
+}
+
 /** Inline "Saved" that fades after a moment. */
 export function useSaved(): [boolean, () => void] {
   const [saved, setSaved] = useState(false);

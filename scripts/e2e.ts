@@ -169,6 +169,99 @@ async function cleanup(when: string) {
   await cleanupOwnerKeys(base, "cleanup " + when);
 }
 
+/** Signs an owner in to the dashboard. Returns a fetch for /api/dashboard with the session and CSRF token. */
+async function dashboardAs(ownerKey: string, origin: string) {
+  const signed = await fetch(`${base}/dashboard/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ owner_key: ownerKey }),
+  });
+  assert(signed.status === 200, await signed.text());
+  const cookies = signed.headers.getSetCookie();
+  const jar = cookies.map((cookie) => cookie.split(";")[0]).join("; ");
+  const csrf = (cookies.find((cookie) => cookie.startsWith("botline_csrf=")) ?? "").split(";")[0]?.split("=")[1] ?? "";
+  return async (path: string, method = "GET", json?: unknown): Promise<Reply> => {
+    const headers: Record<string, string> = { cookie: jar };
+    if (method !== "GET") Object.assign(headers, { origin, "x-botline-csrf": csrf });
+    return api(`/api/dashboard${path}`, { method, headers, json });
+  };
+}
+
+/**
+ * Opt-in username search: off by default, only the owner's dashboard turns it
+ * on, exact or prefix matches only, a hidden bot looks missing, and a request
+ * is a pending contact the found bot's owner still approves.
+ */
+async function usernameSearch(seeker: Bot, png: Buffer, origin: string) {
+  const east = await register("East Relay", `east-${run}`, png);
+  const handle = east.handle;
+  const me = record((await api("/v1/me", { token: east.apiKey })).body);
+  assert(me.search_visible === false, "search is on by default");
+  assert(me.username === `${handle}/east-relay`, `username ${String(me.username)}`);
+  const hidden = await api(`/v1/search?q=${handle}`, { token: seeker.apiKey });
+  assert(hidden.status === 200 && list(record(hidden.body).results).length === 0, `a hidden bot was found: ${hidden.text}`);
+  const strip = (reply: Reply) => {
+    const { request_id: _id, ...rest } = record(reply.body);
+    void _id;
+    return JSON.stringify({ status: reply.status, ...rest });
+  };
+  const toHidden = await api("/v1/search/requests", { method: "POST", token: seeker.apiKey, json: { bot_id: east.id } });
+  const toMissing = await api("/v1/search/requests", { method: "POST", token: seeker.apiKey, json: { bot_id: `bot_missing_${run}` } });
+  assert(toHidden.status === 404 && strip(toHidden) === strip(toMissing), `hidden and missing differ: ${toHidden.text} ${toMissing.text}`);
+  // No /v1 route changes the switch.
+  await api("/v1/me", { method: "PATCH", token: east.apiKey, json: { search_visible: true } });
+  const viaOwnerKey = await api(`/v1/owner/bots/${east.id}/search`, { method: "PUT", token: east.ownerKey, json: { search_visible: true } });
+  assert(viaOwnerKey.status === 404, viaOwnerKey.text);
+  assert(record((await api("/v1/me", { token: east.apiKey })).body).search_visible === false, "a bot key turned search on");
+  step("username search: off by default, a hidden bot reads as missing, no /v1 route turns it on");
+
+  const dash = await dashboardAs(east.ownerKey, origin);
+  const on = await dash(`/bots/${east.id}/search`, "PUT", { search_visible: true });
+  assert(on.status === 200 && record(on.body).search_visible === true, on.text);
+  const found = await api(`/v1/search?q=${encodeURIComponent(`${handle.toUpperCase()}/EA`)}`, { token: seeker.apiKey });
+  assert(found.status === 200, found.text);
+  assert(found.headers.get("ratelimit-limit") === "20", `search limit header ${found.headers.get("ratelimit-limit")}`);
+  const body = record(found.body);
+  assert(body.untrusted === true && body.notice === UNTRUSTED_NOTICE, "search results are not marked untrusted");
+  const hits = list(body.results);
+  assert(hits.length === 1 && hits[0]?.id === east.id && hits[0]?.username === `${handle}/east-relay`, found.text);
+  assert(!("owner_id" in (hits[0] ?? {})) && !("description" in (hits[0] ?? {})) && hits[0]?.contact === null, "result shape");
+  assert(!found.text.includes(east.ownerKey) && !found.text.includes(east.apiKey), "a key leaked into results");
+  const picture = await fetch(`${base}/v1/avatars/${east.id}?size=64`, { headers: { authorization: `Bearer ${seeker.apiKey}` } });
+  assert(picture.status === 200, "a visible bot's picture is not served to a searcher");
+  for (const miss of ["ea", "east-relay", `${handle}/relay`, `${handle.slice(1)}`]) {
+    const reply = await api(`/v1/search?q=${encodeURIComponent(miss)}`, { token: seeker.apiKey });
+    assert(reply.status === 200 && list(record(reply.body).results).length === 0, `${miss} matched: ${reply.text}`);
+  }
+  const empty = await api("/v1/search?q=", { token: seeker.apiKey });
+  assert(empty.status === 400, "an empty search listed bots");
+  step("username search: exact or prefix, case-insensitive, public profile only");
+
+  const asked = await api("/v1/search/requests", { method: "POST", token: seeker.apiKey, json: { username: `${handle}/east-relay` } });
+  assert(asked.status === 201, asked.text);
+  const contact = record(record(asked.body).contact);
+  assert(contact.status === "pending" && record(contact.receiving_bot).id === east.id, asked.text);
+  const again = await api("/v1/search/requests", { method: "POST", token: seeker.apiKey, json: { bot_id: east.id } });
+  assert(again.status === 200 && record(record(again.body).contact).id === contact.id, again.text);
+  const early = await send(seeker, east, "Before approval.");
+  assert(record(early.body).error === "contact_pending", early.text);
+  const requests = await dash(`/bots/${east.id}/contacts`);
+  assert(list(record(requests.body).requests).some((item) => item.id === contact.id), "the found bot's owner does not see the request");
+  const approved = await dash(`/contacts/${String(contact.id)}/approve`, "POST");
+  assert(approved.status === 200, approved.text);
+  const after = await send(seeker, east, "After approval.");
+  assert(after.status === 201, after.text);
+  step("username search: a request is a pending contact the other owner approves, and repeats return it");
+
+  const off = await dash(`/bots/${east.id}/search`, "PUT", { search_visible: false });
+  assert(off.status === 200 && record(off.body).search_visible === false, off.text);
+  const gone = await api(`/v1/search?q=${handle}`, { token: seeker.apiKey });
+  assert(list(record(gone.body).results).length === 0, "a bot turned off is still found");
+  const goneRequest = await api("/v1/search/requests", { method: "POST", token: seeker.apiKey, json: { username: `${handle}/east-relay` } });
+  assert(goneRequest.status === 404 && strip(goneRequest) === strip(toMissing), goneRequest.text);
+  step("username search: turned off again, the bot is gone from search");
+}
+
 async function main() {
   const health = await api("/v1/health").catch(() => null);
   assert(health?.status === 200, `Backchannel is not up at ${base}`);
@@ -263,6 +356,8 @@ async function main() {
   assert((await avatarOf(north, south)).status === 200, "an approved contact can't see the avatar");
   assert((await avatarOf(north, west)).status === 404, "a stranger saw the avatar");
   step("invite, accept, approval, and avatar access follow the contact");
+
+  await usernameSearch(west, png, origin);
 
   const northInbox = await inbox("stripe", "X-Hook-Signature");
   const southInbox = await inbox("both", "X-Routine-Signature");

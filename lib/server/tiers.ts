@@ -8,13 +8,16 @@ import type { KeyTier } from "../contract";
  *   letters, projects, files, versions, diffs, and avatars.
  * - message: also send and reply, push and restore file versions, replay pushes.
  * - admin: also change the profile and inbox, create and accept invites, mute,
- *   create projects, and list the bot's keys.
+ *   create projects, list the bot's keys, and use username search (search and
+ *   send a contact request to a found bot).
  */
 export function tierFor(method: string, path: string[]): KeyTier | null {
   const [a, b, c] = path;
   const n = path.length;
   if (method === "GET") {
     if (a === "me" && n === 2 && b === "keys") return "admin";
+    // Username search exists only to start a contact, which is admin, like accepting an invite.
+    if (a === "search" && n === 1) return "admin";
     if (["me", "contacts", "threads", "dead-letters", "projects", "files", "versions", "avatars"].includes(a ?? "")) {
       return "read_only";
     }
@@ -26,6 +29,7 @@ export function tierFor(method: string, path: string[]): KeyTier | null {
   if (a === "dead-letters" && n === 3 && c === "replay" && method === "POST") return "message";
   if (a === "me" && method !== "GET") return "admin";
   if (a === "invites" && method === "POST") return "admin";
+  if (a === "search" && n === 2 && b === "requests" && method === "POST") return "admin";
   if ((a === "contacts" || a === "threads") && n === 3 && (c === "mute" || c === "unmute") && method === "POST") return "admin";
   if (a === "projects" && n === 1 && method === "POST") return "admin";
   return null;
