@@ -20,11 +20,17 @@ export function stripeSignatureHeader(timestamp: string, hexDigest: string): str
   return `t=${timestamp},v1=${hexDigest}`;
 }
 
+/**
+ * Stripe mode has no message-id header. Pass `seen` to reject a replay by the
+ * `id` inside the signed body; the check runs only after the signature and
+ * the clock pass.
+ */
 export function verifyStripeWebhook(input: {
   secret: string;
   header: string;
   body: string;
   nowMs?: number;
+  seen?: SeenIds;
 }): VerifyResult {
   const match = /^t=(\d{1,12}),v1=([0-9a-f]{64})$/i.exec(input.header);
   const timestamp = match?.[1];
@@ -39,6 +45,18 @@ export function verifyStripeWebhook(input: {
   const now = input.nowMs ?? Date.now();
   if (Math.abs(now - Number(timestamp) * 1000) > LIMITS.timestampWindowSeconds * 1000) {
     return { ok: false, reason: "stale" };
+  }
+  if (input.seen) {
+    let id: unknown;
+    try {
+      id = (JSON.parse(input.body) as { id?: unknown }).id;
+    } catch {
+      return { ok: false, reason: "malformed" };
+    }
+    if (typeof id !== "string" || !id) return { ok: false, reason: "malformed" };
+    prune(input.seen, now);
+    if (input.seen.has(id)) return { ok: false, reason: "replay" };
+    input.seen.set(id, now);
   }
   return { ok: true };
 }

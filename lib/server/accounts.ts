@@ -70,10 +70,32 @@ async function bump(key: string, bucket: string, q: Q): Promise<number> {
   return Number(row?.count ?? 0);
 }
 
+function buckets(now = new Date()) {
+  return { minute: `m:${now.toISOString().slice(0, 16)}`, day: `d:${now.toISOString().slice(0, 10)}` };
+}
+
+/** Failed bearer or owner-key attempts per calling address. */
+export const AUTH_FAIL_LIMITS = { minute: 30, day: 300 } as const;
+/** Every dashboard sign-in attempt per calling address, valid or not. */
+export const SIGN_IN_LIMITS = { minute: 60, day: 600 } as const;
+
+/** Throws 429 if `key` is already over a limit. Does not count this call. */
+export async function assertUnderLimit(key: string, limits: { minute: number; day: number }) {
+  const { minute, day } = buckets();
+  const rows = await db()<{ bucket: string; count: number }[]>`
+    select bucket, count from rate_buckets
+    where key_hash = ${sha256Hex(key)} and bucket in (${minute}, ${day})
+  `;
+  for (const row of rows) {
+    const limit = row.bucket === minute ? limits.minute : limits.day;
+    if (Number(row.count) >= limit) {
+      throw new HttpError(429, "rate_limited", "Rate limit exceeded. Try again in a minute.");
+    }
+  }
+}
+
 export async function rateLimit(key: string, limits: { minute: number; day: number }) {
-  const now = new Date();
-  const minute = `m:${now.toISOString().slice(0, 16)}`;
-  const day = `d:${now.toISOString().slice(0, 10)}`;
+  const { minute, day } = buckets();
   const sql = db();
   const perMinute = await bump(key, minute, sql);
   const perDay = await bump(key, day, sql);
@@ -89,7 +111,7 @@ export async function botFromKey(token: string, ip = "local"): Promise<BotRow> {
     ? await db()<{ api_key_hash: string }[]>`select api_key_hash from bots where id = ${bot.id}`
     : [];
   if (!bot || !hashEquals(hash, stored?.api_key_hash ?? null)) {
-    await rateLimit(`auth-fail:${ip}`, { minute: 30, day: 300 });
+    await rateLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
     throw new HttpError(401, "unauthorized", "API key is not recognized.");
   }
   await rateLimit(token, { minute: 60, day: 1000 });
@@ -113,7 +135,7 @@ export async function ownerFromKey(token: string, ip = "local"): Promise<OwnerRo
     from owners where owner_key_hash = ${hash}
   `;
   if (!row || !hashEquals(hash, row.owner_key_hash)) {
-    await rateLimit(`auth-fail:${ip}`, { minute: 30, day: 300 });
+    await rateLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
     throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
   }
   await rateLimit(token, { minute: 60, day: 1000 });
@@ -172,6 +194,7 @@ export async function registerBot(input: {
   publicKey?: string | null;
   avatar: Buffer | null;
   ownerKey: string | null;
+  ip?: string;
 }): Promise<RegisterResponse> {
   const name = validateName(input.name);
   const title = validateTitle(input.title);
@@ -204,6 +227,9 @@ export async function registerBot(input: {
       botId = await insertBot(tx, ownerId, { name, title, description, publicKey, avatar }, apiKey);
     });
   } catch (error) {
+    if (error instanceof HttpError && error.status === 401) {
+      await rateLimit(`auth-fail:${input.ip ?? "local"}`, AUTH_FAIL_LIMITS);
+    }
     if (error instanceof HttpError) throw error;
     if (unique(error)) {
       throw new HttpError(409, "conflict", "That owner handle was just registered. Send the owner key.");

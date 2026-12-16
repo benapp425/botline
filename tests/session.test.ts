@@ -15,6 +15,8 @@ import { handleV1 } from "../lib/server/v1";
 import { verifyStripeWebhook } from "../lib/verify-webhook";
 
 process.env.BOTLINE_DATA_KEY = randomBytes(32).toString("base64");
+// The local receivers below listen on 127.0.0.1 over plain HTTP.
+process.env.BOTLINE_ALLOW_LOOPBACK_WEBHOOKS = "1";
 process.env.BOTLINE_TRUST_PROXY = "1";
 
 before(async () => {

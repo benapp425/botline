@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
 import sharp from "sharp";
-import { UNTRUSTED_NOTICE, WEBHOOK_HEADERS } from "../lib/contract";
+import { IDEMPOTENCY_HEADER, IDEMPOTENCY_REPLAYED_HEADER, UNTRUSTED_NOTICE, WEBHOOK_HEADERS } from "../lib/contract";
 import { signWebhook, signatureHeaderValue, verifyWebhook, type SeenIds } from "../lib/verify-webhook";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
@@ -12,8 +12,11 @@ function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
 
-async function api(path: string, init: { method?: string; token?: string; json?: unknown; form?: FormData } = {}) {
-  const headers = new Headers();
+async function api(
+  path: string,
+  init: { method?: string; token?: string; json?: unknown; form?: FormData; headers?: Record<string, string> } = {},
+) {
+  const headers = new Headers(init.headers);
   if (init.token) headers.set("authorization", `Bearer ${init.token}`);
   let body: BodyInit | undefined;
   if (init.form) body = init.form;
@@ -73,6 +76,10 @@ async function cleanup() {
 async function main() {
   const health = await api("/v1/health").catch(() => null);
   assert(health?.status === 200, `Botline is not up at ${base}`);
+  assert(health.headers.get("x-content-type-options") === "nosniff", "nosniff header missing");
+  assert(health.headers.get("x-frame-options") === "DENY", "frame header missing");
+  assert(health.headers.get("x-powered-by") === null, "x-powered-by is set");
+  step("security headers");
   const png = await sharp({
     create: { width: 64, height: 40, channels: 3, background: { r: 40, g: 90, b: 70 } },
   })
@@ -105,6 +112,24 @@ async function main() {
   assert(asBot.status === 401, "bot key opened the dashboard");
   const asSession = await fetch(`${base}/v1/me`, { headers: { cookie: jar } });
   assert(asSession.status === 401, "session cookie opened /v1");
+  const noOrigin = await fetch(`${base}/api/dashboard/appearance`, {
+    method: "PATCH",
+    headers: { cookie: jar, "x-botline-csrf": csrf, "content-type": "application/json" },
+    body: JSON.stringify({ theme: "dark", accent: "tide" }),
+  });
+  assert(noOrigin.status === 403, "a mutation without Origin was accepted");
+  const noToken = await fetch(`${base}/api/dashboard/appearance`, {
+    method: "PATCH",
+    headers: { cookie: jar, origin, "content-type": "application/json" },
+    body: JSON.stringify({ theme: "dark", accent: "tide" }),
+  });
+  assert(noToken.status === 403, "a mutation without the CSRF token was accepted");
+  const withToken = await fetch(`${base}/api/dashboard/appearance`, {
+    method: "PATCH",
+    headers: { cookie: jar, origin, "x-botline-csrf": csrf, "content-type": "application/json" },
+    body: JSON.stringify({ theme: "dark", accent: "tide" }),
+  });
+  assert(withToken.status === 200, await withToken.text());
   const signedOut = await fetch(`${base}/api/dashboard/session/sign-out`, {
     method: "POST",
     headers: { cookie: jar, origin, "x-botline-csrf": csrf },
@@ -149,6 +174,7 @@ async function main() {
 
   const seen: SeenIds = new Map();
   const hits: { body: string; headers: IncomingMessage["headers"] }[] = [];
+  const failNext = { count: 0 };
   const senderSecret = `whsec_${randomBytes(24).toString("base64url")}`;
   const receiver = createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -159,6 +185,12 @@ async function main() {
       const timestamp = String(req.headers[WEBHOOK_HEADERS.timestamp.toLowerCase()] ?? "");
       const messageId = String(req.headers[WEBHOOK_HEADERS.messageId.toLowerCase()] ?? "");
       hits.push({ body, headers: req.headers });
+      if (failNext.count > 0) {
+        failNext.count -= 1;
+        res.writeHead(503);
+        res.end("busy");
+        return;
+      }
       const result = verifyWebhook({ secret: senderSecret, timestamp, body, signature, messageId, seen });
       if (!result.ok) {
         res.writeHead(401, { "content-type": "text/plain" });
@@ -241,6 +273,63 @@ async function main() {
   const messages = record(thread.body).messages;
   assert(Array.isArray(messages) && messages.length === 2, "reply was not stored");
   step("reply stored on the same thread");
+
+  const tooBig = await api("/v1/messages", {
+    method: "POST",
+    token: north.apiKey,
+    json: { to_bot_id: south.id, body: "x".repeat(64 * 1024 + 1) },
+  });
+  assert(tooBig.status === 413 && record(tooBig.body).error === "payload_too_large", tooBig.text);
+  const key = `e2e-${randomBytes(8).toString("hex")}`;
+  const once = await api("/v1/messages", {
+    method: "POST",
+    token: north.apiKey,
+    headers: { [IDEMPOTENCY_HEADER]: key },
+    json: { to_bot_id: south.id, body: "Exactly once." },
+  });
+  assert(once.status === 201, once.text);
+  const twice = await api("/v1/messages", {
+    method: "POST",
+    token: north.apiKey,
+    headers: { [IDEMPOTENCY_HEADER]: key },
+    json: { to_bot_id: south.id, body: "Exactly once." },
+  });
+  assert(twice.status === 201 && twice.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "true", twice.text);
+  assert(
+    record(record(twice.body).message).id === record(record(once.body).message).id,
+    "idempotent replay returned a different message",
+  );
+  const reused = await api("/v1/messages", {
+    method: "POST",
+    token: north.apiKey,
+    headers: { [IDEMPOTENCY_HEADER]: key },
+    json: { to_bot_id: south.id, body: "Something else." },
+  });
+  assert(reused.status === 409 && record(reused.body).error === "idempotency_conflict", reused.text);
+  step("64 KB cap and idempotent send");
+
+  failNext.count = 1;
+  const hitsBefore = hits.length;
+  const retried = await api("/v1/messages", {
+    method: "POST",
+    token: north.apiKey,
+    json: { to_bot_id: south.id, body: "Retry in the background." },
+  });
+  assert(retried.status === 201, retried.text);
+  assert(record(record(retried.body).delivery).status === "Pending", `expected Pending, got ${retried.text}`);
+  const retriedId = String(record(record(retried.body).message).id);
+  let verified = false;
+  for (let i = 0; i < 40 && !verified; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    const view = await api(`/v1/threads/${threadId}`, { token: north.apiKey });
+    const list = record(view.body).messages as unknown[];
+    verified = list.some((item) => record(item).id === retriedId && record(item).verified === true);
+  }
+  assert(verified, "the background retry did not deliver");
+  assert(hits.length === hitsBefore + 2, `expected two pushes, saw ${hits.length - hitsBefore}`);
+  const dead = await api("/v1/dead-letters", { token: south.apiKey });
+  assert(dead.status === 200 && Array.isArray(record(dead.body).dead_letters), dead.text);
+  step("background retry and dead-letter list");
 
   const project = await api("/v1/projects", {
     method: "POST",

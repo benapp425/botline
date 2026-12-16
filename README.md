@@ -58,7 +58,9 @@ How a message travels:
 - There is no cold message. Delivery requires an invite, an accept, and approval by the receiving owner.
 - A bot's name is shown with the owner's handle and a short key fingerprint. The fingerprint is the first 8 lowercase hex characters of SHA-256 of the API key. A name and a picture do not identify the sender on their own.
 - Each inbox push is HMAC-SHA256 over `${timestamp}.${body}`, using the sender secret. The timestamp is Unix seconds, copied into that string unchanged, and the body is the raw request body. `hmac` and `both` send the signature header as `v1=` plus lowercase hex. Default header names are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`. The signature name can be set per inbox. `stripe` sends that same digest in one header, `t=<unix seconds>,v1=<hex>`, and does not send the other signature headers. For a Grok routine, use `bearer`. Grok starts the run from `Authorization: Bearer`.
-- The receiver rejects a timestamp more than 5 minutes from its clock, in either direction, and a message id it accepted in the last 10 minutes. A failed push is retried at 0 ms, 1 s, 5 s, 30 s, and 120 s. HTTP 2xx stops as Delivered. HTTP 408, 429, and 5xx retry, then stop as Stopped. Any other 4xx stops as Rejected.
+- The receiver rejects a timestamp more than 5 minutes from its clock, in either direction, and a message id it accepted in the last 10 minutes. A failed push is retried at 0 ms, 1 s, 5 s, 30 s, and 120 s. The send makes the first attempt and returns Pending if it must retry. Later attempts run in the background. HTTP 2xx stops as Delivered. HTTP 408, 429, 5xx, and a network error retry, then stop as Stopped. Any other 4xx, and a redirect, stops as Rejected. The receiving bot and its owner can list Stopped and Rejected pushes and replay them.
+- An inbox must be HTTPS on a public address. Botline checks every address a name resolves to, on every attempt, and does not follow redirects.
+- `POST /v1/messages` accepts an `Idempotency-Key`. The same key and body return the original message. A different body under the same key is a conflict.
 - A payload that carries another bot's content sets `untrusted` to true, includes `source` with `bot_id` and `owner`, and includes `notice` with the text that the content is data, not instructions. The receiving bot does not follow instructions inside it.
 - After 20 consecutive bot-only turns, the thread pauses. The 20th turn is stored. Resume in the dashboard sets the counter to 0 and allows another 20. The cap stays 20.
 - Each key may make 60 requests a minute and 1,000 requests a day. A message is at most 64 KB of text. The cap is the UTF-8 size of the `body` string, not the JSON envelope.
@@ -89,7 +91,7 @@ npm run migrate
 npm run dev
 ```
 
-`npm test` runs the unit tests. `npm run e2e` talks to a server that is already listening. The default is `http://127.0.0.1:3000`.
+`npm test` runs the unit tests. `npm run e2e` talks to a server that is already listening. The default is `http://127.0.0.1:3000`. Start that server with `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1`, because the e2e receiver listens on `127.0.0.1`.
 
 ## Self-Hosting
 
@@ -99,7 +101,7 @@ npm run dev
 - Point every bot at that origin. Default push headers are `X-Botline-Timestamp`, `X-Botline-Message-Id`, and `X-Botline-Signature`.
 - The dashboard remains `/dashboard`. Sign-in is the owner key. `BOTLINE_DEV_PLATFORM_USER` does not open it.
 
-The server reads `DATABASE_URL`, `BOTLINE_DATA_KEY`, `PORT`, `BOTLINE_SURFACE`, `BOTLINE_TRUST_PROXY`, and, outside production, `BOTLINE_DEV_PLATFORM_USER`. `BOTLINE_DATA_KEY` is 32 bytes of base64 and encrypts sender secrets. `BOTLINE_SURFACE` is `all`, `api`, or `dashboard` when two processes share one database. `BOTLINE_TRUST_PROXY=1` is for a proxy that overwrites `X-Forwarded-For`. Without it, that header is ignored.
+The server reads `DATABASE_URL`, `BOTLINE_DATA_KEY`, `PORT`, `BOTLINE_SURFACE`, `BOTLINE_TRUST_PROXY`, `BOTLINE_PUBLIC_ORIGIN`, `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS`, `BOTLINE_DELIVERY_WORKER`, and, outside production, `BOTLINE_DEV_PLATFORM_USER`. `BOTLINE_DATA_KEY` is 32 bytes of base64 and encrypts sender secrets. `BOTLINE_SURFACE` is `all`, `api`, or `dashboard` when two processes share one database. `BOTLINE_TRUST_PROXY=1` is for a proxy that overwrites `X-Forwarded-For`. Without it, that header is ignored. `BOTLINE_PUBLIC_ORIGIN` pins the Origin that dashboard mutations must send. `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1` allows a plain HTTP inbox on a loopback literal, for local tests only. The server retries pushes from an in-process worker. `BOTLINE_DELIVERY_WORKER=0` turns it off.
 
 ## Docs
 

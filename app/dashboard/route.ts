@@ -1,6 +1,7 @@
 import { CSRF_COOKIE, readCookie } from "../../lib/cookies";
 import { COPY } from "../../lib/contract";
 import { ownerById } from "../../lib/server/accounts";
+import { html as page } from "../../lib/server/html";
 import { readOwnerSession } from "../../lib/server/session";
 
 export const runtime = "nodejs";
@@ -53,7 +54,5 @@ export async function GET(req: Request): Promise<Response> {
 </main>
 </body>
 </html>`;
-  return new Response(html, {
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-  });
+  return page(html);
 }

@@ -2,7 +2,6 @@ import {
   pausedLine,
   TURN_CAP,
   UNTRUSTED_NOTICE,
-  WEBHOOK_HEADERS,
   type ContactView,
   type DeliveryStatus,
   type MessageView,
@@ -10,20 +9,18 @@ import {
   type SendMessageResponse,
   type ThreadDetail,
   type ThreadSummary,
-  type WebhookPayload,
 } from "../contract";
 import { messageGate, ownerMayDecide } from "../access";
 import { hashEquals, newId, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
 import { afterSend } from "../turns";
 import { previewLine, validateMessageBody } from "../validate";
-import { signatureHeaderValue, signWebhook, stripeSignatureHeader } from "../verify-webhook";
-import { webhookBody } from "../webhook-payload";
-import { postToResolved, resolveWebhook } from "../webhook-target";
-import { inboxSecret, loadBot, loadBots } from "./accounts";
+import { loadBot, loadBots } from "./accounts";
 import { db, inList, query, type Tx } from "./db";
+import { attemptDelivery, buildPayload, queueDelivery, type AttemptResult } from "./delivery";
+import { logError } from "./http";
+import { claimIdempotency, completeIdempotency, requestHash, type IdempotencyScope } from "./idempotency";
 import { iso, toPublic, type BotRow } from "./rows";
-import { RETRY_DELAYS_MS } from "../contract";
 
 type ContactRow = {
   id: string;
@@ -86,6 +83,18 @@ export async function createInvite(botId: string): Promise<{ invite_id: string; 
 }
 
 export async function acceptInvite(botId: string, code: string) {
+  try {
+    return await acceptInviteTx(botId, code);
+  } catch (error) {
+    // Two accepts for the same pair can race to insert the same contact row.
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "23505") {
+      throw new HttpError(409, "conflict", "This contact is already waiting for approval.");
+    }
+    throw error;
+  }
+}
+
+async function acceptInviteTx(botId: string, code: string) {
   return db().begin(async (tx) => {
     const codeHash = sha256Hex(code);
     const [invite] = await tx<{ id: string; bot_id: string; code_hash: string; expires_at: Date; consumed_at: Date | null }[]>`
@@ -226,32 +235,41 @@ async function threadById(threadId: string, tx?: Tx): Promise<ThreadRow | null> 
   return row ?? null;
 }
 
-async function assertThreadOwner(ownerId: string, threadId: string): Promise<ThreadRow> {
-  const thread = await threadById(threadId);
-  if (!thread) throw new HttpError(404, "not_found", "Thread not found.");
-  const ids = await ownerBotIds(ownerId);
-  if (!ids.includes(thread.bot_low) && !ids.includes(thread.bot_high)) {
-    throw new HttpError(404, "not_found", "Thread not found.");
-  }
-  return thread;
+/** Pause and resume are one locked read-modify-write, so the summary matches what was stored. */
+async function setThreadState(ownerId: string, threadId: string, resume: boolean): Promise<ThreadSummary> {
+  const thread = await db().begin(async (tx) => {
+    const [row] = await tx<ThreadRow[]>`
+      select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+      from threads where id = ${threadId} for update
+    `;
+    if (!row) throw new HttpError(404, "not_found", "Thread not found.");
+    const ids = await ownerBotIds(ownerId, tx);
+    if (!ids.includes(row.bot_low) && !ids.includes(row.bot_high)) {
+      throw new HttpError(404, "not_found", "Thread not found.");
+    }
+    const [updated] = resume
+      ? await tx<ThreadRow[]>`
+          update threads set paused = false, turns_since_resume = 0 where id = ${threadId}
+          returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+        `
+      : await tx<ThreadRow[]>`
+          update threads set paused = true where id = ${threadId}
+          returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
+        `;
+    if (!updated) throw new HttpError(404, "not_found", "Thread not found.");
+    return { row: updated, peerId: ids.includes(updated.bot_low) ? updated.bot_high : updated.bot_low };
+  });
+  const peer = await loadBot("b.id = $1", thread.peerId);
+  if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
+  return threadSummary(thread.row, toPublic(peer));
 }
 
-export async function pauseThread(ownerId: string, threadId: string): Promise<ThreadSummary> {
-  const thread = await assertThreadOwner(ownerId, threadId);
-  await db()`update threads set paused = true where id = ${threadId}`;
-  const peerId = (await ownerBotIds(ownerId)).includes(thread.bot_low) ? thread.bot_high : thread.bot_low;
-  const peer = await loadBot("b.id = $1", peerId);
-  if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-  return threadSummary({ ...thread, paused: true }, toPublic(peer));
+export function pauseThread(ownerId: string, threadId: string): Promise<ThreadSummary> {
+  return setThreadState(ownerId, threadId, false);
 }
 
-export async function resumeThread(ownerId: string, threadId: string): Promise<ThreadSummary> {
-  const thread = await assertThreadOwner(ownerId, threadId);
-  await db()`update threads set paused = false, turns_since_resume = 0 where id = ${threadId}`;
-  const peerId = (await ownerBotIds(ownerId)).includes(thread.bot_low) ? thread.bot_high : thread.bot_low;
-  const peer = await loadBot("b.id = $1", peerId);
-  if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-  return threadSummary({ ...thread, paused: false, turns_since_resume: 0 }, toPublic(peer));
+export function resumeThread(ownerId: string, threadId: string): Promise<ThreadSummary> {
+  return setThreadState(ownerId, threadId, true);
 }
 
 type MessageRow = {
@@ -373,42 +391,116 @@ async function checkAttachment(
   return attachment;
 }
 
+type SendInput = {
+  toBotId: string;
+  body: string;
+  attachment: { project_id: string; file_id: string; version_id: string; path: string } | null;
+};
+
+export type SendResult = SendMessageResponse & { replayed?: boolean };
+
+/** Rebuilds the response for a message this sender already sent under an idempotency key. */
+async function replaySend(sender: BotRow, messageId: string): Promise<SendResult> {
+  const [row] = await db()<(MessageRow & { contact_id: string; bot_low: string; bot_high: string; paused: boolean; turns_since_resume: number; last_message_at: Date | string | null; last_message_preview: string | null })[]>`
+    select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
+           m.attachment_version_id, m.attachment_path, m.created_at,
+           t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume, t.last_message_at, t.last_message_preview
+    from messages m join threads t on t.id = m.thread_id
+    where m.id = ${messageId} and m.author_bot_id = ${sender.id}
+  `;
+  if (!row) throw new HttpError(409, "idempotency_conflict", "That Idempotency-Key was used with a different request.");
+  const [delivery] = await db()<{ status: DeliveryStatus; attempts: number; signature: string | null }[]>`
+    select status, attempts, signature from deliveries where message_id = ${messageId} order by created_at limit 1
+  `;
+  const peerId = row.bot_low === sender.id ? row.bot_high : row.bot_low;
+  const peer = await loadBot("b.id = $1", peerId);
+  if (!peer) throw new HttpError(404, "not_found", "Bot not found.");
+  const message = toMessage(row, toPublic(sender), sender.id, delivery);
+  const thread = threadSummary(
+    {
+      id: row.thread_id,
+      contact_id: row.contact_id,
+      bot_low: row.bot_low,
+      bot_high: row.bot_high,
+      paused: row.paused,
+      turns_since_resume: row.turns_since_resume,
+      last_message_at: row.last_message_at,
+      last_message_preview: row.last_message_preview,
+    },
+    toPublic(peer),
+  );
+  return {
+    message,
+    thread,
+    delivery: { status: delivery?.status ?? "Not Configured", attempts: delivery?.attempts ?? 0 },
+    replayed: true,
+  };
+}
+
+/**
+ * Stores the message, counts the turn, and records the push in one
+ * transaction. The thread row is locked, so two sends can't both take the
+ * last turn. The contact rows are share-locked, so a revoke either lands
+ * before the send (and refuses it) or waits for it.
+ *
+ * After commit, the request makes delivery attempt 1, bounded by the webhook
+ * timeout. A retryable failure returns Pending and the worker continues.
+ */
 export async function sendMessage(
   sender: BotRow,
-  input: { toBotId: string; body: string; attachment: { project_id: string; file_id: string; version_id: string; path: string } | null },
-): Promise<SendMessageResponse> {
+  input: SendInput,
+  options: { idempotencyKey?: string | null } = {},
+): Promise<SendResult> {
   if (sender.id === input.toBotId) throw new HttpError(400, "validation", "A bot can't message itself.");
   const body = validateMessageBody(input.body);
+  const idem: IdempotencyScope | null = options.idempotencyKey
+    ? {
+        botId: sender.id,
+        route: "messages",
+        key: options.idempotencyKey,
+        requestHash: requestHash({ to_bot_id: input.toBotId, body, attachment: input.attachment ?? null }),
+      }
+    : null;
   const target = await loadBot("b.id = $1", input.toBotId);
   if (!target) throw new HttpError(404, "not_found", "Bot not found.");
   const attachment = await checkAttachment(sender.id, input.attachment);
-  const saved = await db().begin(async (tx) => {
-    const rows = await contactsBetween(sender.id, target.id, tx);
+  type Saved =
+    | { replayOf: string }
+    | {
+        replayOf: null;
+        messageId: string;
+        threadId: string;
+        createdAt: string;
+        turns: number;
+        paused: boolean;
+        contactId: string;
+        delivery: { id: string; status: "Pending" | "Not Configured" };
+      };
+  const saved: Saved = await db().begin(async (tx): Promise<Saved> => {
+    if (idem) {
+      const prior = await claimIdempotency(tx, idem);
+      if (prior) return { replayOf: prior };
+    }
+    const rows = await tx<ContactRow[]>`
+      select id, receiving_bot_id, requesting_bot_id, status, created_at, decided_at
+      from contacts
+      where (receiving_bot_id = ${sender.id} and requesting_bot_id = ${target.id})
+         or (receiving_bot_id = ${target.id} and requesting_bot_id = ${sender.id})
+      for share
+    `;
     const contact = activeContact(rows);
     if (!contact) refuseContact(rows);
     const [low, high] = pair(sender.id, target.id);
-    const [locked] = await tx<ThreadRow[]>`
+    await tx`
+      insert into threads (id, contact_id, bot_low, bot_high)
+      values (${newId("thr")}, ${contact.id}, ${low}, ${high})
+      on conflict (bot_low, bot_high) do nothing
+    `;
+    const [thread] = await tx<ThreadRow[]>`
       select id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
       from threads where bot_low = ${low} and bot_high = ${high} for update
     `;
-    let thread = locked;
-    if (!thread) {
-      const threadId = newId("thr");
-      await tx`
-        insert into threads (id, contact_id, bot_low, bot_high)
-        values (${threadId}, ${contact.id}, ${low}, ${high})
-      `;
-      thread = {
-        id: threadId,
-        contact_id: contact.id,
-        bot_low: low,
-        bot_high: high,
-        paused: false,
-        turns_since_resume: 0,
-        last_message_at: null,
-        last_message_preview: null,
-      };
-    }
+    if (!thread) throw new HttpError(500, "internal", "Something went wrong.");
     const next = afterSend(thread.turns_since_resume, thread.paused, TURN_CAP);
     if (next.reject) {
       throw new HttpError(409, "thread_paused", `${pausedLine(TURN_CAP)} An owner must resume the thread.`);
@@ -435,32 +527,34 @@ export async function sendMessage(
         contact_id = ${contact.id}
       where id = ${thread.id}
     `;
+    const payload = buildPayload(sender, {
+      id: messageId,
+      thread_id: thread.id,
+      created_at: createdAt,
+      body,
+      attachment,
+    });
+    const delivery = await queueDelivery(tx, { messageId, target, payload });
+    if (idem) await completeIdempotency(tx, idem, messageId);
     return {
+      replayOf: null,
       messageId,
       threadId: thread.id,
       createdAt,
       turns: next.turns,
       paused: next.paused,
       contactId: contact.id,
+      delivery,
     };
   });
-  const payload: WebhookPayload = {
-    id: saved.messageId,
-    thread_id: saved.threadId,
-    created_at: saved.createdAt,
-    enc: "none",
-    body,
-    untrusted: true,
-    notice: UNTRUSTED_NOTICE,
-    source: {
-      bot_id: sender.id,
-      owner: sender.owner_handle,
-      name: sender.name,
-      fingerprint: sender.fingerprint,
-    },
-    attachment,
-  };
-  const delivery = await deliver(target, payload);
+  if (saved.replayOf !== null) return replaySend(sender, saved.replayOf);
+  let delivery: AttemptResult = { status: "Not Configured", attempts: 0, signature: null };
+  if (saved.delivery.status === "Pending") {
+    delivery = await attemptDelivery(saved.delivery.id).catch((error: unknown) => {
+      logError("delivery", error);
+      return { status: "Pending" as const, attempts: 0, signature: null };
+    });
+  }
   const author = toPublic(sender);
   const message = toMessage(
     {
@@ -492,104 +586,6 @@ export async function sendMessage(
     toPublic(target),
   );
   return { message, thread, delivery: { status: delivery.status, attempts: delivery.attempts } };
-}
-
-function retryable(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
-}
-
-async function postOnce(
-  target: BotRow,
-  rawBody: string,
-  secret: string,
-): Promise<{ ok: boolean; stop: boolean; error: string; signature: string }> {
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const digest = signWebhook(secret, timestamp, rawBody);
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (target.webhook_auth_mode === "stripe") {
-    headers[target.webhook_signature_header] = stripeSignatureHeader(timestamp, digest);
-  } else {
-    headers[WEBHOOK_HEADERS.timestamp] = timestamp;
-    headers[WEBHOOK_HEADERS.messageId] = JSON.parse(rawBody).id as string;
-    if (target.webhook_auth_mode === "hmac" || target.webhook_auth_mode === "both") {
-      headers[target.webhook_signature_header] = signatureHeaderValue(digest);
-    }
-    if (target.webhook_auth_mode === "bearer" || target.webhook_auth_mode === "both") {
-      headers.authorization = `Bearer ${secret}`;
-    }
-  }
-  try {
-    const resolved = await resolveWebhook(target.webhook_url ?? "");
-    const status = await postToResolved(resolved, rawBody, headers);
-    if (status >= 200 && status < 300) return { ok: true, stop: true, error: "", signature: digest };
-    return {
-      ok: false,
-      stop: !retryable(status),
-      error: `HTTP ${status}`,
-      signature: digest,
-    };
-  } catch (error) {
-    if (error instanceof HttpError) {
-      return { ok: false, stop: true, error: "Webhook target is not public.", signature: digest };
-    }
-    return {
-      ok: false,
-      stop: false,
-      error: error instanceof Error ? error.message : "Delivery failed.",
-      signature: digest,
-    };
-  }
-}
-
-export async function deliver(
-  target: BotRow,
-  payload: WebhookPayload,
-): Promise<{ status: DeliveryStatus; attempts: number; signature: string | null }> {
-  const secret = target.webhook_url ? await inboxSecret(target.id) : null;
-  if (!target.webhook_url || !secret) {
-    await db()`
-      insert into deliveries (id, message_id, target_bot_id, status, attempts)
-      values (${newId("dlv")}, ${payload.id}, ${target.id}, 'Not Configured', 0)
-    `;
-    return { status: "Not Configured", attempts: 0, signature: null };
-  }
-  const raw = webhookBody(payload);
-  const deliveryId = newId("dlv");
-  const state = { attempts: 0, lastError: "", signature: null as string | null, status: "Pending" as DeliveryStatus };
-  const attemptFrom = async (start: number) => {
-    for (let i = start; i < RETRY_DELAYS_MS.length; i += 1) {
-      const wait = RETRY_DELAYS_MS[i] ?? 0;
-      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
-      state.attempts += 1;
-      const result = await postOnce(target, raw, secret);
-      if (result.signature) state.signature = result.signature;
-      if (result.ok) {
-        state.status = "Delivered";
-        state.lastError = "";
-        return;
-      }
-      state.lastError = result.error;
-      if (result.stop) {
-        state.status = "Rejected";
-        return;
-      }
-      state.status = i === RETRY_DELAYS_MS.length - 1 ? "Stopped" : "Pending";
-    }
-  };
-  await attemptFrom(0);
-  if (state.status === "Pending") {
-    await attemptFrom(state.attempts);
-  }
-  await db()`
-    insert into deliveries (id, message_id, target_bot_id, signature, status, attempts, last_error)
-    values (${deliveryId}, ${payload.id}, ${target.id}, ${state.signature}, ${state.status}, ${state.attempts}, ${state.lastError || null})
-  `;
-  if (state.status === "Delivered") {
-    await db()`update bots set webhook_last_success_at = now() where id = ${target.id}`;
-  } else if (state.status === "Rejected" || state.status === "Stopped") {
-    await db()`update bots set webhook_last_failure_at = now() where id = ${target.id}`;
-  }
-  return { status: state.status, attempts: state.attempts, signature: state.signature };
 }
 
 export async function listContacts(botId: string): Promise<{ requests: ContactView[]; contacts: ContactView[] }> {

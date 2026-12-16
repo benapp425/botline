@@ -1,4 +1,6 @@
 import { HttpError } from "../../../lib/http-error";
+import { BODY_LIMITS, readForm } from "../../../lib/server/body";
+import { html, seeOther } from "../../../lib/server/html";
 import { guard, readJson } from "../../../lib/server/http";
 import { readOwnerSession, signInWithOwnerKey } from "../../../lib/server/session";
 import { reqString } from "../../../lib/validate";
@@ -28,10 +30,10 @@ const FORM = `<!doctype html>
 async function ownerKeyFrom(req: Request): Promise<string> {
   const type = req.headers.get("content-type") ?? "";
   if (type.includes("application/json")) {
-    const body = await readJson(req);
+    const body = await readJson(req, BODY_LIMITS.signIn);
     return reqString(body.owner_key, "Owner key");
   }
-  const form = await req.formData();
+  const form = await readForm(req, BODY_LIMITS.signIn);
   const value = form.get("owner_key");
   if (typeof value !== "string" || !value.trim()) {
     throw new HttpError(400, "validation", "Owner key is required.");
@@ -41,10 +43,8 @@ async function ownerKeyFrom(req: Request): Promise<string> {
 
 export async function GET(req: Request): Promise<Response> {
   const session = await readOwnerSession(req);
-  if (session) return Response.redirect(new URL("/dashboard", req.url), 303);
-  return new Response(FORM, {
-    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
-  });
+  if (session) return seeOther("/dashboard");
+  return html(FORM);
 }
 
 export function POST(req: Request): Promise<Response> {
@@ -53,11 +53,6 @@ export function POST(req: Request): Promise<Response> {
     const response = await signInWithOwnerKey(req, ownerKey);
     const type = req.headers.get("content-type") ?? "";
     if (type.includes("application/json")) return response;
-    const headers = new Headers({
-      location: new URL("/dashboard", req.url).toString(),
-      "cache-control": "no-store",
-    });
-    for (const cookie of response.headers.getSetCookie()) headers.append("set-cookie", cookie);
-    return new Response(null, { status: 303, headers });
+    return seeOther("/dashboard", response.headers.getSetCookie());
   });
 }

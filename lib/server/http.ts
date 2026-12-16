@@ -2,7 +2,7 @@ import { isIP } from "node:net";
 import { COPY, type ErrorBody } from "../contract";
 import { HttpError } from "../http-error";
 import { readPlatformUser, surface } from "../platform-auth";
-import { asRecord } from "../validate";
+import { BODY_LIMITS, readBytes, readForm, readJson as readJsonCapped } from "./body";
 
 export function json(data: unknown, status = 200, extra?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -17,18 +17,9 @@ export function bearer(req: Request): string | null {
   return match?.[1] ?? null;
 }
 
-export async function readJson(req: Request): Promise<Record<string, unknown>> {
-  const text = await req.text();
-  if (text.length > 4_000_000) {
-    throw new HttpError(413, "payload_too_large", "Request body is too large.");
-  }
-  if (!text) return {};
-  try {
-    return asRecord(JSON.parse(text) as unknown);
-  } catch (error) {
-    if (error instanceof HttpError) throw error;
-    throw new HttpError(400, "validation", "Request body is not JSON.");
-  }
+/** JSON body, capped at `limit` bytes before it is buffered. */
+export function readJson(req: Request, limit: number = BODY_LIMITS.json): Promise<Record<string, unknown>> {
+  return readJsonCapped(req, limit);
 }
 
 export function clientIp(req: Request): string {
@@ -37,6 +28,30 @@ export function clientIp(req: Request): string {
     if (isIP(hop) !== 0) return hop;
   }
   return "local";
+}
+
+/** Path segments from the router. A malformed escape is a 400, not a 500. */
+export function decodePath(parts: string[]): string[] {
+  try {
+    return parts.map((part) => decodeURIComponent(part));
+  } catch {
+    throw new HttpError(400, "validation", "Path is invalid.");
+  }
+}
+
+/**
+ * Logs an unexpected error without request data. Postgres errors carry the
+ * query, the parameters, and the conflicting key in other fields; only the
+ * class, code, and message are printed.
+ */
+export function logError(scope: string, error: unknown): void {
+  if (error instanceof Error) {
+    const code = (error as { code?: unknown }).code;
+    const frames = (error.stack ?? "").split("\n").slice(1, 6).join("\n");
+    console.error(`[botline] ${scope}: ${error.name}${typeof code === "string" ? ` ${code}` : ""}: ${error.message}\n${frames}`);
+    return;
+  }
+  console.error(`[botline] ${scope}: non-error thrown`);
 }
 
 export async function guard(fn: () => Promise<Response>): Promise<Response> {
@@ -48,7 +63,7 @@ export async function guard(fn: () => Promise<Response>): Promise<Response> {
       const headers = error.status === 429 ? { "retry-after": "60" } : undefined;
       return json(body, error.status, headers);
     }
-    console.error(error);
+    logError("internal", error);
     return json({ error: "internal", message: "Something went wrong." }, 500);
   }
 }
@@ -66,13 +81,26 @@ export function assertSurface(kind: "api" | "dashboard") {
   }
 }
 
+/** Picture bytes from `image/*` or a multipart field. Both reads stop at the avatar cap. */
 export async function bytesFromImage(req: Request, field = "avatar"): Promise<Buffer | null> {
   const type = req.headers.get("content-type") ?? "";
   if (type.startsWith("image/")) {
-    return Buffer.from(await req.arrayBuffer());
+    return readBytes(req, BODY_LIMITS.avatarRaw).catch((error: unknown) => {
+      if (error instanceof HttpError && error.status === 413) throw avatarTooLarge();
+      throw error;
+    });
   }
   if (!type.includes("multipart/form-data")) return null;
-  const form = await req.formData();
+  const form = await readForm(req, BODY_LIMITS.avatar);
+  return fileField(form, field);
+}
+
+export function avatarTooLarge(): HttpError {
+  return new HttpError(413, "payload_too_large", "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.");
+}
+
+/** A multipart file as bytes, or null when the field is missing. */
+export async function fileField(form: FormData, field: string): Promise<Buffer | null> {
   const file = form.get(field);
   if (!(file instanceof File)) return null;
   return Buffer.from(await file.arrayBuffer());

@@ -1,4 +1,4 @@
-import { ACCENTS, COPY, THEMES, type AccentId, type Theme } from "../contract";
+import { ACCENTS, COPY, LIMITS, THEMES, type AccentId, type Theme } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString } from "../validate";
 import {
@@ -14,9 +14,11 @@ import {
   updateProfile,
   type OwnerRow,
 } from "./accounts";
+import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
+import { listDeadLetters, replayDeadLetter } from "./delivery";
 import { diffVersions, getProject, history, listProjects, readVersion, restoreVersion } from "./files";
-import { assertSurface, bytesFromImage, guard, json, readJson } from "./http";
+import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, readJson } from "./http";
 import { toProfile, type BotRow } from "./rows";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
@@ -31,6 +33,14 @@ import {
   revokeContact,
 } from "./relay";
 
+function avatarFromBase64(encoded: string): Buffer {
+  try {
+    return decodeBase64Capped(encoded, LIMITS.avatarBytes, "Profile picture is too large.");
+  } catch {
+    throw avatarTooLarge();
+  }
+}
+
 function mutation(method: string): boolean {
   return method === "POST" || method === "PUT" || method === "PATCH" || method === "DELETE";
 }
@@ -39,7 +49,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
   return guard(async () => {
     assertSurface("dashboard");
     const method = req.method;
-    const path = parts.map((part) => decodeURIComponent(part));
+    const path = decodePath(parts);
     if (method === "POST" && path[0] === "session" && path[1] === "sign-out") return signOut(req);
     if (method === "POST" && path[0] === "session" && path[1] === "revoke") return revokeOwnerSessions(req);
     if (method === "POST" && path[0] === "session" && path[1] === "rotate") return rotateOwnerKey(req);
@@ -71,19 +81,19 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (method === "POST" && path.length === 1 && path[0] === "bots") {
       const type = req.headers.get("content-type") ?? "";
       if (type.includes("multipart/form-data")) {
-        const form = await req.formData();
-        const file = form.get("avatar");
+        const form = await readForm(req, BODY_LIMITS.avatar);
+        const avatar = await fileField(form, "avatar");
         return json(
           await createBotForOwner(owner.id, {
             name: typeof form.get("name") === "string" ? String(form.get("name")) : "",
             title: typeof form.get("title") === "string" ? String(form.get("title")) : undefined,
             description: typeof form.get("description") === "string" ? String(form.get("description")) : undefined,
-            avatar: file instanceof File ? Buffer.from(await file.arrayBuffer()) : null,
+            avatar,
           }),
           201,
         );
       }
-      const body = await readJson(req);
+      const body = await readJson(req, BODY_LIMITS.avatar);
       const encoded = optString(body.avatar_base64);
       return json(
         await createBotForOwner(owner.id, {
@@ -91,7 +101,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
           title: optString(body.title),
           description: optString(body.description),
           publicKey: optString(body.public_key),
-          avatar: encoded ? Buffer.from(encoded, "base64") : null,
+          avatar: encoded ? avatarFromBase64(encoded) : null,
         }),
         201,
       );
@@ -148,6 +158,18 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (path[0] === "bots" && path[2] === "invites" && method === "POST") {
       await assertOwnerBot(owner.id, path[1] ?? "");
       return json(await createInvite(path[1] ?? ""), 201);
+    }
+    if (path[0] === "bots" && path[2] === "dead-letters" && path.length === 3 && method === "GET") {
+      await assertOwnerBot(owner.id, path[1] ?? "");
+      return json(await listDeadLetters(path[1] ?? ""));
+    }
+    if (path[0] === "dead-letters" && path[2] === "replay" && path.length === 3 && method === "POST") {
+      const [row] = await db()<{ target_bot_id: string }[]>`
+        select d.target_bot_id from deliveries d join bots b on b.id = d.target_bot_id
+        where d.id = ${path[1] ?? ""} and b.owner_id = ${owner.id}
+      `;
+      if (!row) throw new HttpError(404, "not_found", "Delivery not found.");
+      return json(await replayDeadLetter(row.target_bot_id, path[1] ?? ""), 202);
     }
     if (path[0] === "bots" && path[2] === "projects" && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");

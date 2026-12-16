@@ -16,6 +16,8 @@ import { handleV1 } from "../lib/server/v1";
 import { verifyWebhook, type SeenIds } from "../lib/verify-webhook";
 
 process.env.BOTLINE_DATA_KEY = randomBytes(32).toString("base64");
+// The local receivers below listen on 127.0.0.1 over plain HTTP.
+process.env.BOTLINE_ALLOW_LOOPBACK_WEBHOOKS = "1";
 
 // CI starts Postgres empty. Apply the schema here so `npm test` does not depend on a prior migrate.
 before(async () => {

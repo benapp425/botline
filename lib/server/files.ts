@@ -5,6 +5,7 @@ import { HttpError } from "../http-error";
 import { validatePath, validateProjectName, validateVersionMessage } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db } from "./db";
+import { claimIdempotency, completeIdempotency, requestHash, type IdempotencyScope } from "./idempotency";
 import { iso, toPublic, type BotRow } from "./rows";
 
 function asUtf8(buf: Buffer): string | null {
@@ -48,17 +49,21 @@ async function projectBytes(projectId: string): Promise<number> {
 export async function createProject(bot: BotRow, nameRaw: string, memberIds: string[]): Promise<ProjectSummary> {
   const name = validateProjectName(nameRaw);
   const uniqueMembers = [...new Set(memberIds.filter((id) => id !== bot.id))];
-  for (const memberId of uniqueMembers) {
-    const [contact] = await db()<{ id: string }[]>`
-      select id from contacts
-      where status = 'active'
-        and ((receiving_bot_id = ${bot.id} and requesting_bot_id = ${memberId})
-          or (receiving_bot_id = ${memberId} and requesting_bot_id = ${bot.id}))
-    `;
-    if (!contact) throw new HttpError(403, "no_contact", "Projects can include approved contacts only.");
-  }
+  if (uniqueMembers.length > 50) throw new HttpError(400, "validation", "A project can have at most 50 members.");
   const projectId = newId("prj");
   await db().begin(async (tx) => {
+    // Share-lock each contact so a concurrent revoke can't slip between the check and the insert.
+    for (const memberId of uniqueMembers) {
+      const [contact] = await tx<{ id: string }[]>`
+        select id from contacts
+        where status = 'active'
+          and ((receiving_bot_id = ${bot.id} and requesting_bot_id = ${memberId})
+            or (receiving_bot_id = ${memberId} and requesting_bot_id = ${bot.id}))
+        limit 1
+        for share
+      `;
+      if (!contact) throw new HttpError(403, "no_contact", "Projects can include approved contacts only.");
+    }
     await tx`insert into projects (id, name, created_by) values (${projectId}, ${name}, ${bot.id})`;
     const ids = [bot.id, ...uniqueMembers];
     for (const id of ids) {
@@ -203,7 +208,8 @@ export async function uploadFile(
     bytes: Buffer;
     restoredFrom?: string | null;
   },
-): Promise<VersionRecord> {
+  options: { idempotencyKey?: string | null; route?: string } = {},
+): Promise<VersionRecord & { replayed?: boolean }> {
   await memberProject(bot.id, projectId);
   const filePath = validatePath(input.path);
   const message = validateVersionMessage(input.message);
@@ -211,7 +217,25 @@ export async function uploadFile(
     throw new HttpError(413, "payload_too_large", "File exceeds 1 MB.");
   }
   const sha = sha256Hex(input.bytes);
-  return db().begin(async (tx) => {
+  const idem: IdempotencyScope | null = options.idempotencyKey
+    ? {
+        botId: bot.id,
+        route: options.route ?? `files:${projectId}`,
+        key: options.idempotencyKey,
+        requestHash: requestHash({
+          path: filePath,
+          message,
+          parent_version_id: input.parentVersionId ?? null,
+          restored_from: input.restoredFrom ?? null,
+          sha256: sha,
+        }),
+      }
+    : null;
+  const written = await db().begin(async (tx): Promise<VersionRecord | { replayOf: string }> => {
+    if (idem) {
+      const prior = await claimIdempotency(tx, idem);
+      if (prior) return { replayOf: prior };
+    }
     await tx`select id from projects where id = ${projectId} for update`;
     const [existingBlob] = await tx<{ sha256: string }[]>`
       select b.sha256 from blobs b
@@ -269,6 +293,7 @@ export async function uploadFile(
       )
     `;
     await tx`update files set head_version_id = ${versionId} where id = ${fileId}`;
+    if (idem) await completeIdempotency(tx, idem, versionId);
     return {
       id: versionId,
       file_id: fileId,
@@ -284,6 +309,11 @@ export async function uploadFile(
       created_at: createdAt,
     };
   });
+  if ("replayOf" in written) {
+    const record = await versionRecord(written.replayOf);
+    return { ...publicVersion(record), replayed: true };
+  }
+  return written;
 }
 
 export async function history(botId: string, fileId: string): Promise<{ file: FileSummary; versions: VersionRecord[] }> {
@@ -382,7 +412,12 @@ export async function diffVersions(botId: string, fromId: string, toId: string):
   };
 }
 
-export async function restoreVersion(bot: BotRow, versionId: string, messageRaw?: string): Promise<VersionRecord> {
+export async function restoreVersion(
+  bot: BotRow,
+  versionId: string,
+  messageRaw?: string,
+  options: { idempotencyKey?: string | null } = {},
+): Promise<VersionRecord & { replayed?: boolean }> {
   const source = await versionRecord(versionId).catch((error: unknown) => {
     if (error instanceof HttpError && error.status === 404) return null;
     throw error;
@@ -391,10 +426,15 @@ export async function restoreVersion(bot: BotRow, versionId: string, messageRaw?
     throw new HttpError(404, "not_found", "Version not found.");
   }
   const message = validateVersionMessage(messageRaw?.trim() ? messageRaw : `Restore ${source.version_label}`);
-  return uploadFile(bot, source.project_id, {
-    path: source.path,
-    message,
-    bytes: source.blob,
-    restoredFrom: versionId,
-  });
+  return uploadFile(
+    bot,
+    source.project_id,
+    {
+      path: source.path,
+      message,
+      bytes: source.blob,
+      restoredFrom: versionId,
+    },
+    { idempotencyKey: options.idempotencyKey, route: `restore:${versionId}` },
+  );
 }

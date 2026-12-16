@@ -3,7 +3,8 @@ import { CSRF_COOKIE, readCookie, SESSION_COOKIE, sessionClearCookies, sessionSe
 import { COPY } from "../contract";
 import { hashEquals, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
-import { rateLimit } from "./accounts";
+import { assertUnderLimit, AUTH_FAIL_LIMITS, rateLimit, SIGN_IN_LIMITS } from "./accounts";
+import { BODY_LIMITS, readForm } from "./body";
 import { db } from "./db";
 import { clientIp } from "./http";
 
@@ -17,19 +18,28 @@ export type OwnerSession = {
 
 type SessionRow = { owner_id: string; id_hash: string; csrf_hash: string; expires_at: Date | string };
 
-function presentedCsrf(req: Request): Promise<string | null> {
+/**
+ * The CSRF token from the `X-Botline-CSRF` header, or from a `csrf` form
+ * field. The form is read through the capped body reader, which caches the
+ * bytes, so the route can still read the same body afterwards.
+ */
+async function presentedCsrf(req: Request): Promise<string | null> {
   const header = req.headers.get("x-botline-csrf");
-  if (header) return Promise.resolve(header);
+  if (header) return header;
   const type = req.headers.get("content-type") ?? "";
   if (!type.includes("application/x-www-form-urlencoded") && !type.includes("multipart/form-data")) {
-    return Promise.resolve(null);
+    return null;
   }
-  return req.formData().then((form) => {
-    const value = form.get("csrf");
-    return typeof value === "string" ? value : null;
-  });
+  const form = await readForm(req, BODY_LIMITS.avatar);
+  const value = form.get("csrf");
+  return typeof value === "string" ? value : null;
 }
 
+/**
+ * When BOTLINE_PUBLIC_ORIGIN is set (for example https://botline.example.com),
+ * the Origin must equal it exactly, scheme included. Otherwise the Origin's
+ * host must match the Host header or the request URL.
+ */
 export function originAllowed(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (!origin || origin === "null") return false;
@@ -38,6 +48,15 @@ export function originAllowed(req: Request): boolean {
     sent = new URL(origin);
   } catch {
     return false;
+  }
+  if (sent.origin !== origin.replace(/\/$/, "")) return false;
+  const pinned = process.env.BOTLINE_PUBLIC_ORIGIN?.trim();
+  if (pinned) {
+    try {
+      return sent.origin === new URL(pinned).origin;
+    } catch {
+      return false;
+    }
   }
   // Next can report req.url as the listen address, which is not always the host the browser used.
   const host = req.headers.get("host");
@@ -79,23 +98,37 @@ export async function assertDashboardCsrf(req: Request, session: OwnerSession): 
   }
 }
 
+/**
+ * Order matters. The address is checked against the failure bucket before the
+ * key is looked at, so once an address is over the limit even a correct key
+ * gets 429. Every attempt also counts toward a wider sign-in bucket.
+ */
 export async function signInWithOwnerKey(req: Request, ownerKey: string): Promise<Response> {
   if (!originAllowed(req)) throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
+  const ip = clientIp(req);
+  await assertUnderLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
+  await rateLimit(`sign-in:${ip}`, SIGN_IN_LIMITS);
   const hash = sha256Hex(ownerKey);
   const [owner] = await db()<{ id: string; owner_key_hash: string | null }[]>`
     select id, owner_key_hash from owners where owner_key_hash = ${hash}
   `;
   if (!owner || !hashEquals(hash, owner.owner_key_hash)) {
-    await rateLimit(`auth-fail:${clientIp(req)}`, { minute: 30, day: 300 });
+    await rateLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
     throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
   }
   const sessionId = randomBytes(32).toString("base64url");
   const csrf = randomBytes(32).toString("base64url");
   const expires = new Date(Date.now() + SESSION_MS).toISOString();
-  await db()`
-    insert into owner_sessions (id_hash, owner_id, csrf_hash, expires_at)
-    values (${sha256Hex(sessionId)}, ${owner.id}, ${sha256Hex(csrf)}, ${expires})
-  `;
+  const previous = readCookie(req.headers.get("cookie"), SESSION_COOKIE);
+  await db().begin(async (tx) => {
+    // A new sign-in replaces the session this browser presented, and clears this owner's expired rows.
+    if (previous) await tx`delete from owner_sessions where id_hash = ${sha256Hex(previous)}`;
+    await tx`delete from owner_sessions where owner_id = ${owner.id} and expires_at <= now()`;
+    await tx`
+      insert into owner_sessions (id_hash, owner_id, csrf_hash, expires_at)
+      values (${sha256Hex(sessionId)}, ${owner.id}, ${sha256Hex(csrf)}, ${expires})
+    `;
+  });
   return jsonWithCookies({ ok: true }, 200, sessionSetCookies(sessionId, csrf));
 }
 

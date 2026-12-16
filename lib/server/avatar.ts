@@ -4,38 +4,37 @@ import { HttpError } from "../http-error";
 
 export type AvatarSet = Record<AvatarSize, Buffer>;
 
+/** A 2 MB file can still declare a huge canvas. Refuse more than 64 megapixels before decoding. */
+export const AVATAR_MAX_PIXELS = 8192 * 8192;
+
+const INVALID = "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.";
+
 export async function processAvatar(input: Buffer): Promise<AvatarSet> {
-  if (input.length === 0 || input.length > LIMITS.avatarBytes) {
-    throw new HttpError(
-      400,
-      "validation",
-      "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.",
-    );
-  }
+  if (input.length > LIMITS.avatarBytes) throw new HttpError(413, "payload_too_large", INVALID);
+  if (input.length === 0) throw new HttpError(400, "validation", INVALID);
+  const options = { failOn: "error" as const, limitInputPixels: AVATAR_MAX_PIXELS };
   let format: string | undefined;
   try {
-    format = (await sharp(input, { failOn: "error" }).metadata()).format;
+    const meta = await sharp(input, options).metadata();
+    format = meta.format;
+    if (!meta.width || !meta.height || meta.width * meta.height > AVATAR_MAX_PIXELS) format = undefined;
   } catch {
-    throw new HttpError(
-      400,
-      "validation",
-      "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.",
-    );
+    throw new HttpError(400, "validation", INVALID);
   }
   if (!format || !["png", "jpeg", "webp"].includes(format)) {
-    throw new HttpError(
-      400,
-      "validation",
-      "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.",
-    );
+    throw new HttpError(400, "validation", INVALID);
   }
   const out = {} as AvatarSet;
-  for (const size of AVATAR_SIZES) {
-    out[size] = await sharp(input)
-      .rotate()
-      .resize(size, size, { fit: "cover", position: "centre" })
-      .webp({ quality: 82 })
-      .toBuffer();
+  try {
+    for (const size of AVATAR_SIZES) {
+      out[size] = await sharp(input, options)
+        .rotate()
+        .resize(size, size, { fit: "cover", position: "centre" })
+        .webp({ quality: 82 })
+        .toBuffer();
+    }
+  } catch {
+    throw new HttpError(400, "validation", INVALID);
   }
   return out;
 }

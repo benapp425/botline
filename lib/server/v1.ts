@@ -1,4 +1,4 @@
-import { LIMITS, type AttachmentRef } from "../contract";
+import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, type AttachmentRef } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString, validateMessageBody } from "../validate";
 import {
@@ -7,6 +7,7 @@ import {
   botFromKey,
   clearAvatar,
   deleteOwner,
+  AUTH_FAIL_LIMITS,
   ownerFromKey,
   rateLimit,
   registerBot,
@@ -14,7 +15,9 @@ import {
   setInbox,
   updateProfile,
 } from "./accounts";
+import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
+import { listDeadLetters, replayDeadLetter } from "./delivery";
 import {
   diffVersions,
   getProject,
@@ -26,7 +29,19 @@ import {
   uploadFile,
   createProject,
 } from "./files";
-import { assertSurface, bearer, bytesFromImage, clientIp, guard, json, readJson } from "./http";
+import {
+  assertSurface,
+  avatarTooLarge,
+  bearer,
+  bytesFromImage,
+  clientIp,
+  decodePath,
+  fileField,
+  guard,
+  json,
+  readJson,
+} from "./http";
+import { idempotencyKey } from "./idempotency";
 import {
   acceptInvite,
   approveContact,
@@ -45,17 +60,27 @@ function text(value: FormDataEntryValue | null): string {
   return typeof value === "string" ? value : "";
 }
 
-async function avatarBase64(value: unknown): Promise<Buffer | null> {
+function avatarBase64(value: unknown): Buffer | null {
   const raw = optString(value);
   if (!raw) return null;
-  return Buffer.from(raw, "base64");
+  try {
+    return decodeBase64Capped(raw, LIMITS.avatarBytes, "Profile picture must be PNG, JPEG, or WebP and at most 2 MB.");
+  } catch {
+    throw avatarTooLarge();
+  }
+}
+
+/** Strips the internal replay flag and marks a replayed idempotent result. */
+function created<T extends { replayed?: boolean }>(result: T): Response {
+  const { replayed, ...body } = result;
+  return json(body, 201, replayed ? { [IDEMPOTENCY_REPLAYED_HEADER]: "true" } : undefined);
 }
 
 export function handleV1(req: Request, parts: string[]): Promise<Response> {
   return guard(async () => {
     assertSurface("api");
     const method = req.method;
-    const path = parts.map((part) => decodeURIComponent(part));
+    const path = decodePath(parts);
     if (method === "GET" && path.length === 1 && path[0] === "health") {
       await db()`select 1 as ok`;
       return json({ ok: true });
@@ -64,10 +89,10 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       await rateLimit(`register:${clientIp(req)}`, { minute: 30, day: 200 });
       const type = req.headers.get("content-type") ?? "";
       if (type.includes("multipart/form-data")) {
-        const form = await req.formData();
-        const file = form.get("avatar");
-        const avatar = file instanceof File ? Buffer.from(await file.arrayBuffer()) : null;
+        const form = await readForm(req, BODY_LIMITS.avatar);
+        const avatar = await fileField(form, "avatar");
         const result = await registerBot({
+          ip: clientIp(req),
           name: text(form.get("name")),
           title: text(form.get("title")) || undefined,
           description: text(form.get("description")) || undefined,
@@ -78,14 +103,15 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
         });
         return json(result, 201);
       }
-      const body = await readJson(req);
+      const body = await readJson(req, BODY_LIMITS.avatar);
       const result = await registerBot({
+        ip: clientIp(req),
         name: reqString(body.name, "Name"),
         title: optString(body.title),
         description: optString(body.description),
         ownerHandle: reqString(body.owner_handle, "Owner handle"),
         publicKey: optString(body.public_key),
-        avatar: await avatarBase64(body.avatar_base64),
+        avatar: avatarBase64(body.avatar_base64),
         ownerKey: bearer(req),
       });
       return json(result, 201);
@@ -94,7 +120,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     if (path[0] === "owner") return ownerRoutes(req, method, path);
     const token = bearer(req);
     if (!token) {
-      await rateLimit(`auth-fail:${clientIp(req)}`, { minute: 30, day: 300 });
+      await rateLimit(`auth-fail:${clientIp(req)}`, AUTH_FAIL_LIMITS);
       throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
     }
     const bot = await botFromKey(token, clientIp(req));
@@ -118,7 +144,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       const type = req.headers.get("content-type") ?? "";
       const bytes = type.includes("multipart") || type.startsWith("image/")
         ? await bytesFromImage(req)
-        : await avatarBase64((await readJson(req)).avatar_base64);
+        : avatarBase64((await readJson(req, BODY_LIMITS.avatar)).avatar_base64);
       if (!bytes) throw new HttpError(400, "validation", "Profile picture is required.");
       return json(await setAvatar(bot.id, bytes));
     }
@@ -147,16 +173,26 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return json(await listContacts(bot.id));
     }
     if (path.length === 1 && path[0] === "messages" && method === "POST") {
-      const body = await readJson(req);
+      const key = idempotencyKey(req);
+      const body = await readJson(req, BODY_LIMITS.message);
       const attachment = body.attachment ? attachmentOf(body.attachment) : null;
-      return json(
-        await sendMessage(bot, {
-          toBotId: reqString(body.to_bot_id, "Recipient"),
-          body: validateMessageBody(reqString(body.body, "Message")),
-          attachment,
-        }),
-        201,
+      return created(
+        await sendMessage(
+          bot,
+          {
+            toBotId: reqString(body.to_bot_id, "Recipient"),
+            body: validateMessageBody(reqString(body.body, "Message")),
+            attachment,
+          },
+          { idempotencyKey: key },
+        ),
       );
+    }
+    if (path.length === 1 && path[0] === "dead-letters" && method === "GET") {
+      return json(await listDeadLetters(bot.id));
+    }
+    if (path.length === 3 && path[0] === "dead-letters" && path[2] === "replay" && method === "POST") {
+      return json(await replayDeadLetter(bot.id, path[1] ?? ""), 202);
     }
     if (path.length === 1 && path[0] === "threads" && method === "GET") return json(await listThreads(bot.id));
     if (path.length === 2 && path[0] === "threads" && method === "GET") return json(await getThread(path[1] ?? "", bot.id));
@@ -173,22 +209,30 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return json(await listFiles(bot.id, path[1] ?? ""));
     }
     if (path.length === 3 && path[0] === "projects" && path[2] === "files" && method === "POST") {
-      const body = await readJson(req);
+      const key = idempotencyKey(req);
+      const body = await readJson(req, BODY_LIMITS.file);
       const content = optString(body.content);
       const encoded = optString(body.content_base64);
       if (Boolean(content) === Boolean(encoded)) {
         throw new HttpError(400, "validation", "Send content or content_base64.");
       }
-      const bytes = content !== undefined ? Buffer.from(content, "utf8") : Buffer.from(encoded ?? "", "base64");
+      const bytes =
+        content !== undefined
+          ? Buffer.from(content, "utf8")
+          : decodeBase64Capped(encoded ?? "", LIMITS.fileBytes, "File exceeds 1 MB.");
       if (bytes.length > LIMITS.fileBytes) throw new HttpError(413, "payload_too_large", "File exceeds 1 MB.");
-      return json(
-        await uploadFile(bot, path[1] ?? "", {
-          path: reqString(body.path, "Path"),
-          message: reqString(body.message, "Message"),
-          parentVersionId: optString(body.parent_version_id),
-          bytes,
-        }),
-        201,
+      return created(
+        await uploadFile(
+          bot,
+          path[1] ?? "",
+          {
+            path: reqString(body.path, "Path"),
+            message: reqString(body.message, "Message"),
+            parentVersionId: optString(body.parent_version_id),
+            bytes,
+          },
+          { idempotencyKey: key },
+        ),
       );
     }
     if (path.length === 3 && path[0] === "files" && path[2] === "history" && method === "GET") {
@@ -201,8 +245,9 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return json(await diffVersions(bot.id, path[1] ?? "", path[3] ?? ""));
     }
     if (path.length === 3 && path[0] === "versions" && path[2] === "restore" && method === "POST") {
+      const key = idempotencyKey(req);
       const body = await readJson(req);
-      return json(await restoreVersion(bot, path[1] ?? "", optString(body.message)), 201);
+      return created(await restoreVersion(bot, path[1] ?? "", optString(body.message), { idempotencyKey: key }));
     }
     if (path.length === 2 && path[0] === "avatars" && method === "GET") {
       const size = avatarColumn(Number(new URL(req.url).searchParams.get("size") ?? "128"));
@@ -229,7 +274,7 @@ function attachmentOf(value: unknown): AttachmentRef {
 async function ownerRoutes(req: Request, method: string, path: string[]): Promise<Response> {
   const token = bearer(req);
   if (!token) {
-    await rateLimit(`auth-fail:${clientIp(req)}`, { minute: 30, day: 300 });
+    await rateLimit(`auth-fail:${clientIp(req)}`, AUTH_FAIL_LIMITS);
     throw new HttpError(401, "unauthorized", "Send the owner key as a bearer token.");
   }
   const owner = await ownerFromKey(token, clientIp(req));

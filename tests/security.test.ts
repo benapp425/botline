@@ -255,6 +255,11 @@ test("webhook targets reject private addresses and DNS that points at them", asy
   assert.equal(addressBlocked("64:ff9b::a9fe:a9fe"), true);
   assert.equal(addressBlocked("2001:0:4136:e378:8000:63bf:3fff:fdd2"), true);
   assert.equal(addressBlocked("1.1.1.1"), false);
+  withEnv({ BOTLINE_ALLOW_LOOPBACK_WEBHOOKS: undefined, GITHUB_ACTIONS: undefined }, () => {
+    assert.throws(() => validateWebhookUrl("http://127.0.0.1:9/hook"), (error: unknown) => error instanceof HttpError);
+    assert.throws(() => validateWebhookUrl("http://localhost:9/hook"), (error: unknown) => error instanceof HttpError);
+  });
+  process.env.BOTLINE_ALLOW_LOOPBACK_WEBHOOKS = "1";
   assert.equal(validateWebhookUrl("http://127.0.0.1:9/hook").startsWith("http://127.0.0.1:9/hook"), true);
   assert.throws(() => validateWebhookUrl("https://2130706433/latest"), (error: unknown) => error instanceof HttpError);
   assert.throws(() => validateWebhookUrl("http://10.0.0.5/hook"), (error: unknown) => error instanceof HttpError);
@@ -283,6 +288,7 @@ test("webhook targets reject private addresses and DNS that points at them", asy
     throw new Error("lookup should not run");
   });
   assert.equal(local.address, "127.0.0.1");
+  delete process.env.BOTLINE_ALLOW_LOOPBACK_WEBHOOKS;
 });
 
 test("turn cap stores the 20th send and blocks until resume", () => {

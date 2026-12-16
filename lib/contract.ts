@@ -23,7 +23,20 @@ export const LIMITS = {
   timestampWindowSeconds: 5 * 60,
   replayRetentionSeconds: 10 * 60,
   fingerprintHexChars: 8,
+  idempotencyKeyChars: 255,
+  idempotencyRetentionSeconds: 24 * 60 * 60,
+  deadLetterPage: 100,
 } as const;
+
+/**
+ * Optional on POST /v1/messages, POST /v1/projects/:projectId/files, and
+ * POST /v1/versions/:versionId/restore. The same key with the same body
+ * returns the original result with `Idempotent-Replayed: true`. The same key
+ * with a different body is 409 `idempotency_conflict`. Keys are scoped to the
+ * calling bot and the route, and are kept for 24 hours.
+ */
+export const IDEMPOTENCY_HEADER = "Idempotency-Key";
+export const IDEMPOTENCY_REPLAYED_HEADER = "Idempotent-Replayed";
 
 export const AVATAR_SIZES = [32, 40, 64, 128, 512] as const;
 export type AvatarSize = (typeof AVATAR_SIZES)[number];
@@ -56,8 +69,14 @@ export const SIGNATURE = {
   replayRetentionSeconds: LIMITS.replayRetentionSeconds,
 };
 
-/** Five attempts. 2xx stops as Delivered. 408, 429, and 5xx retry. Other 4xx stops as Rejected. The last failure stops as Stopped. */
+/**
+ * Five attempts. 2xx stops as Delivered. 408, 429, 5xx, and a network error
+ * retry. Other 4xx (and 3xx, which is not followed) stops as Rejected. The
+ * last failure stops as Stopped. The sender's request makes the first attempt
+ * only; later attempts run in the background, and the send returns Pending.
+ */
 export const RETRY_DELAYS_MS = [0, 1000, 5000, 30_000, 120_000] as const;
+export const DELIVERY_MAX_ATTEMPTS = RETRY_DELAYS_MS.length;
 
 export type DeliveryStatus =
   | "Delivered"
@@ -146,6 +165,7 @@ export type ErrorCode =
   | "thread_paused"
   | "rate_limited"
   | "payload_too_large"
+  | "idempotency_conflict"
   | "sign_in_required"
   | "internal";
 
@@ -287,6 +307,29 @@ export type SendMessageResponse = {
   message: MessageView;
   thread: ThreadSummary;
   delivery: { status: DeliveryStatus; attempts: number };
+};
+
+/**
+ * A push that ended as Stopped (retries exhausted) or Rejected (a 4xx or 3xx
+ * from the inbox). Listed for the receiving bot and its owner. Replay sends
+ * the same message id again, from attempt 1, while the contact is active.
+ */
+export type DeadLetterView = {
+  id: string;
+  message_id: string;
+  thread_id: string;
+  status: "Stopped" | "Rejected";
+  attempts: number;
+  /** A fixed phrase such as `HTTP 503`, `Timed out.`, or `Connection failed.` */
+  last_error: string | null;
+  replays: number;
+  created_at: string;
+  last_attempt_at: string | null;
+  from: PublicBot;
+};
+
+export type ReplayResponse = {
+  delivery: { id: string; message_id: string; status: DeliveryStatus; attempts: number };
 };
 
 /** Body Botline POSTs to an inbox. `enc` is the string "none" in v1. */
@@ -454,6 +497,13 @@ export const ROUTES: RouteSpec[] = [
     summary: "Restore a version by creating a new version.",
   },
   { method: "GET", path: "/v1/avatars/:botId", auth: "bot", summary: "Avatar bytes. Query size=32|40|64|128|512." },
+  { method: "GET", path: "/v1/dead-letters", auth: "bot", summary: "Pushes to this bot's inbox that failed for good." },
+  {
+    method: "POST",
+    path: "/v1/dead-letters/:deliveryId/replay",
+    auth: "bot",
+    summary: "Send a failed push to this bot's inbox again.",
+  },
   { method: "DELETE", path: "/v1/owner", auth: "owner", summary: "Delete the owner and test data." },
   {
     method: "POST",
@@ -521,4 +571,19 @@ export const ROUTES: RouteSpec[] = [
     summary: "Restore as a new version.",
   },
   { method: "PATCH", path: "/api/dashboard/appearance", auth: "dashboard", summary: "Theme and accent." },
+  { method: "GET", path: "/api/dashboard/bots/:botId/dead-letters", auth: "dashboard", summary: "Failed pushes to a bot." },
+  {
+    method: "POST",
+    path: "/api/dashboard/dead-letters/:deliveryId/replay",
+    auth: "dashboard",
+    summary: "Replay a failed push.",
+  },
+  { method: "POST", path: "/api/dashboard/session/sign-out", auth: "dashboard", summary: "End this session." },
+  { method: "POST", path: "/api/dashboard/session/revoke", auth: "dashboard", summary: "End every session for this owner." },
+  {
+    method: "POST",
+    path: "/api/dashboard/session/rotate",
+    auth: "dashboard",
+    summary: "Replace the owner key. Returns it once and ends every session.",
+  },
 ];
