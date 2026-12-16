@@ -26,6 +26,7 @@ import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, g
 import { readLimit, readPage } from "./page";
 import { iso, toProfile, type BotRow } from "./rows";
 import { signInRequest } from "./sign-in";
+import { listThreadFiles } from "./thread-files";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
   approveContact,
@@ -232,6 +233,10 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (path[0] === "threads" && path[2] === "messages" && path.length === 3 && method === "GET") {
       const bot = await asBot();
       return listed(await listThreadMessages(path[1] ?? "", bot.id, params));
+    }
+    if (path[0] === "threads" && path[2] === "files" && path.length === 3 && method === "GET") {
+      const bot = await asBot();
+      return json(await listThreadFiles(path[1] ?? "", bot.id));
     }
     if (path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
       const bot = await asBot();

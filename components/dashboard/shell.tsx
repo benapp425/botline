@@ -3,12 +3,14 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
+import type { ThreadFileShare } from "@/lib/contract";
 import { Avatar } from "@/components/avatar";
 import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
 import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
 import { depthOf, isRoot, mobilePane, parseDash, sectionOf, SETTINGS_SECTIONS, type DashRoute, type Section } from "@/components/dashboard/route";
 import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
 import { statusDotClass } from "@/components/dashboard/status-dot";
+import { ThreadFiles, type Jump } from "@/components/dashboard/thread-files";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { Icon, type IconName } from "@/components/icons";
 import { BotId } from "@/components/kit";
@@ -199,15 +201,21 @@ function isShown(el: Element | null): boolean {
   return el.getClientRects().length > 0;
 }
 
+/** What the right side pane of a thread shows: its Info or its Files. */
+type Side = "info" | "files";
+
 function Frame({
   path,
   revoke,
   info,
+  files,
   overlay,
 }: {
   path: string[];
   revoke: string | null;
   info: boolean;
+  /** Null: not asked for. "": the Files list. A file id: that file, opened in the panel. */
+  files: string | null;
   overlay: "owner-key" | null;
 }) {
   const route = parseDash(path);
@@ -216,7 +224,12 @@ function Frame({
   const shellRef = useRef<HTMLDivElement>(null);
   const infoOpener = useRef<HTMLElement | null>(null);
   const pathname = usePathname();
-  const [infoOpen, setInfoOpen] = useState(info);
+  const [side, setSide] = useState<Side | null>(files !== null ? "files" : info ? "info" : null);
+  /* The last side shown stays in the pane while it slides closed. */
+  const [shownSide, setShownSide] = useState<Side>(files !== null ? "files" : "info");
+  const [sideStep, setSideStep] = useState(0);
+  const [jump, setJump] = useState<Jump | null>(null);
+  const infoOpen = side !== null;
   const [dir, setDir] = useState<"forward" | "back" | "none">("none");
   const [step, setStep] = useState(0);
   const prev = useRef<{ path: string; depth: number; pane: string } | null>(null);
@@ -268,33 +281,57 @@ function Frame({
     return () => cancelAnimationFrame(frame);
   }, [pathname]);
 
-  useEffect(() => {
-    if (info) setInfoOpen(true);
-  }, [info]);
+  /* A new route closes the side pane; then ?info or ?files on it opens one (effects run in this order). */
   const infoPath = useRef(pathname);
   useEffect(() => {
     if (infoPath.current === pathname) return;
     infoPath.current = pathname;
-    setInfoOpen(false);
+    setSide(null);
+    setJump(null);
   }, [pathname]);
+  useEffect(() => {
+    if (files !== null) {
+      setSide("files");
+      setShownSide("files");
+    } else if (info) {
+      setSide("info");
+      setShownSide("info");
+    }
+  }, [info, files]);
 
   const closeInfo = useCallback(() => {
-    setInfoOpen(false);
+    setSide(null);
     const opener = infoOpener.current;
     requestAnimationFrame(() => {
       if (opener && isShown(opener)) opener.focus({ preventScroll: true });
       else focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.detail") ?? null);
     });
   }, []);
-  const toggleInfo = useCallback(() => {
-    setInfoOpen((open) => {
-      if (!open) {
-        infoOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-        requestAnimationFrame(() => focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.info") ?? null));
-      }
-      return !open;
-    });
+  /* Opens Info or Files. With the other one open, the pane changes view in place. */
+  const sideRef = useRef(side);
+  sideRef.current = side;
+  const openSide = useCallback((next: Side) => {
+    const open = sideRef.current;
+    if (open === next) return;
+    if (!open) infoOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    else setSideStep((n) => n + 1);
+    setSide(next);
+    setShownSide(next);
+    requestAnimationFrame(() => focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.info") ?? null));
   }, []);
+  const toggleSide = useCallback((next: Side) => (sideRef.current === next ? closeInfo() : openSide(next)), [closeInfo, openSide]);
+
+  /*
+   * Show in Thread: the message that shared a file. At 1280 the Files panel stays
+   * open beside the thread; at 390 it is a pushed view, so it closes first.
+   */
+  const showShare = useCallback(
+    (share: ThreadFileShare) => {
+      if (window.matchMedia("(max-width: 1099px)").matches) setSide(null);
+      setJump((last) => ({ messageId: share.message_id, parentId: share.parent_id, n: (last?.n ?? 0) + 1 }));
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!infoOpen) return;
@@ -318,7 +355,14 @@ function Frame({
     empty = state.threads.length === 0;
     list = <ThreadList activeId={activeThread} />;
     detail = activeThread ? (
-      <ThreadDetail key={activeThread} threadId={activeThread} infoOpen={infoOpen} onToggleInfo={() => (infoOpen ? closeInfo() : toggleInfo())} />
+      <ThreadDetail
+        key={activeThread}
+        threadId={activeThread}
+        side={side}
+        onToggleInfo={() => toggleSide("info")}
+        onToggleFiles={() => toggleSide("files")}
+        jump={jump}
+      />
     ) : empty ? null : (
       <ThreadEmptyDetail />
     );
@@ -376,6 +420,7 @@ function Frame({
       data-pane={pane}
       data-depth={depth}
       data-info={infoOpen ? "open" : "closed"}
+      data-side={shownSide}
       data-section={section}
       data-dir={dir}
       data-route={route.kind}
@@ -412,12 +457,27 @@ function Frame({
       </main>
       <aside
         className="pane info"
-        aria-label="Info"
+        aria-label={shownSide === "files" ? "Files" : "Info"}
         aria-hidden={infoOpen ? undefined : true}
         inert={infoOpen ? undefined : true}
         onScroll={markScrolled}
       >
-        <div className="info-inner">{activeThread ? <ThreadInfo threadId={activeThread} onClose={closeInfo} /> : null}</div>
+        <div className="info-inner">
+          <div className="side-view" key={`${shownSide}-${sideStep}`} data-swap={sideStep > 0 ? "true" : undefined}>
+            {!activeThread ? null : shownSide === "files" ? (
+              <ThreadFiles
+                key={activeThread}
+                threadId={activeThread}
+                open={side === "files"}
+                initialFileId={files || null}
+                onClose={closeInfo}
+                onJump={showShare}
+              />
+            ) : (
+              <ThreadInfo threadId={activeThread} onClose={closeInfo} />
+            )}
+          </div>
+        </div>
       </aside>
       <TabBar section={section} />
       {overlay === "owner-key" ? <OwnerKeyReveal status={load.status} onRetry={load.retry} /> : null}
@@ -430,6 +490,7 @@ export function DashboardClient({
   empty,
   revoke,
   info = false,
+  files = null,
   overlay = null,
   load = "ready",
 }: {
@@ -437,10 +498,11 @@ export function DashboardClient({
   empty: EmptySection;
   revoke: string | null;
   info?: boolean;
+  files?: string | null;
   overlay?: "owner-key" | null;
   load?: LoadStatus;
 }) {
-  const frame = <Frame path={path} revoke={revoke} info={info} overlay={overlay} />;
+  const frame = <Frame path={path} revoke={revoke} info={info} files={files} overlay={overlay} />;
   if (DEMO) {
     return (
       <DemoStoreProvider key={empty ?? "all"} empty={empty} load={load}>

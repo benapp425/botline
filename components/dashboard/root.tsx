@@ -11,7 +11,7 @@ import { DEMO } from "@/ui/mode";
 
 /**
  * Lives in the dashboard layout so the shell persists across navigations.
- * That keeps panes mounted for the 390 push and the info pane slide, and
+ * That keeps panes mounted for the 390 push and the side pane slide, and
  * keeps loaded data while the owner moves between sections.
  *
  * Preview query flags (`empty`, `load`) and the first-run key reveal at
@@ -36,13 +36,15 @@ export function DashboardRoot({ children }: { children: ReactNode }) {
     DEMO && search.has("empty") && (head === "threads" || head === "projects" || head === "contacts") ? head : null;
   const revoke = search.get("revoke");
   const info = search.has("info") && head === "threads" && path.length === 2;
+  /* ?files opens the thread's Files panel; ?files=<file id> opens that file in it. */
+  const files = search.has("files") && head === "threads" && path.length === 2 ? (search.get("files") ?? "") : null;
   const loadParam = search.get("load");
   const load = DEMO && isLoadStatus(loadParam) ? loadParam : "ready";
   return (
     <>
       {children}
       <DashboardBoundary>
-        <DashboardClient path={path} empty={empty} revoke={revoke} info={info} overlay={reveal ? "owner-key" : null} load={load} />
+        <DashboardClient path={path} empty={empty} revoke={revoke} info={info} files={files} overlay={reveal ? "owner-key" : null} load={load} />
       </DashboardBoundary>
     </>
   );

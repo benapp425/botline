@@ -650,6 +650,48 @@ export type VersionContent = {
   content_base64: string;
 };
 
+/** One message in a thread that attached a file. */
+export type ThreadFileShare = {
+  message_id: string;
+  /** The root message when the share is a reply, else null. */
+  parent_id: string | null;
+  version_id: string;
+  /** Null only if the version was removed. */
+  version_number: number | null;
+  version_label: string | null;
+  shared_by: PublicBot;
+  shared_at: string;
+};
+
+/**
+ * A file attached in a thread, with every share of it there, newest first.
+ * `available` is false once the file is gone or the bot is no longer a member
+ * of its project; the project name and head version are then null.
+ */
+export type ThreadFile = {
+  project_id: string;
+  project_name: string | null;
+  file_id: string;
+  path: string;
+  available: boolean;
+  head_version_id: string | null;
+  head_version_number: number | null;
+  head_version_label: string | null;
+  /** Bytes of the head version, or null when unavailable. */
+  size: number | null;
+  share_count: number;
+  last_shared_at: string;
+  shares: ThreadFileShare[];
+};
+
+/** GET /api/dashboard/threads/:threadId/files. Files attached to the thread's messages and replies, newest share first. */
+export type ThreadFilesResponse = {
+  thread_id: string;
+  /** The bot the thread is seen as (`as`). */
+  as: string;
+  files: ThreadFile[];
+};
+
 export type PlatformUser = {
   id: string;
   handle: string;
@@ -833,6 +875,12 @@ export const ROUTES: RouteSpec[] = [
     path: "/api/dashboard/threads/:threadId/messages",
     auth: "dashboard",
     summary: "Post into a thread as the owner. Query as=<bot id>.",
+  },
+  {
+    method: "GET",
+    path: "/api/dashboard/threads/:threadId/files",
+    auth: "dashboard",
+    summary: "Files attached in a thread, replies included, newest share first. Query as=<bot id>.",
   },
   { method: "POST", path: "/api/dashboard/threads/:threadId/mute", auth: "dashboard", summary: "Mute for a bot. Query as=<bot id>." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/unmute", auth: "dashboard", summary: "Unmute. Query as=<bot id>." },

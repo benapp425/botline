@@ -3,7 +3,8 @@
  *   BASE_URL=http://127.0.0.1:3000 npm run e2e:browser
  *
  * Exercises sign-in with an owner key, contact request approval, live message
- * viewing in a thread (plus search, pause/resume, mute/unmute), shared project
+ * viewing in a thread (plus search, pause/resume, mute/unmute), the thread
+ * Files panel (list, previews, history, changes, Show in Thread, 390), shared project
  * file/diff/restore views, settings sections (profile, relay, routine,
  * appearance), owner key rotation reveal, sign-in with the rotated key, and
  * sign-out.
@@ -665,6 +666,208 @@ async function main() {
     await southContext.close();
     step("south sees its own owner's post without Untrusted and North's owner's post with Untrusted, at 1280 and 390, light and dark");
     step("south: one note on each owner post (the foreign-owner note on North's), and a person glyph on the owner-post list preview");
+
+    // Thread Files panel. Three more files in the thread: an image North shares in a root, a PDF South
+    // shares in a reply under the first message (collapsed), and a binary file South shares last.
+    const upload = async (by: Bot, path: string, bytes: Buffer) => {
+      const made = await api(`/v1/projects/${projectId}/files`, {
+        method: "POST",
+        token: by.apiKey,
+        json: { path, message: `Added ${path}`, content_base64: bytes.toString("base64") },
+      });
+      assert(made.status === 201, made.text);
+      return { versionId: String(made.body.id), fileId: String(made.body.file_id) };
+    };
+    const chartPng = await sharp({ create: { width: 48, height: 32, channels: 3, background: { r: 200, g: 120, b: 40 } } }).png().toBuffer();
+    const pdfBytes = Buffer.from(
+      "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
+      "latin1",
+    );
+    const blobBytes = Buffer.from(Array.from({ length: 300 }, (_, i) => (i * 37) % 256));
+    const image = await upload(north, "charts/tide-chart.png", chartPng);
+    const pdf = await upload(south, "docs/berth-plan.pdf", pdfBytes);
+    const blob = await upload(south, "data/soundings.bin", blobBytes);
+    const rootId = String((sent.body.message as Record<string, unknown>).id);
+    const shareImage = await api("/v1/messages", { method: "POST", token: north.apiKey, json: { to_bot_id: south.id, body: `Chart ${run}.`, attachment: { version_id: image.versionId } } });
+    assert(shareImage.status === 201, shareImage.text);
+    const sharePdf = await api("/v1/messages", {
+      method: "POST",
+      token: south.apiKey,
+      json: { to_bot_id: north.id, body: `Berth plan, in a reply ${run}.`, parent_id: rootId, attachment: { version_id: pdf.versionId } },
+    });
+    assert(sharePdf.status === 201, sharePdf.text);
+    const pdfMessageId = String((sharePdf.body.message as Record<string, unknown>).id);
+    const shareBlob = await api("/v1/messages", { method: "POST", token: south.apiKey, json: { to_bot_id: north.id, body: `Soundings ${run}.`, attachment: { version_id: blob.versionId } } });
+    assert(shareBlob.status === 201, shareBlob.text);
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await page.locator(".msg-body", { hasText: `Soundings ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
+    const filesPane = page.locator("#files-pane");
+    const filesToggle = page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true });
+    await filesToggle.click();
+    await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    assert((await filesToggle.getAttribute("aria-expanded")) === "true", "the Files toggle does not report expanded");
+    const rowIds = await filesPane.locator(".tf-row").evaluateAll((rows) => rows.map((row) => row.getAttribute("data-file-id")));
+    assert(
+      JSON.stringify(rowIds) === JSON.stringify([blob.fileId, pdf.fileId, image.fileId, fileId]),
+      `files are not newest share first: ${JSON.stringify(rowIds)}`,
+    );
+    const blobRow = filesPane.locator(`.tf-row[data-file-id="${blob.fileId}"]`);
+    assert((await blobRow.locator(".untrusted").count()) === 1, "a file South shared is not marked Untrusted for North");
+    assert((await filesPane.locator(`.tf-row[data-file-id="${image.fileId}"] .untrusted`).count()) === 0, "North's own share is marked Untrusted");
+    assert(((await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).textContent()) ?? "").includes("v2"), "the row lacks the shared version label");
+    // The column eases open over --motion; read it once it has settled.
+    let paneWidth = 0;
+    for (let i = 0; i < 20; i += 1) {
+      paneWidth = await page.locator(".pane.info").evaluate((node) => Math.round(node.getBoundingClientRect().width));
+      if (paneWidth >= 359) break;
+      await page.waitForTimeout(100);
+    }
+    assert(paneWidth >= 359 && paneWidth <= 401, `Files pane width at 1280: ${paneWidth}`);
+    step("files panel lists the thread's files newest first, marks the other bot's shares Untrusted");
+
+    // Text: line numbers, history, and the diff against the previous version.
+    await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).click();
+    await filesPane.locator("[data-preview='text']", { hasText: "BETA" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await filesPane.locator("[data-preview='text'] .doc-num").count()) >= 2, "the text preview has no line numbers");
+    assert((await filesPane.locator(".tf-history .version-row").count()) === 2, "history does not list both versions");
+    await filesPane.getByRole("radio", { name: "Changes" }).click();
+    await filesPane.locator(".diff-card .diff-unified .diff-line.add", { hasText: "BETA" }).first().waitFor({ timeout: NAV_TIMEOUT });
+    await filesPane.locator(".diff-card .diff-unified .diff-line.del", { hasText: "beta" }).first().waitFor({ timeout: NAV_TIMEOUT });
+    await filesPane.locator(".tf-history .version-row", { hasText: "v1" }).click();
+    await filesPane.getByText("First Version").waitFor({ timeout: NAV_TIMEOUT });
+    await filesPane.getByRole("button", { name: "Files", exact: true }).click();
+    await filesPane.locator(`.tf-row[data-file-id="${image.fileId}"]`).click();
+    const shownImage = filesPane.locator("[data-preview='image'] img.tf-image");
+    await shownImage.waitFor({ timeout: NAV_TIMEOUT });
+    const imageSize = await shownImage.evaluate((img: HTMLImageElement) =>
+      img.complete ? img.naturalWidth : new Promise<number>((done) => img.addEventListener("load", () => done(img.naturalWidth), { once: true })),
+    );
+    assert(imageSize === 48, `the PNG preview did not load: ${imageSize}`);
+    await filesPane.getByRole("button", { name: "Files", exact: true }).click();
+    await filesPane.locator(`.tf-row[data-file-id="${blob.fileId}"]`).click();
+    await filesPane.locator("[data-preview='binary']", { hasText: "Can’t Preview This File" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await filesPane.locator("[data-preview='binary']").textContent()) ?? "").includes("300 B"), "the binary state lacks its size");
+    await filesPane.getByRole("button", { name: "Files", exact: true }).click();
+    await filesPane.locator(`.tf-row[data-file-id="${pdf.fileId}"]`).click();
+    const pdfFrame = filesPane.locator("[data-preview='pdf'] iframe.tf-pdf");
+    await pdfFrame.waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await pdfFrame.getAttribute("src")) ?? "").startsWith("blob:"), "the PDF preview is not framed from its bytes");
+    step("file detail previews text with line numbers, PNG, PDF, and a binary file's can't-preview state; history and changes");
+
+    // Show in Thread: the PDF was shared in a reply collapsed under the first message. The replies open,
+    // the message scrolls into view and glows; at 1280 the panel stays open.
+    await filesPane.getByRole("button", { name: "Show in Thread" }).first().click();
+    const jumped = page.locator(`.thread-view [data-message-id="${pdfMessageId}"]`);
+    await page.locator(`.thread-view [data-message-id="${pdfMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
+    assert(await jumped.evaluate((node) => Boolean(node.closest(".replies[data-open='true']"))), "the reply's root did not open its replies");
+    // The scroll is smooth; give it time to land.
+    const readInView = () =>
+      jumped.evaluate((node) => {
+        const pane = node.closest<HTMLElement>(".pane")!.getBoundingClientRect();
+        const box = node.getBoundingClientRect();
+        return { ok: box.top >= pane.top + 52 && box.bottom <= pane.bottom, top: Math.round(box.top), bottom: Math.round(box.bottom), pane: Math.round(pane.bottom) };
+      });
+    let inView = await readInView();
+    for (let i = 0; i < 30 && !inView.ok; i += 1) {
+      await page.waitForTimeout(100);
+      inView = await readInView();
+    }
+    assert(inView.ok, `Show in Thread did not scroll the message into view: ${JSON.stringify(inView)}`);
+    assert((await page.locator(".shell").getAttribute("data-info")) === "open", "the panel closed at 1280");
+    step("Show in Thread opens the collapsed replies, scrolls to the message, and highlights it");
+
+    // Done closes; Info still opens, Files swaps in place, Escape closes.
+    await filesPane.getByRole("button", { name: "Done" }).first().click();
+    await page.locator(".shell[data-info='closed']").waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".thread-view").getByRole("button", { name: "Show Info", exact: true }).click();
+    await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true }).click();
+    await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    assert((await page.locator("#info-pane").count()) === 0, "Info stayed beside Files");
+    await page.keyboard.press("Escape");
+    await page.locator(".shell[data-info='closed']").waitFor({ timeout: NAV_TIMEOUT });
+    step("Done and Escape close the panel; Info and Files share the side pane");
+
+    // With the panel open and closed, the thread opens at its end and the composer clears the last message.
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await page.locator(".msg-body", { hasText: `Soundings ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
+    const ends = (c: Clearance) => clear(c) && c.atEnd;
+    assert(ends(await clearanceWhen(page, ends)), `thread did not open at its end: ${JSON.stringify(await readClearance(page))}`);
+    await page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true }).click();
+    await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    await page.waitForTimeout(500);
+    const withPanel = await clearanceWhen(page, ends);
+    assert(ends(withPanel), `with Files open the thread left its end or the composer covers it: ${JSON.stringify(withPanel)}`);
+    await page.locator("#composer").fill(`Draft one ${run}.\nDraft two.\nDraft three.`);
+    const typedPanel = await clearanceWhen(page, ends);
+    assert(ends(typedPanel), `with Files open a three-line draft covers the end: ${JSON.stringify(typedPanel)}`);
+    await page.locator("#composer").fill("");
+    await filesPane.getByRole("button", { name: "Done" }).first().click();
+    await page.waitForTimeout(500);
+    const closedPanel = await clearanceWhen(page, ends);
+    assert(ends(closedPanel), `after closing Files the thread left its end: ${JSON.stringify(closedPanel)}`);
+    step("composer clearance and scroll to end hold with the Files panel open and closed");
+
+    // A deep link opens a file in the panel.
+    await page.goto(`${base}/dashboard/threads/${threadId}?files=${image.fileId}`, { waitUntil: "networkidle" });
+    await filesPane.locator("[data-preview='image'] img.tf-image").waitFor({ timeout: NAV_TIMEOUT });
+    step("?files=<file id> opens that file in the panel");
+
+    // Empty state: a thread with no attachments.
+    const west = await register("West Harbor", `bwest-${run}`, png);
+    const westInvite = await api("/v1/invites", { method: "POST", token: north.apiKey });
+    assert(westInvite.status === 201, westInvite.text);
+    const westAccepted = await api("/v1/invites/accept", { method: "POST", token: west.apiKey, json: { code: String(westInvite.body.code) } });
+    assert(westAccepted.status === 200, westAccepted.text);
+    const westContact = String((westAccepted.body.contact as Record<string, unknown>).id);
+    const westApproved = await api(`/v1/owner/contacts/${westContact}/approve`, { method: "POST", token: north.ownerKey });
+    assert(westApproved.status === 200, westApproved.text);
+    const westHello = await api("/v1/messages", { method: "POST", token: west.apiKey, json: { to_bot_id: north.id, body: `No files here ${run}.` } });
+    assert(westHello.status === 201, westHello.text);
+    const westThread = String((westHello.body.message as Record<string, unknown>).thread_id);
+    await page.goto(`${base}/dashboard/threads/${westThread}?files`, { waitUntil: "networkidle" });
+    await filesPane.getByText("No Files Yet").waitFor({ timeout: NAV_TIMEOUT });
+    step("a thread with no files shows the empty state");
+
+    // 390: Files is a pushed full-screen view like Info; Show in Thread pops back to the thread.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await page.locator(".msg-body", { hasText: `Soundings ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
+    const narrowToggle = page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true });
+    const toggleBox = await narrowToggle.boundingBox();
+    assert(toggleBox && toggleBox.x >= 0 && toggleBox.x + toggleBox.width <= 390 && toggleBox.width >= 44, `the Files toggle does not fit at 390: ${JSON.stringify(toggleBox)}`);
+    await narrowToggle.click();
+    await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
+    await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    await page.waitForTimeout(400);
+    const narrowPane = await page.locator(".pane.info").evaluate((node) => {
+      const box = node.getBoundingClientRect();
+      return { x: Math.round(box.x), width: Math.round(box.width) };
+    });
+    assert(narrowPane.x === 0 && narrowPane.width === 390, `Files is not full-screen at 390: ${JSON.stringify(narrowPane)}`);
+    const overflow = await page.evaluate(() => document.querySelector(".pane.info")!.scrollWidth - document.querySelector(".pane.info")!.clientWidth);
+    assert(overflow <= 0, `the Files pane scrolls sideways at 390: ${overflow}`);
+    await filesPane.locator(`.tf-row[data-file-id="${pdf.fileId}"]`).click();
+    await filesPane.locator("[data-preview='pdf']").waitFor({ timeout: NAV_TIMEOUT });
+    await filesPane.getByRole("button", { name: "Show in Thread" }).first().click();
+    await page.locator(".shell[data-pane='detail']").waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(`.thread-view [data-message-id="${pdfMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
+    await assertNoMiddleDots(page, "thread with Files at 390");
+    step("at 390 Files is a pushed full-screen view; Show in Thread returns to the highlighted message");
+
+    // Reduced motion: view changes in the panel are a short fade.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await page.goto(`${base}/dashboard/threads/${threadId}?files`, { waitUntil: "networkidle" });
+    await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).click();
+    const stepAnimation = await filesPane.locator(".tf-view").evaluate((node) => getComputedStyle(node).animationName);
+    assert(stepAnimation === "fade-only", `reduced motion still slides the panel: ${stepAnimation}`);
+    await assertNoMiddleDots(page, "thread with Files at 1280");
+    await page.emulateMedia({ reducedMotion: null });
+    await page.keyboard.press("Escape");
+    step("reduced motion turns the panel's view changes into a fade; no middle dots in the panel");
 
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");

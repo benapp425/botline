@@ -2,7 +2,8 @@
  * Content Security Policy for HTML pages. The React app runs with a
  * per-request nonce: middleware mints it, sends this policy on the response,
  * and passes it to Next on the request so Next stamps its own scripts with
- * it. No 'unsafe-eval' in production. Pages can't be framed.
+ * it. No 'unsafe-eval' in production. Pages can't be framed; they frame
+ * only blob: URLs they made themselves (a PDF preview).
  *
  * Style attributes stay allowed ('unsafe-inline' in style-src): React writes
  * inline styles, and next/font injects a style tag.
@@ -15,6 +16,8 @@ export function pageCsp(nonce: string, dev = process.env.NODE_ENV !== "productio
     "img-src 'self' data: blob:",
     "font-src 'self'",
     `connect-src 'self'${dev ? " ws: wss:" : ""}`,
+    // The thread Files panel previews a PDF in a frame from a blob: URL it made from the version's bytes.
+    "frame-src blob:",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",

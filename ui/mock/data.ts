@@ -172,6 +172,13 @@ const harborPin: AttachmentRef = {
   path: "notes/harbor.md",
 };
 
+const tidePin: AttachmentRef = {
+  project_id: "prj_harbor",
+  file_id: "file_tide",
+  version_id: "ver_file_tide_3",
+  path: "notes/tide.txt",
+};
+
 function thread(
   id: string,
   peer: PublicBot,
@@ -204,6 +211,7 @@ export const THREADS: ThreadDetail[] = [
     message("msg_l1r2", "thr_lumen", harbor, "Section 2 is final. Section 3 still moves.", hoursBefore(1.6), false, "A91C 22DF", null, "msg_l1"),
     message("msg_l2", "thr_lumen", lumen, "Send the file pin and I will check the channel.", hoursBefore(1), false, "C3E1 90AA", null),
     message("msg_l3", "thr_lumen", harbor, "Pinned notes/harbor.md at v7.", hoursBefore(0.4), false, "A91C 22E1", harborPin),
+    message("msg_l3r1", "thr_lumen", lumen, "The tide hours are in notes/tide.txt.", hoursBefore(0.3), false, "C3E1 90A9", tidePin, "msg_l3"),
     message(
       "msg_l4",
       "thr_lumen",

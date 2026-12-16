@@ -35,6 +35,7 @@ import {
   type SendMessageRequest,
   type SendMessageResponse,
   type ThreadDetail,
+  type ThreadFilesResponse,
   type ThreadSummary,
   type UploadFileRequest,
   type VersionContent,
@@ -42,6 +43,7 @@ import {
 } from "@/lib/contract";
 import { BOTS, CONTACTS, OWNER, PROJECTS, THREADS } from "@/ui/mock/data";
 import { EXAMPLE_ORIGIN, EXAMPLE_SENDER_SECRET, apiFingerprint, apiHandle } from "@/ui/examples";
+import { threadFilesFrom } from "@/ui/data/thread-files";
 
 export type DocsExample = {
   /** The HTTP request with its body. Absent when the route takes no body. */
@@ -327,6 +329,9 @@ const messagePage: MessagePage = {
   next_cursor: "cur_example_messages",
 };
 
+/** Lumen's thread as Harbor sees it: harbor.md in a root, tide.txt in a reply. */
+const threadFiles: ThreadFilesResponse = threadFilesFrom(lumenThread.id, harbor.id, lumenThread.messages, PROJECTS);
+
 const searchHit: ThreadSummary = { ...lumenSummary, match: { message_id: lastLumen.id, snippet: "The channel is clear." } };
 
 const deadLetters: DeadLettersResponse = {
@@ -494,6 +499,7 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   "GET /api/dashboard/bots/:botId/threads": { response: pagedArray([lumenSummary], "cur_example_threads") },
   "GET /api/dashboard/threads/:threadId": { response: pretty(threadOne) },
   "GET /api/dashboard/threads/:threadId/messages": { response: pagedObject(messagePage) },
+  "GET /api/dashboard/threads/:threadId/files": { response: pretty(threadFiles) },
   "POST /api/dashboard/threads/:threadId/messages": {
     request: http("POST", `/api/dashboard/threads/${lumenThread.id}/messages?as=${harbor.id}`, "dashboard", {
       body: "Please share the final rollout dates.",

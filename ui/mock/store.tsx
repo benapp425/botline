@@ -13,6 +13,7 @@ import { LoadProvider, type LoadStatus } from "@/ui/data/load";
 import { StoreContext, type Action, type ActionError, type Contact, type DashState, type InboxInput, type ProfileInput, type Project, type SearchHit, type Store, type Thread, type Version } from "@/ui/data/store";
 import { BOTS, CONTACTS, OWNER, OWNER_BOT_ID, OWNER_KEY_META, PROJECTS, ROTATED_LAST4, THREADS, type MockFile } from "@/ui/mock/data";
 import { CLOCK } from "@/ui/format";
+import { threadFilesFrom, utf8Base64 } from "@/ui/data/thread-files";
 import { ownerKeyForCopy } from "@/ui/mock/owner-key";
 
 export type EmptySection = "threads" | "projects" | "contacts" | null;
@@ -289,6 +290,31 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
       },
       loadEarlier: async () => undefined,
       loadReplies: async () => undefined,
+      threadFiles: async (threadId: string) => {
+        const thread = state.threads.find((item) => item.id === threadId);
+        if (!thread) throw { message: "Thread not found." };
+        return threadFilesFrom(thread.id, thread.as, thread.messages, state.projects);
+      },
+      threadFileHistory: async (_threadId: string, fileId: string) => {
+        const file = state.projects.flatMap((project) => project.files).find((item) => item.id === fileId);
+        if (!file?.versions) throw { message: "File not found." };
+        return file.versions.map((item) => {
+          const { text: _text, binary: _binary, ...record } = item;
+          void _text;
+          void _binary;
+          return record;
+        });
+      },
+      threadVersion: async (_threadId: string, versionId: string) => {
+        const version = state.projects
+          .flatMap((project) => project.files)
+          .flatMap((file) => file.versions ?? [])
+          .find((item) => item.id === versionId);
+        if (!version) throw { message: "Version not found." };
+        const { text, binary: _binary, ...record } = version;
+        void _binary;
+        return { version: record, text: text ?? "", binary: false, content_base64: utf8Base64(text ?? "") };
+      },
       search: async (q: string): Promise<SearchHit[]> => {
         const needle = q.trim().toLocaleLowerCase();
         return state.threads
