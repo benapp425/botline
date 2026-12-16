@@ -1110,6 +1110,11 @@
 .lp-vh-row.is-selected {
   background: var(--selected);
 }
+[data-theme="light"] .lp-vh-row.is-selected { --ink-2-sel: #625f59; }
+@media (prefers-color-scheme: light) {
+  [data-theme="system"] .lp-vh-row.is-selected { --ink-2-sel: #625f59; }
+}
+.lp-vh-row.is-selected :is(.lp-vh-when, .lp-vh-note) { color: var(--ink-2-sel, var(--ink-2)); }
 
 .lp-vh-dot {
   position: relative;

@@ -612,6 +612,20 @@ code { font-family: var(--font-mono); }
   --paused: color-mix(in srgb, var(--paused) 85%, var(--ink));
 }
 .row:focus-visible { outline-offset: -2px; border-radius: 10px; }
+/* Design (Dec 16): in light mode, secondary text on the selected fill rgb(225, 232, 225) measured 4.45:1.
+   Selected rows expose --ink-2-sel (#625F59 in light, 5.1:1); elsewhere it is the normal ink-2. Dark is unchanged. */
+:root { --ink-2-sel: var(--ink-2); }
+[data-theme="light"] .row[aria-current="true"],
+[data-theme="light"] .row[data-default="true"],
+[data-theme="light"] .version-row[aria-current="true"] { --ink-2-sel: #625f59; }
+@media (prefers-color-scheme: light) {
+  [data-theme="system"] .row[aria-current="true"],
+  [data-theme="system"] .row[data-default="true"],
+  [data-theme="system"] .version-row[aria-current="true"] { --ink-2-sel: #625f59; }
+}
+.row[aria-current="true"] :is(.row-preview, .row-time, .turn-cap, .bot-id, .state-active, .state-muted, .muted),
+.row[data-default="true"] :is(.row-preview, .row-time, .turn-cap, .bot-id, .state-active, .state-muted, .muted),
+.version-row[aria-current="true"] :is(.row-preview, .row-time, .version-time, .muted) { color: var(--ink-2-sel); }
 .row-main { min-width: 0; display: grid; gap: 1px; }
 .row-line { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
 .row-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; font-size: 15px; line-height: 20px; }
