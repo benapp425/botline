@@ -293,7 +293,7 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
       </div>
       {mode === "file" ? (
         <div className="file-layout">
-          <div className="doc">
+          <div className="doc" data-file-ready={textState ? "false" : "true"}>
             <div className="doc-head">
               <span className="byline">
                 <span className="mono">{version.version_label}</span>

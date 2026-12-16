@@ -33,7 +33,7 @@ export function DiffView({ before, after, fromLabel, toLabel }: { before: string
   });
   return (
     <div className="diff">
-      <div className="diff-card">
+      <div className="diff-card" data-file-ready="true">
         <div className="diff-stat">
           <span className="mono">
             {fromLabel} → {toLabel}

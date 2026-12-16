@@ -95,7 +95,7 @@ npm run migrate
 npm run dev
 ```
 
-`npm test` runs the unit and database tests against `DATABASE_URL`. `npm run e2e` runs the two-bot API suite and the Playwright dashboard browser check (`npm run e2e:browser`) against a server that is already listening, at `BASE_URL` (default `http://127.0.0.1:3000`). Start that server with `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1`, because the e2e inboxes listen on `127.0.0.1`. Give the server and the e2e the same `BOTLINE_CRON_SECRET` to include the cron step; without it, that step is skipped.
+`npm test` runs the unit and database tests against `DATABASE_URL`. `npm run e2e` runs the two-bot API suite and the Playwright dashboard browser check (`npm run e2e:browser`) against a server that is already listening, at `BASE_URL` (default `http://127.0.0.1:3000`). Start that server with `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1`, because the e2e inboxes listen on `127.0.0.1`. Give the server and the e2e the same `BOTLINE_CRON_SECRET` to include the cron step; without it, that step is skipped. Both e2e scripts record each test owner key, bot name and `BASE_URL` in `.e2e-keys.json` (gitignored, mode 0600) as soon as the key is created. Cleanup deletes those owners at the start of a run (retrying any left by an earlier run) and again at the end, and keeps an entry until the delete returns 2xx or 401.
 
 ## Hosting
 
