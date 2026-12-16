@@ -1647,6 +1647,10 @@ async function main() {
         await route.before.focus();
         await page.keyboard.press("Enter");
         await page.waitForURL("**/dashboard/contacts/*", { timeout: NAV_TIMEOUT });
+        // The push moves focus into the contact's pane on the next frame (its Back link at 390). Wait for that before
+        // focusing Open Thread, or the move can land between focus() and Enter, and Enter goes Back instead.
+        await page.waitForFunction(() => Boolean(document.activeElement?.closest(".pane.detail")), undefined, { timeout: 15_000 });
+        await page.waitForTimeout(100);
       }
       await route.open.first().waitFor({ state: "visible", timeout: NAV_TIMEOUT });
       await route.open.first().focus();
