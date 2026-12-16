@@ -275,7 +275,7 @@ export function ThreadFiles({
   };
 
   const done = (
-    <button type="button" className="text-btn text-btn-strong" onClick={onClose}>
+    <button type="button" className="text-btn text-btn-strong done-btn" onClick={onClose}>
       Done
     </button>
   );

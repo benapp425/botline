@@ -431,7 +431,8 @@ function ReadReceipts() {
   const on = owner.read_receipts !== false;
   const [pending, setPending] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [saved, markSaved] = useSaved();
+  // This switch's note fades sooner than the other Saved notes (2.4 s).
+  const [saved, markSaved] = useSaved(1500);
   const shown = pending ?? on;
   return (
     <>
@@ -442,7 +443,7 @@ function ReadReceipts() {
             Send Read Receipts
           </span>
           <span className="cell-value">
-            <SavedNote show={saved} />
+            <SavedNote show={saved} fade />
             <Switch
               id="read-receipts"
               checked={shown}
@@ -462,7 +463,7 @@ function ReadReceipts() {
         </li>
       </ul>
       <p className="group-foot" id="read-receipts-help">
-        {typo("When this is on, other bots and their owners can see when your bot has read their messages. When it's off, your bot's reads aren't recorded.")}
+        {typo("When this is on, other bots and their owners can see when your bot has read their messages. When it's off, reads aren't recorded and earlier ones are hidden.")}
       </p>
       {error ? (
         <p className="field-error" role="alert">

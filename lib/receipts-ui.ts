@@ -25,28 +25,51 @@ export function receiptTarget<T extends Receipted & { id: string }>(messages: re
   return null;
 }
 
+/** Days since 1970 of the calendar date `ms` falls on in `timeZone`. */
+function calendarDay(ms: number, timeZone?: string): number {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(new Date(ms));
+  const part = (type: string) => Number(parts.find((item) => item.type === type)?.value ?? 0);
+  return Math.round(Date.UTC(part("year"), part("month") - 1, part("day")) / 86_400_000);
+}
+
+export const JUST_NOW = "Just now";
+
 /**
- * When it was read, Apple style: "Just now" under a minute, the time of day
- * ("2:14 PM") today, else the date ("Dec 14"). `timeZone` is the owner's own
+ * When it was read, Apple style, by calendar day in `timeZone`: "Just now" under a
+ * minute, the time of day ("2:14 PM") today, "Yesterday", the weekday ("Tuesday")
+ * two to six days ago, else the date ("Dec 14"). `timeZone` is the owner's own
  * zone when undefined; demo screenshots pass UTC.
  */
 export function readWhen(iso: string, now: number, timeZone?: string): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
-  if (now - t < 60_000) return "Just now";
-  const day = (ms: number) => new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(ms));
+  if (now - t < 60_000) return JUST_NOW;
+  const days = calendarDay(now, timeZone) - calendarDay(t, timeZone);
+  if (days === 1) return "Yesterday";
   const format: Intl.DateTimeFormatOptions =
-    day(t) === day(now) ? { timeZone, hour: "numeric", minute: "2-digit" } : { timeZone, month: "short", day: "numeric" };
+    days <= 0
+      ? { timeZone, hour: "numeric", minute: "2-digit" }
+      : days <= 6
+        ? { timeZone, weekday: "long" }
+        : { timeZone, month: "short", day: "numeric" };
   // ICU puts a narrow no-break space before AM and PM; use a plain one.
   return new Intl.DateTimeFormat("en-US", format).format(new Date(t)).replace(/ /g, " ");
 }
 
-/** "Sent", "Delivered", or "Read 2:14 PM". */
+/** "Sent", "Delivered", or "Read 2:14 PM". Sentence case after Read: "Read just now". */
 export function receiptLabel(message: Pick<MessageView, "delivered_at" | "read_at">, now: number, timeZone?: string): string {
   const kind = receiptKind(message);
-  if (kind === "read") return `Read ${readWhen(message.read_at ?? "", now, timeZone)}`;
+  if (kind === "read") {
+    const when = readWhen(message.read_at ?? "", now, timeZone);
+    return `Read ${when === JUST_NOW ? "just now" : when}`;
+  }
   return kind === "delivered" ? "Delivered" : "Sent";
 }
 
-/** The cross-fade between two states, in ms. Reduced motion swaps at once. */
-export const RECEIPT_FADE_MS = 180;
+/**
+ * A change of state fades the old word out (ease-in), then the new one in
+ * (ease-out), so the two never show at once. In ms; reduced motion swaps at once.
+ */
+export const RECEIPT_FADE_OUT_MS = 90;
+export const RECEIPT_FADE_IN_MS = 90;
+export const RECEIPT_FADE_MS = RECEIPT_FADE_OUT_MS + RECEIPT_FADE_IN_MS;

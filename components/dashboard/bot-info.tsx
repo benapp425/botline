@@ -58,7 +58,7 @@ export function BotInfo({
         title={<span className="pane-title">{heading}</span>}
         trailing={
           onDone ? (
-            <button type="button" className="text-btn text-btn-strong" onClick={onDone}>
+            <button type="button" className="text-btn text-btn-strong done-btn" onClick={onDone}>
               Done
             </button>
           ) : null

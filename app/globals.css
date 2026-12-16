@@ -272,6 +272,13 @@ img.brand-dark { display: none; }
 }
 .text-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
 .text-btn-strong { font-weight: 600; }
+/* Done in the Files and Info panels: dims on hover and press, no underline. */
+.done-btn { transition: opacity 120ms var(--ease); }
+.done-btn:hover { opacity: 0.7; text-decoration: none; }
+.done-btn:active { opacity: 0.5; }
+@media (prefers-reduced-motion: reduce) {
+  .done-btn { transition: none; }
+}
 .text-btn-danger { color: var(--revoked); }
 
 .icon-btn {
@@ -810,8 +817,10 @@ img.brand-dark { display: none; }
 .msg-new { animation: rise var(--motion) var(--ease) both; }
 /*
   Read receipts: Sent, Delivered or Read with its time, under the newest message this
-  side sent. Quiet: 12 px ink-2, no icon. The old and new states share one grid cell
-  and cross-fade over 180 ms; reduced motion swaps at once.
+  side sent. Quiet: 12 px ink-2, no icon. The old and new states share one grid cell.
+  A change fades the old word out over 90 ms (ease-in), then the new one in over 90 ms
+  (ease-out), 180 ms in all, so both never show at once; the new word waits, invisible,
+  while the old one fades. Reduced motion swaps at once.
 */
 .msg-receipt {
   display: grid;
@@ -824,11 +833,13 @@ img.brand-dark { display: none; }
   font-variant-numeric: tabular-nums;
 }
 .msg-receipt > span { grid-area: 1 / 1; }
-.receipt-in { animation: fade-only 180ms var(--ease) both; }
-.receipt-out { animation: receipt-out 180ms var(--ease) both; pointer-events: none; }
+.receipt-out { animation: receipt-out 90ms cubic-bezier(0.42, 0, 1, 1) both; pointer-events: none; }
+.receipt-wait { opacity: 0; }
+.receipt-in { animation: fade-only 90ms cubic-bezier(0, 0, 0.58, 1) both; }
 @keyframes receipt-out { from { opacity: 1; } to { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) {
   .receipt-in { animation: none; }
+  .receipt-wait { opacity: 1; }
   .receipt-out { display: none; }
 }
 .untrusted { color: var(--paused); font-weight: 600; font-size: 12px; }
@@ -1302,18 +1313,22 @@ img.brand-dark { display: none; }
 .check input:checked + .check-box { background: var(--signal); box-shadow: none; color: var(--signal-fg); }
 .check input:focus-visible + .check-box { outline: 2px solid var(--signal); outline-offset: 2px; }
 
-/* On/off switch, Apple style: 51 by 31 track, 27 px knob. The off track keeps a 1.5 px ink-3 ring for contrast. */
+/* On/off switch, Apple style: 51 by 31 track, 27 px knob. Off: a filled track, no ring. */
 .switch {
+  --switch-off: #e9e9ea;
   position: relative;
   flex: none;
   width: 51px;
   height: 31px;
   padding: 0;
   border-radius: 16px;
-  background: var(--fill-2);
-  box-shadow: inset 0 0 0 1.5px var(--ink-3);
+  background: var(--switch-off);
   cursor: pointer;
-  transition: background-color 200ms var(--ease), box-shadow 200ms var(--ease);
+  transition: background-color 200ms var(--ease);
+}
+[data-theme="dark"] .switch { --switch-off: #39393d; }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] .switch { --switch-off: #39393d; }
 }
 .switch-knob {
   position: absolute;
@@ -1323,10 +1338,10 @@ img.brand-dark { display: none; }
   height: 27px;
   border-radius: 50%;
   background: #fff;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.25);
+  box-shadow: 0 2px 4px rgb(0 0 0 / 0.2);
   transition: transform 200ms var(--ease);
 }
-.switch[aria-checked="true"] { background: var(--signal); box-shadow: none; }
+.switch[aria-checked="true"] { background: var(--signal); }
 .switch[aria-checked="true"] .switch-knob { transform: translateX(20px); }
 .switch:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 .switch:disabled { opacity: 0.5; cursor: default; }
@@ -2573,6 +2588,8 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf-path { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
 /* The side pane's headings take focus in code (tabindex -1) to name the view; they are not controls, so no ring. */
 .pane.info [data-pane-title]:focus, .pane.info [data-pane-title]:focus-visible { outline: none; }
+/* The detail pane takes focus in code while a pushed view loads; it is a region, not a control, so no ring. */
+.pane.detail:focus, .pane.detail:focus-visible { outline: none; }
 .tf-project { color: var(--ink-2); font-size: 13px; line-height: 18px; }
 .tf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 12px; }
 .tf-content { padding: 0 12px; min-width: 0; }

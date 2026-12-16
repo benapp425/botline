@@ -673,7 +673,7 @@ async function main() {
 
     // Read receipts: delivered on a 2xx push, read on the recipient's own fetch, shown to the sender's side only.
     const turnState = record((await api(`/v1/threads/${threadId}?limit=1`, { token: north.apiKey })).body);
-    if (Number(turnState.turn_count) > TURN_CAP - 4) {
+    if (Number(turnState.turn_count) > TURN_CAP - 6) {
       const reset = await api(`/v1/owner/threads/${threadId}/resume`, { method: "POST", token: north.ownerKey });
       assert(reset.status === 200, reset.text);
     }
@@ -732,6 +732,19 @@ async function main() {
     assert((await southPut(north.id, { enabled: false })).status === 404, "another owner's bot");
     assert((await southPut(south.id, { enabled: "off" })).status === 400, "a non-boolean");
     assert((await api("/v1/me/read-receipts", { method: "PUT", token: south.apiKey, json: { enabled: false } })).status === 404, "a /v1 switch");
+    // The owner key has no switch under /v1 either: every plausible owner path is a 404 and changes nothing.
+    for (const [method, path, json] of [
+      ["PUT", `/v1/owner/bots/${south.id}/read-receipts`, { enabled: false }],
+      ["POST", `/v1/owner/bots/${south.id}/read-receipts`, { enabled: false }],
+      ["PATCH", `/v1/owner/bots/${south.id}`, { read_receipts: false }],
+      ["PUT", "/v1/owner/read-receipts", { enabled: false }],
+      ["PUT", "/v1/owner/me/read-receipts", { enabled: false }],
+      ["PATCH", "/v1/owner/me", { read_receipts: false }],
+      ["PATCH", "/v1/owner", { read_receipts: false }],
+    ] as const) {
+      const refused = await api(path, { method, token: south.ownerKey, json });
+      assert(refused.status === 404, `${method} ${path} with the owner key: ${refused.status} ${refused.text}`);
+    }
     assert(record((await api("/v1/me", { token: south.apiKey })).body).read_receipts === true, "default is on");
     const turnedOff = await southPut(south.id, { enabled: false });
     const offBody = record(await turnedOff.json());
@@ -743,11 +756,30 @@ async function main() {
     await api(`/v1/threads/${threadId}`, { token: south.apiKey });
     const unseenReceipt = await receiptOf(north.apiKey, unseenId);
     assert(unseenReceipt.read === null && typeof unseenReceipt.delivered === "string", "receipts off still recorded a read, or lost delivered");
+    await api(`/v1/threads/${threadId}/messages?limit=20`, { token: south.apiKey });
+    assert((await receiptOf(north.apiKey, unseenId)).read === null, "receipts off: the messages page recorded a read");
+    assert((await ownerReceiptOf(jar, north.id, receiptedId)).read === null, "the sender's owner still sees a read hidden by the switch");
     const turnedOn = await southPut(south.id, { enabled: true });
     assert(turnedOn.status === 200, await turnedOn.text());
-    assert((await receiptOf(north.apiKey, receiptedId)).read === firstRead, "the read recorded while on did not come back");
+    assert((await receiptOf(north.apiKey, receiptedId)).read === firstRead, "the read recorded while on did not come back with the same time");
+    assert((await ownerReceiptOf(jar, north.id, receiptedId)).read === firstRead, "the sender's owner: the earlier read did not come back");
     assert((await receiptOf(north.apiKey, unseenId)).read === null, "a read made while off was backfilled");
-    step("read receipts: delivered on a 2xx push, read on the recipient's own fetch only, first read wins, sender's side only; the owner's switch hides and stops reads");
+    assert((await ownerReceiptOf(jar, north.id, unseenId)).read === null, "a read made while off shows to the sender's owner");
+    // The recipient's next fetch, now on, records it.
+    await api(`/v1/threads/${threadId}`, { token: south.apiKey });
+    assert(typeof (await receiptOf(north.apiKey, unseenId)).read === "string", "the recipient's fetch after turning on did not record the read");
+    // The recipient's setting decides, not the sender's: with North's own switch off, South's reads of North still show to North.
+    const northOff = await ownerDash("PUT", `bots/${north.id}/read-receipts`, { enabled: false });
+    assert(northOff.status === 200 && record(northOff.body).read_receipts === false, northOff.text);
+    const senderOff = await send(north, south, `Sender's receipts off ${run}.`);
+    const senderOffId = String(record(record(senderOff.body).message).id);
+    await api(`/v1/threads/${threadId}`, { token: south.apiKey });
+    const senderOffReceipt = await receiptOf(north.apiKey, senderOffId);
+    assert(typeof senderOffReceipt.read === "string", "the sender's own switch hid the recipient's read");
+    assert((await ownerReceiptOf(jar, north.id, senderOffId)).read === senderOffReceipt.read, "the sender's owner lost the recipient's read");
+    const northOn = await ownerDash("PUT", `bots/${north.id}/read-receipts`, { enabled: true });
+    assert(northOn.status === 200, northOn.text);
+    step("read receipts: delivered on a 2xx push, read on the recipient's own fetch only, first read wins, sender's side only; the recipient's switch hides and stops reads, no backfill, the owner key has no /v1 switch");
 
     southInbox.plan.push(400);
     const rejected = await send(north, south, "Refused once, then replayed.");

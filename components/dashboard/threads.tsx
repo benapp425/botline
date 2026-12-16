@@ -13,7 +13,7 @@ import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type
 import { formatWhen, now } from "@/ui/format";
 import { DEMO } from "@/ui/mode";
 import { REPLIES_MOTION } from "@/lib/replies-ui";
-import { RECEIPT_FADE_MS, receiptKind, receiptLabel, receiptTarget } from "@/lib/receipts-ui";
+import { RECEIPT_FADE_MS, RECEIPT_FADE_OUT_MS, receiptKind, receiptLabel, receiptTarget } from "@/lib/receipts-ui";
 import { messageNote, showsUntrusted } from "@/lib/owner-posts-ui";
 import type { Jump } from "@/components/dashboard/thread-files";
 
@@ -238,35 +238,66 @@ type MessageProps = {
   receipt?: boolean;
 };
 
+/** Clears every timer in `list` and empties it. */
+function stopTimers(list: number[]) {
+  for (const id of list) window.clearTimeout(id);
+  list.length = 0;
+}
+
 /**
  * Sent, Delivered, or Read with its time, under the newest message this side sent.
- * A change of state cross-fades over RECEIPT_FADE_MS; with reduced motion it swaps
- * at once. The time inside one state ("Just now", then "2:14 PM") changes in place.
+ * A change of state fades the old word out over RECEIPT_FADE_OUT_MS (ease-in), then
+ * the new one in over RECEIPT_FADE_IN_MS (ease-out), so both never show at once.
+ * The new word holds its place, invisible, while the old one fades. Reduced motion
+ * swaps at once. The time inside one state ("just now", then "2:14 PM") changes in
+ * place.
  */
 function Receipt({ message }: { message: MessageView }) {
   const kind = receiptKind(message);
   const label = receiptLabel(message, now(), DEMO ? "UTC" : undefined);
   const previous = useRef({ kind, label });
-  const timer = useRef(0);
-  const [leaving, setLeaving] = useState<string | null>(null);
+  const timers = useRef<number[]>([]);
+  /* The word fading out, and whether the fade is in its out half or its in half. */
+  const [fade, setFade] = useState<{ leaving: string; phase: "out" | "in" } | null>(null);
+  const phase = useRef<"out" | "in" | null>(null);
   useLayoutEffect(() => {
     const before = previous.current;
     previous.current = { kind, label };
     if (before.kind === kind) return;
-    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    setLeaving(before.label);
-    window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => setLeaving(null), RECEIPT_FADE_MS);
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      stopTimers(timers.current);
+      phase.current = null;
+      setFade(null);
+      return;
+    }
+    // Mid fade-out: the old word keeps fading and the newest state comes in after it.
+    if (phase.current === "out") return;
+    stopTimers(timers.current);
+    phase.current = "out";
+    setFade({ leaving: before.label, phase: "out" });
+    timers.current.push(
+      window.setTimeout(() => {
+        phase.current = "in";
+        setFade((last) => (last ? { ...last, phase: "in" } : null));
+      }, RECEIPT_FADE_OUT_MS),
+      window.setTimeout(() => {
+        phase.current = null;
+        setFade(null);
+      }, RECEIPT_FADE_MS),
+    );
   }, [kind, label]);
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => {
+    const list = timers.current;
+    return () => stopTimers(list);
+  }, []);
   return (
     <p className="msg-receipt" data-receipt={kind}>
-      {leaving ? (
+      {fade?.phase === "out" ? (
         <span className="receipt-out" aria-hidden="true">
-          {leaving}
+          {fade.leaving}
         </span>
       ) : null}
-      <span key={kind} className={leaving ? "receipt-in" : undefined}>
+      <span key={kind} className={fade?.phase === "out" ? "receipt-wait" : fade?.phase === "in" ? "receipt-in" : undefined}>
         {label}
       </span>
     </p>
@@ -443,7 +474,8 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
             <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
             {fromOther ? (
               <span className="untrusted">Untrusted</span>
-            ) : !ownerPost && message.signature_fingerprint ? (
+            ) : !ownerPost && !receipt && message.signature_fingerprint ? (
+              // The message with the receipt line shows its status there instead of the check.
               <Verified fingerprint={message.signature_fingerprint} />
             ) : null}
           </span>

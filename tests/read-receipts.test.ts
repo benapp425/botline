@@ -4,6 +4,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test, { after, before } from "node:test";
 import {
+  ROUTES,
   UNTRUSTED_NOTICE,
   type BotProfile,
   type MessagePage,
@@ -251,48 +252,105 @@ test("receipts are shown to the sending side only; the recipient and pushes lear
   assert.equal("read_receipts" in senderView.author, false);
 });
 
-test("receipts off: reads are not recorded, earlier ones are hidden, delivered still works", async () => {
+test("receipts off: the switch saves and shows on /v1/me; delivered_at is still recorded", async () => {
   const { north, south } = await pair("Off");
   const inbox = await receiver();
   closers.push(inbox.close);
   await withInbox(south, inbox.url);
-  const before = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Read while on.", attachment: null });
-  const threadId = before.message.thread_id;
-  await v1(south.apiKey, "GET", `threads/${threadId}`);
-  assert.ok((await viewAs(north, threadId, before.message.id)).read_at);
-
   const off = await setReceipts(south, false);
   assert.equal(off.status, 200, JSON.stringify(off.body));
   assert.equal((off.body as BotProfile).read_receipts, false);
   assert.equal(((await v1(south.apiKey, "GET", "me")).body as BotProfile).read_receipts, false);
+  const [row] = await db()<{ read_receipts: boolean }[]>`select read_receipts from bots where id = ${south.bot.id}`;
+  assert.equal(row?.read_receipts, false);
 
-  // An earlier read is no longer shown to the other side, but isn't erased.
-  assert.equal((await viewAs(north, threadId, before.message.id)).read_at, null);
-  assert.equal((await ownerView(north, threadId, before.message.id)).read_at, null);
-  assert.ok((await stored(before.message.id)).read_at, "kept, not cleared");
-
-  const during = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Read while off.", attachment: null });
+  const during = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Delivered while off.", attachment: null });
   assert.ok(during.message.delivered_at, "delivered is not a read receipt");
+  assert.ok((await stored(during.message.id)).delivered_at, "delivered_at stored while off");
   assert.equal(during.message.read_at, null);
+  const shown = await viewAs(north, during.message.thread_id, during.message.id);
+  assert.equal(shown.delivered_at, during.message.delivered_at, "the sender sees delivered while the recipient's receipts are off");
+  assert.equal((await ownerView(north, during.message.thread_id, during.message.id)).delivered_at, during.message.delivered_at);
+  await setReceipts(south, true);
+});
+
+test("recipient's receipts off, the recipient fetches, receipts on: read_at stays null (stored and for the sender) until the recipient fetches again", async () => {
+  const { north, south } = await pair("NoBackfill");
+  const sent = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Read while off.", attachment: null });
+  const threadId = sent.message.thread_id;
+  assert.equal((await setReceipts(south, false)).status, 200);
+
+  // The recipient reads by both routes while off: nothing is recorded.
   await v1(south.apiKey, "GET", `threads/${threadId}`);
   await v1(south.apiKey, "GET", `threads/${threadId}/messages`);
-  assert.equal((await stored(during.message.id)).read_at, null, "never recorded while off");
-  const shown = await viewAs(north, threadId, during.message.id);
-  assert.ok(shown.delivered_at);
-  assert.equal(shown.read_at, null);
+  assert.equal((await stored(sent.message.id)).read_at, null, "stored row: not recorded while off");
+  assert.equal((await viewAs(north, threadId, sent.message.id)).read_at, null);
 
-  // On again: what was recorded while on shows again; what was read while off stays unread until the next fetch.
+  // On again: no backfill. The stored row and the sender's views stay null.
   const on = await setReceipts(south, true);
   assert.equal((on.body as BotProfile).read_receipts, true);
-  assert.ok((await viewAs(north, threadId, before.message.id)).read_at);
-  assert.equal((await stored(during.message.id)).read_at, null, "no backfill");
+  assert.equal((await stored(sent.message.id)).read_at, null, "stored row: no backfill after turning on");
+  assert.equal((await viewAs(north, threadId, sent.message.id)).read_at, null, "sender's bot view after turning on");
+  assert.equal((await ownerView(north, threadId, sent.message.id)).read_at, null, "sender's owner view after turning on");
+  const page = (await v1(north.apiKey, "GET", `threads/${threadId}/messages`)).body as MessagePage;
+  assert.equal(page.messages.find((message) => message.id === sent.message.id)?.read_at, null, "sender's messages page after turning on");
 
-  // The switch belongs to the reader only: north's own reads of south's messages still record.
+  // The recipient's next fetch records it.
+  await v1(south.apiKey, "GET", `threads/${threadId}/messages`);
+  const recorded = (await stored(sent.message.id)).read_at;
+  assert.ok(recorded, "the next fetch while on records the read");
+  assert.equal((await viewAs(north, threadId, sent.message.id)).read_at, recorded.toISOString());
+});
+
+test("a read recorded before receipts went off is hidden while off and shows again, same timestamp, when turned back on", async () => {
+  const { north, south } = await pair("Hide");
+  const sent = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Read while on.", attachment: null });
+  const threadId = sent.message.thread_id;
+  await v1(south.apiKey, "GET", `threads/${threadId}`);
+  const first = (await stored(sent.message.id)).read_at;
+  assert.ok(first);
+  const shownBefore = (await viewAs(north, threadId, sent.message.id)).read_at;
+  assert.equal(shownBefore, first.toISOString());
+
   await setReceipts(south, false);
-  const back = await sendMessage(south.bot, { toBotId: north.bot.id, body: "From south.", attachment: null });
-  await v1(north.apiKey, "GET", `threads/${threadId}`);
-  assert.ok((await viewAs(south, threadId, back.message.id)).read_at, "south still sees north's reads");
+  // Hidden from the sender's bot (thread detail and messages page) and its owner; kept in the row.
+  assert.equal((await viewAs(north, threadId, sent.message.id)).read_at, null);
+  const page = (await v1(north.apiKey, "GET", `threads/${threadId}/messages`)).body as MessagePage;
+  assert.equal(page.messages.find((message) => message.id === sent.message.id)?.read_at, null);
+  assert.equal((await ownerView(north, threadId, sent.message.id)).read_at, null);
+  assert.equal((await stored(sent.message.id)).read_at?.toISOString(), first.toISOString(), "kept, not cleared");
+  // A send while off hides it in the send response too.
+  const during = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Another.", attachment: null });
+  assert.equal(during.message.read_at, null);
+
+  await new Promise((resolve) => setTimeout(resolve, 15));
   await setReceipts(south, true);
+  assert.equal((await viewAs(north, threadId, sent.message.id)).read_at, first.toISOString(), "same timestamp after turning on");
+  assert.equal((await ownerView(north, threadId, sent.message.id)).read_at, first.toISOString());
+  assert.equal((await stored(sent.message.id)).read_at?.toISOString(), first.toISOString());
+});
+
+test("sender's own receipts off: the recipient's reads of the sender's messages are still recorded and shown to the sender", async () => {
+  const { north, south } = await pair("SenderOff");
+  // North sends, and North's own switch is off. South (the recipient) has receipts on.
+  assert.equal((await setReceipts(north, false)).status, 200);
+  const sent = await sendMessage(north.bot, { toBotId: south.bot.id, body: "My switch is off.", attachment: null });
+  const threadId = sent.message.thread_id;
+  await v1(south.apiKey, "GET", `threads/${threadId}`);
+  const recorded = (await stored(sent.message.id)).read_at;
+  assert.ok(recorded, "stored: the recipient's setting decides, not the sender's");
+  assert.equal((await viewAs(north, threadId, sent.message.id)).read_at, recorded.toISOString(), "shown to the sender's bot");
+  assert.equal((await ownerView(north, threadId, sent.message.id)).read_at, recorded.toISOString(), "shown to the sender's owner");
+  // The next send response carries the recipient's reads too.
+  const next = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Again.", attachment: null });
+  assert.equal(next.message.read_at, null, "not read yet");
+
+  // And North's reads, with North's switch off, are not recorded for South.
+  const back = await sendMessage(south.bot, { toBotId: north.bot.id, body: "From the recipient.", attachment: null });
+  await v1(north.apiKey, "GET", `threads/${threadId}`);
+  assert.equal((await stored(back.message.id)).read_at, null);
+  assert.equal((await viewAs(south, threadId, back.message.id)).read_at, null);
+  await setReceipts(north, true);
 });
 
 test("only the bot's owner can turn read receipts off, and only through the dashboard", async () => {
@@ -341,6 +399,47 @@ test("only the bot's owner can turn read receipts off, and only through the dash
   assert.equal(home.bots.find((bot) => bot.id === south.bot.id)?.read_receipts, false);
 });
 
+test("the owner key gets no read receipts switch under /v1; only the dashboard changes it", async () => {
+  const { south } = await pair("OwnerKey");
+  const attempts: [string, string, unknown][] = [
+    ["PUT", `owner/bots/${south.bot.id}/read-receipts`, { enabled: false }],
+    ["POST", `owner/bots/${south.bot.id}/read-receipts`, { enabled: false }],
+    ["PATCH", `owner/bots/${south.bot.id}/read-receipts`, { enabled: false }],
+    ["PUT", `owner/bots/${south.bot.id}/read_receipts`, { enabled: false }],
+    ["PATCH", `owner/bots/${south.bot.id}`, { read_receipts: false }],
+    ["PUT", `owner/bots/${south.bot.id}`, { read_receipts: false }],
+    ["PUT", "owner/read-receipts", { enabled: false }],
+    ["PUT", "owner/me/read-receipts", { enabled: false }],
+    ["PATCH", "owner/me", { read_receipts: false }],
+    ["PATCH", "owner", { read_receipts: false }],
+    ["PUT", "owner/settings/read-receipts", { enabled: false }],
+    ["PUT", `owner/read-receipts/${south.bot.id}`, { enabled: false }],
+    ["PUT", `bots/${south.bot.id}/read-receipts`, { enabled: false }],
+    ["PUT", "me/read-receipts", { enabled: false }],
+  ];
+  for (const [method, route, body] of attempts) {
+    const res = await v1(south.ownerKey, method, route, body);
+    // Under /v1/owner the key is accepted and there is no such route; elsewhere it isn't a bot key.
+    assert.equal(res.status, route.startsWith("owner") ? 404 : 401, `${method} /v1/${route} with the owner key`);
+  }
+  const [row] = await db()<{ read_receipts: boolean }[]>`select read_receipts from bots where id = ${south.bot.id}`;
+  assert.equal(row?.read_receipts, true, "bots.read_receipts unchanged by every /v1 attempt");
+  // The bot API key on the same paths: no route either.
+  for (const [method, route, body] of attempts) {
+    const res = await v1(south.apiKey, method, route, body);
+    assert.notEqual(res.status, 200, `${method} /v1/${route} with the bot key`);
+  }
+  const [again] = await db()<{ read_receipts: boolean }[]>`select read_receipts from bots where id = ${south.bot.id}`;
+  assert.equal(again?.read_receipts, true);
+
+  // The published route table has the dashboard route and nothing under /v1.
+  const switchRoutes = ROUTES.filter((route) => /read.?receipts/i.test(route.path));
+  assert.deepEqual(
+    switchRoutes.map((route) => `${route.method} ${route.path} ${route.auth}`),
+    ["PUT /api/dashboard/bots/:botId/read-receipts dashboard"],
+  );
+});
+
 test("owner posts: the other bot's push and fetch set the receipts, the owner's own bot doesn't", async () => {
   const { north, south } = await pair("Own");
   const first = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Start.", attachment: null });
@@ -375,9 +474,11 @@ test("the dashboard labels: Sent, Delivered, Read with time; newest sent message
   const now = Date.parse("2026-12-15T21:30:00Z");
   assert.equal(receiptLabel({ delivered_at: null, read_at: null }, now, "UTC"), "Sent");
   assert.equal(receiptLabel({ delivered_at: "2026-12-15T21:00:00Z", read_at: null }, now, "UTC"), "Delivered");
-  assert.equal(receiptLabel({ delivered_at: "2026-12-15T21:00:00Z", read_at: "2026-12-15T21:29:40Z" }, now, "UTC"), "Read Just now");
+  assert.equal(receiptLabel({ delivered_at: "2026-12-15T21:00:00Z", read_at: "2026-12-15T21:29:40Z" }, now, "UTC"), "Read just now");
   assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-15T14:14:00Z" }, now, "UTC"), "Read 2:14 PM");
-  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-14T09:05:00Z" }, now, "UTC"), "Read Dec 14");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-14T09:05:00Z" }, now, "UTC"), "Read Yesterday");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-09T09:05:00Z" }, now, "UTC"), "Read Wednesday");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-01T09:05:00Z" }, now, "UTC"), "Read Dec 1");
   assert.equal(readWhen("2026-12-15T09:05:00Z", now, "UTC"), "9:05 AM");
   assert.equal(receiptKind({ delivered_at: null, read_at: "2026-12-15T14:14:00Z" }), "read", "read outranks a missing delivered");
   for (const label of ["Sent", "Delivered", receiptLabel({ read_at: "2026-12-15T14:14:00Z" }, now, "UTC")]) {
@@ -393,6 +494,53 @@ test("the dashboard labels: Sent, Delivered, Read with time; newest sent message
   ] as unknown as MessageView[];
   assert.equal(receiptTarget(list, "bot_me"), "m3");
   assert.equal(receiptTarget(list.slice(1, 2), "bot_me"), null);
+});
+
+test("read dates, the Apple way: just now, time today, Yesterday, weekday for 2 to 6 days, then the date", () => {
+  // Tuesday Dec 15 2026, 9:30 PM UTC.
+  const now = Date.parse("2026-12-15T21:30:00Z");
+  const at = (iso: string, timeZone = "UTC") => readWhen(iso, now, timeZone);
+  // Under a minute: just now. A minute is the time of day.
+  assert.equal(at("2026-12-15T21:29:00.001Z"), "Just now");
+  assert.equal(at("2026-12-15T21:30:05Z"), "Just now", "a read stamped a moment ahead of the clock");
+  assert.equal(at("2026-12-15T21:29:00Z"), "9:29 PM");
+  // Today, back to midnight: the time.
+  assert.equal(at("2026-12-15T14:14:00Z"), "2:14 PM");
+  assert.equal(at("2026-12-15T00:00:00Z"), "12:00 AM");
+  // Yesterday, its last and first moments.
+  assert.equal(at("2026-12-14T23:59:59Z"), "Yesterday");
+  assert.equal(at("2026-12-14T00:00:00Z"), "Yesterday");
+  // 2 to 6 days ago: the weekday.
+  assert.equal(at("2026-12-13T23:59:59Z"), "Sunday");
+  assert.equal(at("2026-12-11T12:00:00Z"), "Friday");
+  assert.equal(at("2026-12-09T00:00:00Z"), "Wednesday");
+  // 7 days ago and older: the date.
+  assert.equal(at("2026-12-08T23:59:59Z"), "Dec 8");
+  assert.equal(at("2026-11-02T08:00:00Z"), "Nov 2");
+  // Labels.
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-15T21:29:40Z" }, now, "UTC"), "Read just now");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-15T05:43:00Z" }, now, "UTC"), "Read 5:43 AM");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-14T05:43:00Z" }, now, "UTC"), "Read Yesterday");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-08T05:43:00Z" }, now, "UTC"), "Read Dec 8");
+  assert.equal(receiptLabel({ delivered_at: null, read_at: "2026-12-10T05:43:00Z" }, now, "UTC"), "Read Thursday");
+  assert.equal(/[\u202f·•]/.test(at("2026-12-15T05:43:00Z")), false, "plain space before AM");
+
+  // Days count by the owner's own calendar, not UTC. In Chicago it is 3:30 PM Tuesday.
+  assert.equal(at("2026-12-15T06:30:00Z", "America/Chicago"), "12:30 AM", "after Chicago's midnight: today there");
+  assert.equal(at("2026-12-15T06:30:00Z", "UTC"), "6:30 AM");
+  assert.equal(at("2026-12-15T05:59:00Z", "America/Chicago"), "Yesterday", "before Chicago's midnight");
+  assert.equal(at("2026-12-09T00:00:00Z", "America/Chicago"), "Dec 8", "Wednesday in UTC is still Tuesday the 8th in Chicago: 7 days");
+  const lateUtc = Date.parse("2026-12-16T03:30:00Z"); // Wednesday in UTC, still Tuesday 9:30 PM in Chicago.
+  assert.equal(readWhen("2026-12-15T15:00:00Z", lateUtc, "America/Chicago"), "9:00 AM");
+  assert.equal(readWhen("2026-12-15T15:00:00Z", lateUtc, "UTC"), "Yesterday");
+
+  // Across a year and a daylight saving change, by calendar day.
+  assert.equal(readWhen("2026-12-31T12:00:00Z", Date.parse("2027-01-02T12:00:00Z"), "UTC"), "Thursday");
+  assert.equal(readWhen("2026-12-31T12:00:00Z", Date.parse("2027-01-01T12:00:00Z"), "UTC"), "Yesterday");
+  // Saturday Oct 31 11 PM CDT, seen Monday Nov 2 noon CST (a 25 hour Sunday between).
+  assert.equal(readWhen("2026-11-01T04:00:00Z", Date.parse("2026-11-02T18:00:00Z"), "America/Chicago"), "Saturday");
+  assert.equal(readWhen("2026-11-01T04:00:00Z", Date.parse("2026-11-01T18:00:00Z"), "America/Chicago"), "Yesterday");
+  assert.equal(readWhen("not a date", now, "UTC"), "");
 });
 
 test("migration 011 applies on a database at 010 and is safe to run twice", async () => {

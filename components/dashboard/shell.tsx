@@ -185,10 +185,17 @@ function paneState(spec: PaneSpec, status: LoadStatus, retry: () => void, retrie
   return <PaneError head={head} title={spec.error} onRetry={retry} focus={retried} />;
 }
 
-/** The element to focus when a pane comes in: its h1, else its header title, else the pane. */
+/**
+ * The element to focus when a pane comes in: its h1, else its header title, else the pane.
+ * Never a title inside a loading skeleton: the loaded view replaces it, and focus would drop
+ * to the body. While it loads, the pane itself takes focus, and keeps it when the view loads.
+ */
 function focusPane(pane: HTMLElement | null) {
   if (!pane) return;
-  const target = Array.from(pane.querySelectorAll<HTMLElement>("[data-pane-title]")).find((el) => !el.closest(".pane-ghost") && isShown(el)) ?? pane;
+  const target =
+    Array.from(pane.querySelectorAll<HTMLElement>("[data-pane-title]")).find(
+      (el) => !el.closest(".pane-ghost") && !el.closest("[aria-busy='true']") && isShown(el),
+    ) ?? pane;
   if (!target.hasAttribute("tabindex") && !target.matches("a, button, input, textarea, select")) target.setAttribute("tabindex", "-1");
   target.focus({ preventScroll: true });
 }
@@ -297,7 +304,10 @@ function Frame({
     const frame = requestAnimationFrame(() => {
       if (!narrow && isShown(document.activeElement)) return;
       const visible = shell.querySelector<HTMLElement>(`.pane.${shell.dataset.pane === "list" ? "list" : "detail"}`);
-      const back = Array.from(visible?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []).find(
+      // Going back: the row that was opened. Never the new pane's own Back link, whose href is
+      // also where we came from going forward. Focusing it put focus in the loading skeleton,
+      // which the loaded pane then replaced, dropping focus to the body.
+      const back = Array.from(visible?.querySelectorAll<HTMLAnchorElement>("a[href]:not([data-back])") ?? []).find(
         (link) => new URL(link.href).pathname === from && isShown(link),
       );
       if (back) back.focus({ preventScroll: true });
