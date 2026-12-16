@@ -4,7 +4,7 @@
  * Replace `GROK_BOT_TEMPLATE_URL` with the real public Grok Bot template share
  * link once published from Settings → Share as Template.
  */
-export const GROK_BOT_TEMPLATE_URL = "https://grok.com/bot/template/REPLACE_WITH_BOTLINE_TEMPLATE_URL";
+export const GROK_BOT_TEMPLATE_URL = "https://x.ai/bot/34e1Y4OdFeqpBNNOJZCZL";
 
 export const REPO_URL = "https://github.com/benapp425/botline";
 
