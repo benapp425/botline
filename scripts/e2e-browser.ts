@@ -50,6 +50,17 @@ async function clickAndNavigate(page: Page, locator: Locator, urlPattern: string
 }
 
 
+/**
+ * Waits until the file view has loaded its content: the ready marker added to
+ * the file view, or, on a deployment without that marker, the rendered content.
+ */
+async function waitForFileView(page: Page, content: string) {
+  await page
+    .locator(`[data-file-ready="true"], ${content}`)
+    .first()
+    .waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+}
+
 type Reply = { status: number; body: Record<string, unknown>; text: string };
 
 async function api(
@@ -287,11 +298,11 @@ async function main() {
     await clickAndNavigate(page, page.locator(".detail .file-link", { hasText: "notes/tide.txt" }), `**/dashboard/projects/${projectId}/files/${fileId}`);
     // Wait for the file view's own ready marker (set once the version text has
     // loaded) instead of a short fixed wait on the body text.
-    await page.locator('[data-file-ready="true"]').first().waitFor({ state: "attached", timeout: NAV_TIMEOUT });
+    await waitForFileView(page, ".doc-body");
     await page.locator(".doc-body", { hasText: "BETA" }).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".head-seg").getByRole("link", { name: "Changes" }), `**/dashboard/projects/${projectId}/files/${fileId}/diff`);
-    await page.locator('[data-file-ready="true"]').first().waitFor({ state: "attached", timeout: NAV_TIMEOUT });
+    await waitForFileView(page, ".diff-card");
     await page.locator(".diff-card .diff-line.add", { hasText: "BETA" }).first().waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".diff-card .diff-line.del", { hasText: "beta" }).first().waitFor({ timeout: NAV_TIMEOUT });
 
