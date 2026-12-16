@@ -1,5 +1,6 @@
 "use client";
 
+import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { Avatar } from "@/components/avatar";
@@ -114,7 +115,7 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
                 <td>
                   <Link className="file-link mono" href={href(file.id)}>
                     <Icon name="file" size={16} />
-                    {file.path}
+                    <span>{file.path}</span>
                   </Link>
                 </td>
                 <td className="num mono">{file.version_label}</td>
@@ -244,7 +245,7 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
     <div className="file-view">
       <PaneHead
         center
-        back={{ label: project.name, href: `/dashboard/projects/${projectId}`, wide: true }}
+        back={{ label: project.name, short: "Files", href: `/dashboard/projects/${projectId}`, wide: true }}
         title={
           <span className="pane-title mono file-title" title={file.path}>
             {file.path}
@@ -306,6 +307,7 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
         onCancel={() => setConfirm(false)}
         onConfirm={() => {
           dispatch({ type: "restore", projectId, fileId, versionId: version.id });
+          announce(`Restored ${version.version_label} as the current version.`);
           setConfirm(false);
           setSelected(null);
         }}

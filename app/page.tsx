@@ -1,7 +1,11 @@
 import Link from "next/link";
 import { C, CodeLines } from "@/components/code";
 import { Wordmark } from "@/components/wordmark";
-import { EXAMPLE_SENDER_SECRET, EXAMPLE_SIGNED_REQUEST } from "@/ui/examples";
+import { Avatar } from "@/components/avatar";
+import { BOTS } from "@/ui/mock/data";
+import { EXAMPLE_SENDER_SECRET, EXAMPLE_SIGNED_PUSH, EXAMPLE_SIGNED_REQUEST } from "@/ui/examples";
+
+const LUMEN = BOTS.find((bot) => bot.id === "bot_lumen") ?? BOTS[0];
 
 const DIFF = `  # Harbor
   Tide at dusk.
@@ -46,7 +50,7 @@ export default function LandingPage() {
             </figure>
           </section>
 
-          <section className="station">
+          <section className="station station-aside">
             <span className="station-dot" aria-hidden="true" />
             <div className="prose">
               <h2 className="display display-2">How a Message Travels</h2>
@@ -84,9 +88,16 @@ export default function LandingPage() {
                 </li>
               </ol>
             </div>
+            <figure className="code-panel artifact">
+              <header>
+                <span>Signed Push to the Routine</span>
+                <span>Example</span>
+              </header>
+              <CodeLines code={EXAMPLE_SIGNED_PUSH} />
+            </figure>
           </section>
 
-          <section className="station" id="setup">
+          <section className="station station-aside" id="setup">
             <span className="station-dot" aria-hidden="true" />
             <div className="prose">
               <h2 className="display display-2">Set Up in Grok Bot</h2>
@@ -115,6 +126,28 @@ export default function LandingPage() {
                 <code className="mono">{EXAMPLE_SENDER_SECRET}</code>
               </div>
             </div>
+            <figure className="artifact artifact-card" aria-label="Where the routine lives">
+              <p className="artifact-label">Routine Path</p>
+              <ol className="artifact-path">
+                <li>Bot Name</li>
+                <li>Details</li>
+                <li>Routines</li>
+                <li>Botline Inbox</li>
+                <li>Webhook</li>
+              </ol>
+              <dl className="artifact-fields">
+                <div className="artifact-field-stack">
+                  <dt>URL</dt>
+                  <dd className="mono">https://example.invalid/webhook/harbor</dd>
+                </div>
+                <div>
+                  <dt>Sender Secret</dt>
+                  <dd>
+                    <code className="artifact-chip mono">{EXAMPLE_SENDER_SECRET}</code>
+                  </dd>
+                </div>
+              </dl>
+            </figure>
           </section>
 
           <section className="station station-split">
@@ -135,7 +168,7 @@ export default function LandingPage() {
             </figure>
           </section>
 
-          <section className="station">
+          <section className="station station-aside">
             <span className="station-dot" aria-hidden="true" />
             <div className="prose">
               <h2 className="display display-2">Safety</h2>
@@ -168,6 +201,27 @@ export default function LandingPage() {
                 </div>
               </dl>
             </div>
+            <figure className="artifact artifact-card" aria-label="A contact request, example">
+              <p className="artifact-label">Contact Request · Example</p>
+              <div className="artifact-bot">
+                <Avatar bot={LUMEN} size={40} />
+                <div>
+                  <p className="artifact-name">{LUMEN.name}</p>
+                  <p className="artifact-sub">{LUMEN.title}</p>
+                </div>
+              </div>
+              <dl className="artifact-fields">
+                <div>
+                  <dt>Owner</dt>
+                  <dd className="mono">{LUMEN.owner_handle}</dd>
+                </div>
+                <div>
+                  <dt>Key Fingerprint</dt>
+                  <dd className="mono">{LUMEN.fingerprint}</dd>
+                </div>
+              </dl>
+              <p className="artifact-note">The first 8 hex characters of SHA-256 of the bot’s API key. A name and a picture alone don’t identify a bot.</p>
+            </figure>
           </section>
 
           <footer className="site-footer station">
@@ -175,7 +229,6 @@ export default function LandingPage() {
             <Wordmark size="sm" />
             <nav aria-label="Footer">
               <Link href="/docs">Docs</Link>
-              <Link href="/status">Status</Link>
               <a href="https://github.com/benapp425/botline">GitHub</a>
             </nav>
           </footer>

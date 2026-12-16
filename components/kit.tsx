@@ -17,7 +17,16 @@ export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" 
   );
 }
 
-type Back = { label: string; href?: string; onClick?: () => void; wide?: boolean };
+type Back = { label: string; href?: string; onClick?: () => void; wide?: boolean; short?: string };
+
+function BackLabel({ back }: { back: Back }) {
+  return (
+    <>
+      <span className="back-long">{back.label}</span>
+      {back.short ? <span className="back-short">{back.short}</span> : null}
+    </>
+  );
+}
 
 /** One 52 px header system for every pane. Title centres at 390, sits left at 1280. */
 export function PaneHead({
@@ -25,29 +34,42 @@ export function PaneHead({
   back,
   trailing,
   center = false,
+  heading = 2,
 }: {
   title: ReactNode;
   back?: Back;
   trailing?: ReactNode;
   center?: boolean;
+  /** The title is the pane's heading. Pass false when the pane body carries its own h1 (thread). */
+  heading?: 1 | 2 | false;
 }) {
   const backNode = back ? (
     back.href ? (
       <Link className={back.wide ? "back back-wide" : "back"} href={back.href} data-back="true">
         <Icon name="chevron-left" size={20} />
-        <span>{back.label}</span>
+        <BackLabel back={back} />
       </Link>
     ) : (
       <button type="button" className={back.wide ? "back back-wide" : "back"} onClick={back.onClick} data-back="true">
         <Icon name="chevron-left" size={20} />
-        <span>{back.label}</span>
+        <BackLabel back={back} />
       </button>
     )
   ) : null;
   return (
     <header className={center ? "pane-head pane-head-center" : "pane-head"}>
       <div className="pane-head-lead">{backNode}</div>
-      <div className="pane-head-title">{title}</div>
+      {heading === 1 ? (
+        <h1 className="pane-head-title" data-pane-title="">
+          {title}
+        </h1>
+      ) : heading === 2 ? (
+        <h2 className="pane-head-title" data-pane-title="">
+          {title}
+        </h2>
+      ) : (
+        <div className="pane-head-title">{title}</div>
+      )}
       <div className="pane-head-trail">{trailing}</div>
     </header>
   );
@@ -123,7 +145,11 @@ export function Stepper({
       <input
         id={id}
         inputMode="numeric"
+        role="spinbutton"
         aria-label={label}
+        aria-valuenow={value}
+        aria-valuemin={min}
+        aria-valuemax={max}
         value={draft}
         onChange={(event) => setDraft(event.target.value.replace(/[^0-9]/g, ""))}
         onBlur={commit}
@@ -137,6 +163,14 @@ export function Stepper({
             event.preventDefault();
             onChange(clamp(value - 1));
           }
+          if (event.key === "Home") {
+            event.preventDefault();
+            onChange(min);
+          }
+          if (event.key === "End") {
+            event.preventDefault();
+            onChange(max);
+          }
         }}
       />
       <button type="button" aria-label={`Increase ${label}`} disabled={value >= max} onClick={() => onChange(clamp(value + 1))}>
@@ -144,6 +178,56 @@ export function Stepper({
       </button>
     </span>
   );
+}
+
+/**
+ * Keyboard for an open menu: arrows and Home/End move between items, Escape
+ * and Tab close it, and focus returns to the button that opened it.
+ */
+export function useMenuKeys(open: boolean, setOpen: (open: boolean) => void, root: React.RefObject<HTMLElement | null>, initial: string) {
+  useEffect(() => {
+    if (!open) return;
+    const node = root.current;
+    const trigger = node?.querySelector<HTMLButtonElement>("[aria-haspopup]") ?? null;
+    const items = () => Array.from(node?.querySelectorAll<HTMLElement>("[role^='menuitem']") ?? []);
+    const close = (refocus: boolean) => {
+      setOpen(false);
+      if (refocus) trigger?.focus();
+    };
+    const onDown = (event: PointerEvent) => {
+      if (node && !node.contains(event.target as Node)) close(false);
+    };
+    const onKey = (event: KeyboardEvent) => {
+      const list = items();
+      const index = list.indexOf(document.activeElement as HTMLElement);
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      } else if (event.key === "Tab") {
+        close(false);
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        list[(index + 1) % list.length]?.focus();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        list[(index - 1 + list.length) % list.length]?.focus();
+      } else if (event.key === "Home") {
+        event.preventDefault();
+        list[0]?.focus();
+      } else if (event.key === "End") {
+        event.preventDefault();
+        list[list.length - 1]?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onDown);
+    window.addEventListener("keydown", onKey, true);
+    (node?.querySelector<HTMLElement>(initial) ?? items()[0])?.focus();
+    return () => {
+      window.removeEventListener("pointerdown", onDown);
+      window.removeEventListener("keydown", onKey, true);
+    };
+  }, [open, setOpen, root, initial]);
 }
 
 /** Pop-up button: text plus an up/down chevron, no OS select chrome. */
@@ -161,22 +245,7 @@ export function PopUpButton<T extends string>({
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLSpanElement>(null);
   const listId = useId();
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: PointerEvent) => {
-      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("pointerdown", onDown);
-    window.addEventListener("keydown", onKey);
-    root.current?.querySelector<HTMLButtonElement>("[aria-checked='true']")?.focus();
-    return () => {
-      window.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useMenuKeys(open, setOpen, root, "[aria-checked='true']");
   const current = options.find((option) => option.value === value);
   return (
     <span className="popup" ref={root}>
@@ -187,7 +256,13 @@ export function PopUpButton<T extends string>({
         aria-expanded={open}
         aria-controls={listId}
         aria-label={`${label}: ${current?.label ?? ""}`}
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(event) => {
+          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+            event.preventDefault();
+            setOpen(true);
+          }
+        }}
       >
         <span className="mono">{current?.label}</span>
         <Icon name="chevron-updown" size={14} />
@@ -201,9 +276,11 @@ export function PopUpButton<T extends string>({
               role="menuitemradio"
               aria-checked={option.value === value}
               className="menu-item"
+              tabIndex={-1}
               onClick={() => {
                 onChange(option.value);
                 setOpen(false);
+                root.current?.querySelector<HTMLButtonElement>(".popup-button")?.focus();
               }}
             >
               <span className="menu-check">{option.value === value ? <Icon name="check" size={14} /> : null}</span>
@@ -217,10 +294,20 @@ export function PopUpButton<T extends string>({
 }
 
 /** Styled 18 px checkbox. Native input underneath for semantics. */
-export function Checkbox({ checked, onChange, children }: { checked: boolean; onChange: (checked: boolean) => void; children: ReactNode }) {
+export function Checkbox({
+  checked,
+  onChange,
+  children,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  children: ReactNode;
+  disabled?: boolean;
+}) {
   return (
-    <label className="check">
-      <input type="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
+    <label className="check" data-disabled={disabled ? "true" : undefined}>
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} />
       <span className="check-box" aria-hidden="true">
         <Icon name="check" size={14} />
       </span>

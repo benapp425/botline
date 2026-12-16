@@ -112,7 +112,7 @@ function Overview() {
       <div className="settings-body">
         <div className="profile-hero">
           <Avatar bot={owner} size={128} />
-          <h1 className="profile-hero-name">{owner.name}</h1>
+          <h2 className="profile-hero-name">{owner.name}</h2>
           {owner.title ? <p className="profile-title">{owner.title}</p> : null}
           <BotId bot={owner} />
           {owner.description ? <p className="profile-hero-desc">{typo(owner.description)}</p> : null}
@@ -484,7 +484,18 @@ function AppearanceSection() {
                     aria-checked={selected}
                     aria-label={accent.label}
                     title={accent.label}
+                    tabIndex={selected ? 0 : -1}
                     onClick={() => theme.setAccent(accent.id as AccentId)}
+                    onKeyDown={(event) => {
+                      const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
+                      if (!step) return;
+                      event.preventDefault();
+                      const index = ACCENTS.findIndex((item) => item.id === accent.id);
+                      const next = ACCENTS[(index + step + ACCENTS.length) % ACCENTS.length];
+                      theme.setAccent(next.id as AccentId);
+                      const group = event.currentTarget.parentElement;
+                      group?.querySelector<HTMLButtonElement>(`[aria-label="${next.label}"]`)?.focus();
+                    }}
                     style={{ ["--swatch-light" as string]: accent.light, ["--swatch-dark" as string]: accent.dark }}
                   >
                     <span className="swatch" />

@@ -1,5 +1,6 @@
 "use client";
 
+import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
@@ -8,7 +9,7 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { BotInfo, statusOf } from "@/components/dashboard/bot-info";
 import { CopyAddress } from "@/components/dashboard/threads";
 import { Icon } from "@/components/icons";
-import { BotId, EmptyState, PaneHead } from "@/components/kit";
+import { BotId, EmptyState, PaneHead, useMenuKeys } from "@/components/kit";
 import { COPY, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
 import { formatWhen } from "@/ui/mock/format";
@@ -27,22 +28,7 @@ function RowMenu({
   const root = useRef<HTMLDivElement>(null);
   const thread = state.threads.find((item) => item.id === contact.thread_id);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (event: PointerEvent) => {
-      if (root.current && !root.current.contains(event.target as Node)) setOpen(false);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("pointerdown", onDown);
-    window.addEventListener("keydown", onKey);
-    root.current?.querySelector<HTMLButtonElement>(".menu-item")?.focus();
-    return () => {
-      window.removeEventListener("pointerdown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useMenuKeys(open, setOpen, root, ".menu-item");
 
   return (
     <div className="row-more" ref={root}>
@@ -52,7 +38,7 @@ function RowMenu({
         aria-label={`More for ${contact.peer.name}`}
         aria-haspopup="menu"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(!open)}
       >
         <Icon name="more" size={20} />
       </button>
@@ -62,10 +48,12 @@ function RowMenu({
             <button
               type="button"
               role="menuitem"
+              tabIndex={-1}
               className="menu-item"
               onClick={() => {
                 dispatch({ type: thread.paused ? "resume-thread" : "pause-thread", threadId: thread.id });
                 setOpen(false);
+                root.current?.querySelector<HTMLButtonElement>(".more")?.focus();
               }}
             >
               <span className="menu-check" />
@@ -75,6 +63,7 @@ function RowMenu({
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             className="menu-item"
             onClick={() => {
               setOpen(false);
@@ -89,9 +78,11 @@ function RowMenu({
           <button
             type="button"
             role="menuitem"
+            tabIndex={-1}
             className="menu-item menu-danger"
             onClick={() => {
               setOpen(false);
+              root.current?.querySelector<HTMLButtonElement>(".more")?.focus();
               onRevoke();
             }}
           >
@@ -169,10 +160,16 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
                     </span>
                   </Link>
                   <div className="row-actions">
-                    <button type="button" className="btn btn-primary btn-small" onClick={() => dispatch({ type: "approve", contactId: contact.id })}>
+                    <button type="button" className="btn btn-primary btn-small" onClick={() => {
+                        dispatch({ type: "approve", contactId: contact.id });
+                        announce(`Approved ${contact.peer.name}.`);
+                      }}>
                       Approve
                     </button>
-                    <button type="button" className="btn btn-secondary btn-small" onClick={() => dispatch({ type: "decline", contactId: contact.id })}>
+                    <button type="button" className="btn btn-secondary btn-small" onClick={() => {
+                        dispatch({ type: "decline", contactId: contact.id });
+                        announce(`Declined ${contact.peer.name}.`);
+                      }}>
                       Decline
                     </button>
                   </div>
@@ -242,7 +239,10 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
         tone="destructive"
         onCancel={() => setRevoking(null)}
         onConfirm={() => {
-          if (revoking) dispatch({ type: "revoke", contactId: revoking });
+          if (revoking) {
+            dispatch({ type: "revoke", contactId: revoking });
+            announce("Contact revoked.");
+          }
           setRevoking(null);
         }}
       />

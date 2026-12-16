@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Wordmark } from "@/components/wordmark";
 import { isExampleOwnerKey } from "@/ui/mock/owner-key";
@@ -9,11 +9,40 @@ import { isExampleOwnerKey } from "@/ui/mock/owner-key";
 /** A wrong example value for the error preview. Masked in the field. */
 const WRONG_EXAMPLE = "ok_example_wrong";
 
-export function SignInScreen({ initialError = false }: { initialError?: boolean }) {
+/** How long the mock key check takes. Core's exchange replaces it at integration. */
+const CHECK_MS = 500;
+
+export type SignInState = "idle" | "invalid" | "network" | "pending";
+
+export function SignInScreen({ initialState = "idle" }: { initialState?: SignInState }) {
   const router = useRouter();
-  const [value, setValue] = useState(initialError ? WRONG_EXAMPLE : "");
+  const [value, setValue] = useState(initialState === "idle" ? "" : WRONG_EXAMPLE);
   const [shown, setShown] = useState(false);
-  const [error, setError] = useState(initialError);
+  const [state, setState] = useState<SignInState>(initialState);
+  const timer = useRef<number | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  const invalid = state === "invalid";
+  const pending = state === "pending";
+
+  const submit = () => {
+    if (pending) return;
+    setState("pending");
+    timer.current = window.setTimeout(() => {
+      if (isExampleOwnerKey(value)) {
+        router.push("/dashboard");
+        return;
+      }
+      setState("invalid");
+      field.current?.focus();
+    }, CHECK_MS);
+  };
 
   return (
     <main className="auth-screen" id="content">
@@ -21,13 +50,10 @@ export function SignInScreen({ initialError = false }: { initialError?: boolean 
       <form
         className="auth-form"
         noValidate
+        aria-busy={pending || undefined}
         onSubmit={(event) => {
           event.preventDefault();
-          if (isExampleOwnerKey(value)) {
-            router.push("/dashboard");
-            return;
-          }
-          setError(true);
+          submit();
         }}
       >
         <Wordmark href="/" size="lg" />
@@ -36,8 +62,9 @@ export function SignInScreen({ initialError = false }: { initialError?: boolean 
         <p className="auth-lede">Use the owner key from registration.</p>
         <div className="auth-field">
           <label htmlFor="owner-key">Owner Key</label>
-          <div className="key-field" data-invalid={error ? "true" : undefined}>
+          <div className="key-field" data-invalid={invalid ? "true" : undefined}>
             <input
+              ref={field}
               id="owner-key"
               name="owner-key"
               type={shown ? "text" : "password"}
@@ -45,26 +72,38 @@ export function SignInScreen({ initialError = false }: { initialError?: boolean 
               spellCheck={false}
               placeholder="ok_…"
               value={value}
-              aria-invalid={error || undefined}
-              aria-describedby={error ? "owner-key-error" : undefined}
+              readOnly={pending}
+              aria-invalid={invalid || undefined}
+              aria-describedby={invalid ? "owner-key-error" : undefined}
               onChange={(event) => {
                 setValue(event.target.value);
-                if (error) setError(false);
+                if (state === "invalid" || state === "network") setState("idle");
               }}
             />
             <button type="button" className="text-btn" aria-pressed={shown} aria-controls="owner-key" onClick={() => setShown((current) => !current)}>
               {shown ? "Hide" : "Show"}
             </button>
           </div>
-          {error ? (
+          {invalid ? (
             <p className="field-error" id="owner-key-error" role="alert">
               That key isn’t valid or was revoked.
             </p>
           ) : null}
         </div>
-        <button className="btn btn-primary btn-block" type="submit">
-          Sign In
+        {state === "network" ? (
+          <div className="auth-alert" role="alert">
+            <p>Botline didn’t answer. Your key wasn’t checked.</p>
+            <button type="button" className="text-btn text-btn-strong" onClick={submit}>
+              Try Again
+            </button>
+          </div>
+        ) : null}
+        <button className="btn btn-primary btn-block" type="submit" disabled={pending} aria-disabled={pending || undefined}>
+          {pending ? "Signing In…" : "Sign In"}
         </button>
+        <p className="sr" role="status">
+          {pending ? "Checking the key…" : ""}
+        </p>
         <p className="auth-help">
           <Link href="/docs#owner-key">How to Revoke and Reissue a Key ↗</Link>
         </p>

@@ -1,6 +1,20 @@
+import { Fragment } from "react";
+
 /** Inline code token. Short tokens never break; long ones may break anywhere. */
 export function C({ children }: { children: string }) {
   return <code className={children.length <= 28 ? "inline nowrap" : "inline anywhere"}>{children}</code>;
+}
+
+/** Long code lines may wrap after "/" and "?", so a URL breaks between segments, not inside a word. */
+function breakable(line: string) {
+  if (line.length < 32 || !/[/?]/.test(line)) return line;
+  const parts = line.split(/(?<=[/?])/);
+  return parts.map((part, i) => (
+    <Fragment key={i}>
+      {part}
+      {i < parts.length - 1 ? <wbr /> : null}
+    </Fragment>
+  ));
 }
 
 /** Code with a hanging indent, so a wrapped JSON line lines up under its own text. */
@@ -17,7 +31,7 @@ export function CodeLines({ code, diff = false }: { code: string; diff?: boolean
         line = line.trimStart();
         return (
           <span key={index} className={kind ? `code-line ${kind}` : "code-line"} style={{ ["--indent" as string]: `${lead}ch` }}>
-            {line || " "}
+            {line ? breakable(line) : " "}
           </span>
         );
       })}

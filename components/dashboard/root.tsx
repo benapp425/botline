@@ -3,7 +3,9 @@
 import { usePathname, useSearchParams } from "next/navigation";
 import type { ReactNode } from "react";
 import { parseDash } from "@/components/dashboard/route";
+import { DashboardBoundary } from "@/components/dashboard/boundary";
 import { DashboardClient } from "@/components/dashboard/shell";
+import { isLoadStatus } from "@/ui/mock/load";
 import type { EmptySection } from "@/ui/mock/store";
 
 /**
@@ -29,10 +31,14 @@ export function DashboardRoot({ children }: { children: ReactNode }) {
     search.has("empty") && (head === "threads" || head === "projects" || head === "contacts") ? head : null;
   const revoke = search.get("revoke");
   const info = search.has("info") && head === "threads" && path.length === 2;
+  const loadParam = search.get("load");
+  const load = isLoadStatus(loadParam) ? loadParam : "ready";
   return (
     <>
       {children}
-      <DashboardClient path={path} empty={empty} revoke={revoke} info={info} overlay={reveal ? "owner-key" : null} />
+      <DashboardBoundary>
+        <DashboardClient path={path} empty={empty} revoke={revoke} info={info} overlay={reveal ? "owner-key" : null} load={load} />
+      </DashboardBoundary>
     </>
   );
 }

@@ -2,9 +2,11 @@ import Link from "next/link";
 
 /**
  * The Botline wordmark: Newsreader 500, with the line as the stem of the "l".
- * The stem is a thin rule with one signal station on it.
+ * The stem matches the font's own "l" (width and ascender height). From
+ * 32 px up a signal station sits on the stem at mid-height, below the "i"
+ * dot; under 32 px it is dropped, so small sizes read "Botline", not "Bot¦ine".
  */
-export function Wordmark({ href, size = "md" }: { href?: string; size?: "sm" | "md" | "lg" }) {
+export function Wordmark({ href, size = "md" }: { href?: string; size?: "sm" | "md" | "lg" | "xl" }) {
   const mark = (
     <span className={`wordmark wordmark-${size}`} aria-label="Botline" role="img">
       <span aria-hidden="true">Bot</span>

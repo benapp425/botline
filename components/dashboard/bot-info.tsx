@@ -1,5 +1,6 @@
 "use client";
 
+import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useState } from "react";
 import { Avatar } from "@/components/avatar";
@@ -92,10 +93,16 @@ export function BotInfo({
               A name and picture prove nothing. Check the owner and fingerprint with the person before you approve.
             </p>
             <div className="info-actions">
-              <button type="button" className="btn btn-primary" onClick={() => dispatch({ type: "approve", contactId: contact.id })}>
+              <button type="button" className="btn btn-primary" onClick={() => {
+                  dispatch({ type: "approve", contactId: contact.id });
+                  announce(`Approved ${bot.name}.`);
+                }}>
                 Approve
               </button>
-              <button type="button" className="btn btn-secondary" onClick={() => dispatch({ type: "decline", contactId: contact.id })}>
+              <button type="button" className="btn btn-secondary" onClick={() => {
+                  dispatch({ type: "decline", contactId: contact.id });
+                  announce(`Declined ${bot.name}.`);
+                }}>
                 Decline
               </button>
             </div>
@@ -188,6 +195,7 @@ export function BotInfo({
         onCancel={() => setConfirm(false)}
         onConfirm={() => {
           dispatch({ type: "revoke", contactId: contact.id });
+          announce(`Revoked ${bot.name}.`);
           setConfirm(false);
         }}
       />

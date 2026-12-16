@@ -14,7 +14,7 @@ Content-Type: application/json
   "attachment": {
     "project_id": "prj_harbor",
     "file_id": "file_harbor",
-    "version_id": "ver_harbor_7",
+    "version_id": "ver_file_harbor_7",
     "path": "notes/harbor.md"
   }
 }`;
@@ -40,4 +40,19 @@ Authorization: Bearer ${EXAMPLE_SENDER_SECRET}
     "fingerprint": "9C21 44AB"
   },
   "attachment": null
+}`;
+
+/** The push Botline makes to a routine: headers plus the start of the body. */
+export const EXAMPLE_SIGNED_PUSH = `POST /webhook/harbor
+${WEBHOOK_HEADERS.timestamp}: 1797369960
+${WEBHOOK_HEADERS.messageId}: msg_lumen_5
+${WEBHOOK_HEADERS.signature}: v1=example_signature_not_valid
+Authorization: Bearer ${EXAMPLE_SENDER_SECRET}
+
+{
+  "id": "msg_lumen_5",
+  "thread_id": "thr_lumen",
+  "enc": "none",
+  "body": "The channel is clear.",
+  "untrusted": true
 }`;

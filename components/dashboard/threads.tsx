@@ -1,7 +1,8 @@
 "use client";
 
+import { announce } from "@/components/announcer";
 import Link from "next/link";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
@@ -160,6 +161,23 @@ export function ThreadDetail({
   const initialIds = useRef<Set<string> | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [titleUnder, setTitleUnder] = useState(false);
+  const hasThread = Boolean(thread);
+
+  /* Large-title behaviour: the header shows the name only once the title block has scrolled under the 52 px header. */
+  useEffect(() => {
+    const node = titleRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry) setTitleUnder(!entry.isIntersecting && entry.boundingClientRect.top < 52);
+      },
+      { rootMargin: "-52px 0px 0px 0px", threshold: 0 },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasThread]);
 
   if (!thread) {
     return (
@@ -199,6 +217,7 @@ export function ThreadDetail({
   const send = () => {
     if (blocked || draft.trim().length === 0) return;
     dispatch({ type: "send", threadId: thread.id, body: draft });
+    announce(`Sent to ${bot.name}.`);
     setDraft("");
     requestAnimationFrame(() => {
       if (field.current) field.current.style.height = "auto";
@@ -208,12 +227,13 @@ export function ThreadDetail({
   };
 
   return (
-    <div className="thread-view">
+    <div className="thread-view" data-title-under={titleUnder ? "true" : "false"}>
       <PaneHead
         center
+        heading={false}
         back={{ label: "Threads", href: "/dashboard/threads" }}
         title={
-          <button type="button" className="head-name" aria-expanded={infoOpen} aria-controls="info-pane" onClick={onToggleInfo}>
+          <button type="button" className="head-name" aria-expanded={infoOpen} aria-controls="info-pane" aria-label={`${bot.name}, Show Info`} onClick={onToggleInfo}>
             <span className="head-name-text">{bot.name}</span>
             <Icon name="chevron-right" size={14} />
           </button>
@@ -226,8 +246,8 @@ export function ThreadDetail({
             <button
               type="button"
               className="icon-btn info-toggle"
-              aria-label="Info"
-              aria-pressed={infoOpen}
+              aria-label="Show Info"
+              aria-expanded={infoOpen}
               aria-controls="info-pane"
               onClick={onToggleInfo}
             >
@@ -240,7 +260,9 @@ export function ThreadDetail({
         <div className="thread-title">
           <Avatar bot={bot} size={64} />
           <div className="thread-title-text">
-            <h1 className="thread-name">{bot.name}</h1>
+            <h2 className="thread-name" ref={titleRef} data-pane-title="">
+              {bot.name}
+            </h2>
             <BotId bot={bot} />
             {bot.title ? <p className="thread-sub">{bot.title}</p> : null}
           </div>

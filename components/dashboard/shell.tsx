@@ -6,14 +6,16 @@ import { useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent 
 import { Avatar } from "@/components/avatar";
 import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
 import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
-import { depthOf, isRoot, mobilePane, parseDash, sectionOf, type Section } from "@/components/dashboard/route";
+import { depthOf, isRoot, mobilePane, parseDash, sectionOf, SETTINGS_SECTIONS, type DashRoute, type Section } from "@/components/dashboard/route";
 import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { Icon, type IconName } from "@/components/icons";
 import { BotId } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { LineMark, Wordmark } from "@/components/wordmark";
-import { StoreProvider, useStore, type EmptySection } from "@/ui/mock/store";
+import { PaneError, PaneLoading, type SkeletonKind } from "@/components/dashboard/states";
+import { LoadProvider, useLoad, type LoadStatus } from "@/ui/mock/load";
+import { findProject, StoreProvider, useStore, type EmptySection } from "@/ui/mock/store";
 
 const SECTIONS: Array<{ id: Section; href: string; label: string; icon: IconName }> = [
   { id: "threads", href: "/dashboard/threads", label: "Threads", icon: "threads" },
@@ -125,6 +127,71 @@ function TabBar({ section }: { section: Section }) {
   );
 }
 
+type PaneSpec = {
+  kind: SkeletonKind;
+  what: string;
+  error: string;
+  head?: { title: string; back?: { label: string; href: string; short?: string; wide?: boolean } };
+};
+
+const LIST_SPECS: Record<Section, PaneSpec> = {
+  threads: { kind: "rows", what: "threads", error: "Couldn’t Load Threads", head: { title: "Threads" } },
+  projects: { kind: "rows", what: "projects", error: "Couldn’t Load Projects", head: { title: "Projects" } },
+  contacts: { kind: "rows", what: "contacts", error: "Couldn’t Load Contacts", head: { title: "Contacts" } },
+  settings: { kind: "cells", what: "settings", error: "Couldn’t Load Settings", head: { title: "Settings" } },
+};
+
+/** What the detail pane is while it loads or fails: its shape, its header and back, and the words. */
+function detailSpec(route: DashRoute, projectName: string | null): PaneSpec | null {
+  switch (route.kind) {
+    case "thread":
+      return { kind: "thread", what: "the thread", error: "Couldn’t Load This Thread", head: { title: "", back: { label: "Threads", href: "/dashboard/threads" } } };
+    case "project":
+      return { kind: "table", what: "the project", error: "Couldn’t Load This Project", head: { title: projectName ?? "", back: { label: "Projects", href: "/dashboard/projects" } } };
+    case "file":
+    case "diff":
+      return {
+        kind: "doc",
+        what: route.kind === "diff" ? "the changes" : "the file",
+        error: route.kind === "diff" ? "Couldn’t Load the Changes" : "Couldn’t Load This File",
+        head: { title: "", back: { label: projectName ?? "Project", short: "Files", wide: true, href: `/dashboard/projects/${route.projectId}` } },
+      };
+    case "contacts":
+      return route.contactId
+        ? { kind: "profile", what: "the contact", error: "Couldn’t Load This Contact", head: { title: "Contact", back: { label: "Contacts", href: "/dashboard/contacts" } } }
+        : null;
+    case "settings": {
+      if (!route.section) return null;
+      const label = SETTINGS_SECTIONS.find((item) => item.id === route.section)?.label ?? "Settings";
+      return { kind: "cells", what: label, error: `Couldn’t Load ${label}`, head: { title: label, back: { label: "Settings", href: "/dashboard/settings" } } };
+    }
+    default:
+      return null;
+  }
+}
+
+function paneState(spec: PaneSpec, status: LoadStatus, retry: () => void, retried: boolean, withHead = true) {
+  const head = withHead ? spec.head : undefined;
+  if (status === "loading") return <PaneLoading kind={spec.kind} head={head} what={spec.what} />;
+  return <PaneError head={head} title={spec.error} onRetry={retry} focus={retried} />;
+}
+
+/** The element to focus when a pane comes in: its h1, else its header title, else the pane. */
+function focusPane(pane: HTMLElement | null) {
+  if (!pane) return;
+  const target = Array.from(pane.querySelectorAll<HTMLElement>("[data-pane-title]")).find((el) => !el.closest(".pane-ghost") && isShown(el)) ?? pane;
+  if (!target.hasAttribute("tabindex") && !target.matches("a, button, input, textarea, select")) target.setAttribute("tabindex", "-1");
+  target.focus({ preventScroll: true });
+}
+
+function isShown(el: Element | null): boolean {
+  if (!el || el === document.body || !el.isConnected) return false;
+  if (el.closest("[inert], [aria-hidden='true']")) return false;
+  const style = getComputedStyle(el);
+  if (style.visibility === "hidden") return false;
+  return el.getClientRects().length > 0;
+}
+
 function Frame({
   path,
   revoke,
@@ -138,6 +205,9 @@ function Frame({
 }) {
   const route = parseDash(path);
   const { state } = useStore();
+  const load = useLoad();
+  const shellRef = useRef<HTMLDivElement>(null);
+  const infoOpener = useRef<HTMLElement | null>(null);
   const pathname = usePathname();
   const [infoOpen, setInfoOpen] = useState(info);
   const [dir, setDir] = useState<"forward" | "back" | "none">("none");
@@ -156,6 +226,32 @@ function Frame({
     if (last.pane === pane && last.path !== pathname && depth !== last.depth) setStep((n) => n + 1);
   }, [pathname, depth, pane]);
 
+  /*
+   * Focus follows the push. At 390 the old pane slides away, so focus moves to
+   * the new pane's heading; going back, it returns to the row that was opened.
+   * At 1280 focus only moves when the focused control left the screen (a file
+   * collapses the list, for example).
+   */
+  const lastPath = useRef(pathname);
+  useEffect(() => {
+    const from = lastPath.current;
+    if (from === pathname) return;
+    lastPath.current = pathname;
+    const shell = shellRef.current;
+    if (!shell) return;
+    const narrow = window.matchMedia("(max-width: 1099px)").matches;
+    const frame = requestAnimationFrame(() => {
+      if (!narrow && isShown(document.activeElement)) return;
+      const visible = shell.querySelector<HTMLElement>(`.pane.${shell.dataset.pane === "list" ? "list" : "detail"}`);
+      const back = Array.from(visible?.querySelectorAll<HTMLAnchorElement>("a[href]") ?? []).find(
+        (link) => new URL(link.href).pathname === from && isShown(link),
+      );
+      if (back) back.focus({ preventScroll: true });
+      else focusPane(narrow ? visible : shell.querySelector<HTMLElement>(".pane.detail"));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [pathname]);
+
   useEffect(() => {
     if (info) setInfoOpen(true);
   }, [info]);
@@ -166,16 +262,32 @@ function Frame({
     setInfoOpen(false);
   }, [pathname]);
 
-  const closeInfo = useCallback(() => setInfoOpen(false), []);
+  const closeInfo = useCallback(() => {
+    setInfoOpen(false);
+    const opener = infoOpener.current;
+    requestAnimationFrame(() => {
+      if (opener && isShown(opener)) opener.focus({ preventScroll: true });
+      else focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.detail") ?? null);
+    });
+  }, []);
+  const toggleInfo = useCallback(() => {
+    setInfoOpen((open) => {
+      if (!open) {
+        infoOpener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+        requestAnimationFrame(() => focusPane(shellRef.current?.querySelector<HTMLElement>(".pane.info") ?? null));
+      }
+      return !open;
+    });
+  }, []);
 
   useEffect(() => {
     if (!infoOpen) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape" && !document.querySelector("[role='dialog']")) setInfoOpen(false);
+      if (event.key === "Escape" && !event.defaultPrevented && !document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu']")) closeInfo();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [infoOpen]);
+  }, [infoOpen, closeInfo]);
 
   if (!route) return null;
   const section = sectionOf(route);
@@ -190,7 +302,7 @@ function Frame({
     empty = state.threads.length === 0;
     list = <ThreadList activeId={activeThread} />;
     detail = activeThread ? (
-      <ThreadDetail key={activeThread} threadId={activeThread} infoOpen={infoOpen} onToggleInfo={() => setInfoOpen((v) => !v)} />
+      <ThreadDetail key={activeThread} threadId={activeThread} infoOpen={infoOpen} onToggleInfo={() => (infoOpen ? closeInfo() : toggleInfo())} />
     ) : empty ? null : (
       <ThreadEmptyDetail />
     );
@@ -217,10 +329,29 @@ function Frame({
   }
 
   const root = isRoot(route);
+  if (empty && root) detail = list;
+
+  /* Loading and failure: a root route shows them in the list, a pushed route in the detail. */
+  if (load.status !== "ready" && overlay === null) {
+    if (root) {
+      list = paneState(LIST_SPECS[section], load.status, load.retry, load.retried);
+      const shownSpec = detailSpec(
+        section === "projects" ? { kind: "project", projectId: "" } : section === "contacts" ? { kind: "contacts", contactId: "pending" } : route,
+        null,
+      );
+      detail = load.status === "loading" && shownSpec ? paneState(shownSpec, "loading", load.retry, false) : null;
+      empty = false;
+    } else {
+      const projectName = activeProject ? (findProject(state, activeProject)?.name ?? null) : null;
+      const spec = detailSpec(route, projectName);
+      if (spec) detail = paneState(spec, load.status, load.retry, load.retried);
+    }
+  }
   if (!root) ghost.current = detail;
 
   return (
     <div
+      ref={shellRef}
       className="shell"
       data-pane={pane}
       data-depth={depth}
@@ -234,10 +365,11 @@ function Frame({
       <aside className="pane sidebar" aria-label="Botline">
         <Sidebar section={section} activeThread={activeThread} />
       </aside>
-      <section className="pane list" aria-label="List" onScroll={markScrolled}>
+      <section className="pane list" aria-label={`${SECTIONS.find((item) => item.id === section)?.label ?? "Section"} List`} onScroll={markScrolled}>
         {list}
       </section>
-      <section className="pane detail" id="content" aria-label="Detail" onScroll={markScrolled}>
+      <main className="pane detail" id="content" tabIndex={-1} aria-label="Detail" onScroll={markScrolled}>
+        <h1 className="sr">{SECTIONS.find((item) => item.id === section)?.label}</h1>
         <div className="pane-inner" key={`step-${step}`} data-step={step > 0 ? dir : undefined}>
           {detail}
         </div>
@@ -246,7 +378,7 @@ function Frame({
             {ghost.current}
           </div>
         ) : null}
-      </section>
+      </main>
       <aside
         className="pane info"
         aria-label="Info"
@@ -257,7 +389,7 @@ function Frame({
         <div className="info-inner">{activeThread ? <ThreadInfo threadId={activeThread} onClose={closeInfo} /> : null}</div>
       </aside>
       <TabBar section={section} />
-      {overlay === "owner-key" ? <OwnerKeyReveal /> : null}
+      {overlay === "owner-key" ? <OwnerKeyReveal status={load.status} onRetry={load.retry} /> : null}
     </div>
   );
 }
@@ -268,16 +400,20 @@ export function DashboardClient({
   revoke,
   info = false,
   overlay = null,
+  load = "ready",
 }: {
   path: string[];
   empty: EmptySection;
   revoke: string | null;
   info?: boolean;
   overlay?: "owner-key" | null;
+  load?: LoadStatus;
 }) {
   return (
     <StoreProvider key={empty ?? "all"} empty={empty}>
-      <Frame path={path} revoke={revoke} info={info} overlay={overlay} />
+      <LoadProvider preview={load}>
+        <Frame path={path} revoke={revoke} info={info} overlay={overlay} />
+      </LoadProvider>
     </StoreProvider>
   );
 }

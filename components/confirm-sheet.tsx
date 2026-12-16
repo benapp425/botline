@@ -54,7 +54,9 @@ export function ConfirmSheet({
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      previous?.focus?.({ preventScroll: true });
+      const fallback = document.getElementById("content");
+      if (previous?.isConnected && previous !== document.body) previous.focus({ preventScroll: true });
+      else fallback?.focus({ preventScroll: true });
     };
   }, [open, mounted, onCancel]);
 

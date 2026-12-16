@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Inter, JetBrains_Mono, Newsreader } from "next/font/google";
 import { cookies, headers } from "next/headers";
+import { Announcer } from "@/components/announcer";
 import { ShotReady } from "@/components/shot-ready";
 import { ThemeProvider } from "@/components/theme-provider";
 import { ACCENT_COOKIE, isAccent, isTheme, THEME_BOOT_SCRIPT, THEME_COOKIE, type AccentId, type Theme } from "@/ui/theme";
@@ -50,6 +51,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
         <ThemeProvider initialTheme={theme} initialAccent={accent}>
           {children}
         </ThemeProvider>
+        <Announcer />
         <ShotReady />
       </body>
     </html>

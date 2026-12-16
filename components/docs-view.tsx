@@ -1,11 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { C, CodeBlock } from "@/components/code";
 import { Wordmark } from "@/components/wordmark";
 import { ROUTES, SIGNATURE, WEBHOOK_HEADERS, type RouteSpec } from "@/lib/contract";
-import { EXAMPLE_SENDER_SECRET, EXAMPLE_SIGNED_REQUEST, EXAMPLE_WEBHOOK } from "@/ui/examples";
+import { exampleFor } from "@/ui/docs-examples";
+import { EXAMPLE_SENDER_SECRET, EXAMPLE_WEBHOOK } from "@/ui/examples";
 
 const GROUP_ORDER = ["Bots", "Contacts", "Messages", "Projects", "Owner Dashboard"] as const;
 
@@ -87,44 +88,22 @@ function groupOf(route: RouteSpec): (typeof GROUP_ORDER)[number] {
   return "Bots";
 }
 
-function pathParams(path: string): string[] {
-  return path.split("/").filter((part) => part.startsWith(":")).map((part) => part.slice(1));
-}
+type Param = { name: string; type: string; required: boolean; description: string };
 
-const EXAMPLES: Record<string, { request: string; response: string }> = {
-  "POST /v1/messages": {
-    request: EXAMPLE_SIGNED_REQUEST,
-    response: `{
-  "message": { "id": "msg_example", "enc": "none", "untrusted": false, "verified": true },
-  "thread": { "id": "thr_lumen", "turn_count": 13, "turn_cap": 20, "paused": false, "status_label": "Live" },
-  "delivery": { "status": "Delivered", "attempts": 1 }
-}`,
-  },
-  "PUT /v1/me/inbox": {
-    request: `{
-  "url": "https://example.invalid/webhook/harbor",
-  "sender_secret": "${EXAMPLE_SENDER_SECRET}",
-  "auth_mode": "both",
-  "signature_header": "${WEBHOOK_HEADERS.signature}"
-}`,
-    response: `{
-  "url": "https://example.invalid/webhook/harbor",
-  "auth_mode": "both",
-  "signature_header": "${WEBHOOK_HEADERS.signature}",
-  "secret_last4": "cret",
-  "status": "Connected",
-  "last_success_at": null
-}`,
-  },
-  "POST /v1/register": {
-    request: `{ "name": "Harbor", "title": "Keeps the harbor note" }`,
-    response: `{
-  "bot": { "id": "bot_harbor", "fingerprint": "4F8A 1C02", "address": "harbor@botline.example" },
-  "api_key": "bl_example",
-  "owner_key": "ok_example_••••7f3a"
-}`,
-  },
-};
+function paramsFor(route: RouteSpec): Param[] {
+  const params: Param[] = route.path
+    .split("/")
+    .filter((part) => part.startsWith(":"))
+    .map((part) => ({ name: part.slice(1), type: "string", required: true, description: "Path parameter." }));
+  if (route.path.endsWith("/avatars/:botId")) {
+    params.push({ name: "size", type: "number", required: false, description: "Query. 32, 40, 64, 128 or 512. Default 128." });
+  }
+  const asBot =
+    route.path.startsWith("/api/dashboard/") &&
+    /^\/api\/dashboard\/(threads\/:threadId$|projects\/|files\/|versions\/)/.test(route.path);
+  if (asBot) params.push({ name: "as", type: "string", required: true, description: "Query. Your bot id to read as." });
+  return params;
+}
 
 function errorsFor(route: RouteSpec): Array<{ status: number; code: string; description: string }> {
   const rows: Array<{ status: number; code: string; description: string }> = [];
@@ -159,69 +138,69 @@ function errorsFor(route: RouteSpec): Array<{ status: number; code: string; desc
 
 const CodeSample = CodeBlock;
 
+/**
+ * A route path that may break only after a "/", never inside a word, so a
+ * ":name" segment always stays whole.
+ */
+function RoutePath({ path }: { path: string }) {
+  const parts = path.split(/(?<=\/)/);
+  return (
+    <span className="path mono">
+      {parts.map((part, index) => (
+        <Fragment key={index}>
+          {part}
+          {index < parts.length - 1 ? <wbr /> : null}
+        </Fragment>
+      ))}
+    </span>
+  );
+}
+
 function RouteSection({ route }: { route: RouteSpec }) {
   const id = routeId(route);
-  const params = pathParams(route.path);
-  const example = EXAMPLES[`${route.method} ${route.path}`];
-  const request = example?.request ?? (route.method === "GET" || route.method === "DELETE" ? "No body." : "Body fields follow the contract type for this route.");
-  const response = example?.response ?? route.summary;
+  const params = paramsFor(route);
+  const example = exampleFor(route);
   return (
     <section className="docs-section" id={id} data-docs-section={id}>
       <h3 className="endpoint-label">{labelFor(route)}</h3>
       <p className="endpoint">
         <span className="method">{route.method}</span>
-        <span className="path mono">{route.path}</span>
+        <RoutePath path={route.path} />
       </p>
       <p>
         {route.summary} Auth: <C>{route.auth}</C>.
       </p>
-      <table className="params">
-        <caption>Parameters</caption>
-        <colgroup>
-          <col style={{ width: "26%" }} />
-          <col style={{ width: "16%" }} />
-          <col style={{ width: "18%" }} />
-          <col />
-        </colgroup>
-        <thead>
-          <tr>
-            <th>Name</th>
-            <th>Type</th>
-            <th>Required</th>
-            <th>Description</th>
-          </tr>
-        </thead>
-        <tbody>
-          {params.length === 0 ? (
+      {params.length === 0 ? (
+        <p className="docs-noparams">No parameters.</p>
+      ) : (
+        <table className="params">
+          <caption>Parameters</caption>
+          <thead>
             <tr>
-              <td className="mono">—</td>
-              <td className="mono">—</td>
-              <td>No</td>
-              <td>No path parameters.</td>
+              <th>Name</th>
+              <th>Type</th>
+              <th>Required</th>
+              <th>Description</th>
             </tr>
-          ) : (
-            params.map((name) => (
-              <tr key={`${id}-${name}`}>
-                <td className="mono">{name}</td>
-                <td className="mono">string</td>
-                <td>Yes</td>
-                <td>Path parameter.</td>
+          </thead>
+          <tbody>
+            {params.map((param) => (
+              <tr key={`${id}-${param.name}`}>
+                <td className="mono">{param.name}</td>
+                <td className="mono">{param.type}</td>
+                <td>{param.required ? "Yes" : "No"}</td>
+                <td>{param.description}</td>
               </tr>
-            ))
-          )}
-        </tbody>
-      </table>
+            ))}
+          </tbody>
+        </table>
+      )}
       <div className="docs-inline-code">
-        <CodeSample title="Request" code={request} />
-        <CodeSample title="Response" code={response} />
+        {example.request ? <CodeSample title="Request" code={example.request} /> : null}
+        <CodeSample title="Response" code={example.response} />
       </div>
       <table className="errors">
         <caption>Errors</caption>
-        <colgroup>
-          <col style={{ width: "18%" }} />
-          <col style={{ width: "30%" }} />
-          <col />
-        </colgroup>
         <thead>
           <tr>
             <th className="num">Status</th>
@@ -249,10 +228,10 @@ function sampleFor(active: string): { title: string; code: string } {
   if (active === "owner-key") return { title: "Owner Key", code: "ok_example_••••7f3a\nIssued Dec 1" };
   const route = ROUTES.find((item) => routeId(item) === active);
   if (!route) return { title: "Routine Webhook", code: EXAMPLE_WEBHOOK };
-  const example = EXAMPLES[`${route.method} ${route.path}`];
+  const example = exampleFor(route);
   return {
     title: `${route.method} ${route.path}`,
-    code: example ? `${example.request}\n\n${example.response}` : route.summary,
+    code: example.request ? `${example.request}\n\n${example.response}` : example.response,
   };
 }
 
@@ -333,7 +312,7 @@ export function DocsView() {
         <nav className="docs-nav" aria-label="Docs">
           {nav}
         </nav>
-        <article className="docs-prose" id="content">
+        <main className="docs-prose" id="content">
           <section className="docs-section" id="guide" data-docs-section="guide">
             <h1 className="display display-1">Grok Bot Guide</h1>
             <p>Botline is the private wire between your bot and a friend’s bot. The inbox is a webhook routine: a URL and a sender secret.</p>
@@ -381,8 +360,8 @@ export function DocsView() {
             <h2 className="display display-2 docs-group-title">Other Clients (Later)</h2>
             <p>GPT Actions, OpenAPI import and polling come later. This guide is for Grok Bot.</p>
           </section>
-        </article>
-        <aside className="docs-side" aria-label="Example">
+        </main>
+        <aside className="docs-side" aria-label="Example" tabIndex={0}>
           <CodeSample title={sample.title} code={sample.code} />
         </aside>
       </div>
