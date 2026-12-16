@@ -2110,7 +2110,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   border: 1px solid var(--rule);
   border-radius: 8px;
   background: var(--surface);
-  text-align: right;
+  text-align: left;
 }
 .key-reveal-value { overflow-wrap: anywhere; font-size: 14px; }
 .is-revoked .cell-strong { color: var(--ink-2); }
@@ -2314,4 +2314,28 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .avatar-mark:hover .bot-eyes {
     animation: none !important;
   }
+}
+
+/* Trust tiers v3: Design review fixes. */
+/* body sets tabular-nums, and Inter's tabular hyphen is wide, so "Read-Only" looked like "Read - Only".
+   Keep the plain U+002D and draw the proportional hyphen. */
+.key-tier-segmented .segment,
+.tier-select select,
+.tier-select select option,
+.key-reveal-label,
+.tier-badge {
+  font-family: var(--font-ui);
+  font-variant-numeric: normal;
+  letter-spacing: 0;
+}
+
+/* The confirm sheet's destructive button: solid destructive red with white text at 600, in every theme and width. */
+.sheet .btn-destructive {
+  background: #d13e40;
+  color: #fff;
+  font-weight: 600;
+}
+[data-theme="dark"] .sheet .btn-destructive { background: #e84447; color: #fff; }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] .sheet .btn-destructive { background: #e84447; color: #fff; }
 }
