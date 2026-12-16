@@ -3,14 +3,14 @@
 import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { BotInfo, statusOf } from "@/components/dashboard/bot-info";
 import { CopyAddress } from "@/components/dashboard/threads";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, SearchField, useMenuKeys, Sep } from "@/components/kit";
-import { UsernameResults } from "@/components/dashboard/username-search";
+import { UsernameResults, useUsernameSearch } from "@/components/dashboard/username-search";
 import { COPY, LIMITS, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
 import { isRequest, useStore, visibleBot } from "@/ui/data/store";
@@ -105,10 +105,18 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
   const requests = state.contacts.filter(isRequest);
   const rest = state.contacts.filter((contact) => !isRequest(contact));
   const revokeContact = state.contacts.find((contact) => contact.id === revoking) ?? null;
-  const [query, setQuery] = useState("");
-  /** The query Return was pressed on. A short one then looks up an exact owner handle. */
-  const [submitted, setSubmitted] = useState<string | null>(null);
+  /* The search is the session's, not this list's: the list can mount twice, or move panes when the first contact arrives. */
+  const search = useUsernameSearch();
+  const query = search.search.query;
   const searching = query.trim().length > 0;
+  const root = useRef<HTMLDivElement>(null);
+  /* Every commit: if the focused search control went with a replaced pane, its twin here takes focus. */
+  useLayoutEffect(() => search.restoreFocus(root.current));
+  const view = (children: ReactNode) => (
+    <div className="list-view" ref={root} onFocus={search.onFocus} onBlur={search.onBlur}>
+      {children}
+    </div>
+  );
 
   const head = (
     <PaneHead
@@ -135,36 +143,33 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
       placeholder="Find by Username"
       maxLength={LIMITS.usernameSearchChars + 1}
       value={query}
-      onChange={(next) => {
-        setQuery(next);
-        setSubmitted(null);
-      }}
-      onSubmit={() => setSubmitted(query)}
+      onChange={search.setQuery}
+      onSubmit={search.submit}
     />
   );
 
   if (searching) {
-    return (
-      <div className="list-view">
+    return view(
+      <>
         {head}
         {finder}
-        <UsernameResults query={query} submitted={submitted === query} />
-      </div>
+        <UsernameResults />
+      </>,
     );
   }
 
   if (state.contacts.length === 0) {
-    return (
-      <div className="list-view">
+    return view(
+      <>
         {head}
         {finder}
         <EmptyState icon="contacts" title={EMPTY_CONTACTS_TITLE} body={EMPTY_CONTACTS_BODY} action={<CopyAddress />} />
-      </div>
+      </>,
     );
   }
 
-  return (
-    <div className="list-view">
+  return view(
+    <>
       {head}
       {finder}
       {requests.length > 0 ? (
@@ -278,7 +283,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
           setRevoking(null);
         }}
       />
-    </div>
+    </>,
   );
 }
 

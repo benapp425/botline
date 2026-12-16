@@ -12,6 +12,7 @@ import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
 import { statusDotClass } from "@/components/dashboard/status-dot";
 import { ThreadFiles, type Jump } from "@/components/dashboard/thread-files";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
+import { UsernameSearchProvider } from "@/components/dashboard/username-search";
 import { Icon, type IconName } from "@/components/icons";
 import { BotId } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
@@ -531,7 +532,16 @@ export function DashboardClient({
   overlay?: "owner-key" | null;
   load?: LoadStatus;
 }) {
-  const frame = <Frame path={path} revoke={revoke} info={info} files={files} overlay={overlay} />;
+  /*
+   * Username search sits above the panes: Contacts' list moves between them when
+   * the first contact arrives. It lives as long as this signed-in dashboard;
+   * sign-out and key rotation leave the page, which drops it.
+   */
+  const frame = (
+    <UsernameSearchProvider>
+      <Frame path={path} revoke={revoke} info={info} files={files} overlay={overlay} />
+    </UsernameSearchProvider>
+  );
   if (DEMO) {
     return (
       <DemoStoreProvider key={empty ?? "all"} empty={empty} load={load}>

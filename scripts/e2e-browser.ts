@@ -401,6 +401,27 @@ async function switchLook(page: Page): Promise<SwitchLook> {
 }
 
 /**
+ * Counts, from now on, a shown "Searching…" note and result rows added to a
+ * shown pane. Plain JS: tsx would wrap named functions in __name.
+ */
+const SEARCH_WATCH = `(() => {
+  const watch = { searching: 0, rows: 0 };
+  window.__usernameSearchWatch = watch;
+  const isShown = (el) => el.isConnected && !el.closest("[inert], [aria-hidden='true']") && el.getClientRects().length > 0;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        const notes = [node, ...node.querySelectorAll(".list-search-note")].filter((el) => el.matches(".list-search-note"));
+        if (notes.some((el) => el.textContent.includes("Searching") && isShown(el))) watch.searching += 1;
+        const rows = [node, ...node.querySelectorAll(".search-hit")].filter((el) => el.matches(".search-hit"));
+        watch.rows += rows.filter((el) => isShown(el) && el.getAnimations().some((animation) => animation.playState === "running")).length;
+      }
+    }
+  }).observe(document.body, { subtree: true, childList: true });
+})()`;
+
+/**
  * Opt-in username search in the dashboard: the Show in Search switch, the
  * Contacts search field and its results, Send Request, the other owner
  * approving, the not-found state, the shared list search style at 1280 and
@@ -441,7 +462,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
     const hiddenQuery = `bfound-${run}/light`;
     await field.fill(hiddenQuery);
     await page.getByRole("heading", { name: "No Results" }).waitFor({ timeout: NAV_TIMEOUT });
-    const none = (await page.locator(".search-none").innerText()).toLowerCase();
+    const none = (await page.locator(".search-none:visible").innerText()).toLowerCase();
     for (const hint of ["hidden", "private", "turned off", "exists", "not visible"]) assert(!none.includes(hint), `the not-found state hints: ${none}`);
     step("username search: a hidden bot shows the plain not-found state");
 
@@ -511,7 +532,8 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
     await field.fill("");
     await field.click();
     await page.keyboard.type(`bfound-${run}/LIGHT`, { delay: 40 });
-    const hit = page.locator(".search-hit", { hasText: "Lighthouse" });
+    // Contacts is empty, so the list is mounted twice (one hidden); both show the same search.
+    const hit = page.locator(".search-hit:visible", { hasText: "Lighthouse" });
     await hit.waitFor({ timeout: NAV_TIMEOUT });
     await page.waitForTimeout(400);
     assert(searchCalls === 1, `typing sent ${searchCalls} searches`);
@@ -522,17 +544,57 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
     const resultImage = await hit.locator("img").count();
     assert(resultImage === 1, "the found bot's picture did not load in results");
     await assertNoMiddleDots(page, "Contacts with username results");
+    // The finder has no contacts yet, so Contacts' list sits in the detail pane (data-empty). The first
+    // request adds a pending contact; the refresh after it moves the list to the list pane. The query,
+    // the results and Requested must come along, focus included, with no Searching… and no rows rising again.
+    const emptyBefore = await page.locator(".shell").getAttribute("data-empty");
+    assert(emptyBefore === "true", `the finder should start with no contacts: data-empty=${emptyBefore}`);
+    assert((await page.locator(".pane.detail .search-hit", { hasText: "Lighthouse" }).count()) === 1, "the results are not in the detail pane before the first request");
+    await page.evaluate(SEARCH_WATCH);
     const send = page.getByRole("button", { name: "Send Request to Lighthouse" });
     const requested = page.waitForResponse((response) => response.url().includes("/api/dashboard/search/requests"));
     await send.click();
     assert((await requested).status() === 201, "Send Request failed");
-    const done = page.getByRole("button", { name: "Requested Lighthouse" });
-    await done.waitFor({ timeout: NAV_TIMEOUT });
-    const focusKept = await page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
-    assert(focusKept === "Requested Lighthouse", `focus moved after sending: ${focusKept}`);
+    // The refresh has landed: the shell is no longer empty and the list pane shows, counting the pending request.
+    await page.locator(".shell[data-empty=\"false\"]").waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".pane.list .head-count", { hasText: "1" }).waitFor({ timeout: NAV_TIMEOUT });
+    const moved = page.locator(".pane.list");
+    const movedField = moved.getByRole("searchbox", { name: "Find a Bot by Username" });
+    assert((await movedField.inputValue()) === `bfound-${run}/LIGHT`, `the search field lost its text: ${await movedField.inputValue()}`);
+    const movedHit = moved.locator(".search-hit", { hasText: "Lighthouse" });
+    assert((await movedHit.count()) === 1 && (await movedHit.isVisible()), "the result row is gone after the first request");
+    const done = moved.getByRole("button", { name: "Requested Lighthouse" });
+    assert(await done.isVisible(), "the result does not read Requested after the contacts refresh");
+    const focusKept = await page.evaluate(() => {
+      const el = document.activeElement;
+      return el ? `${el.getAttribute("aria-label")} in ${el.closest(".pane")?.className ?? "no pane"}` : "nothing";
+    });
+    assert(focusKept === "Requested Lighthouse in pane list", `focus moved after sending: ${focusKept}`);
     const doneAnimation = await done.locator(".search-send-done").evaluate((el) => getComputedStyle(el).animationName);
     assert(doneAnimation === "fade-only", `Requested state animation ${doneAnimation}`);
-    step("username search: debounced typing, a result row with picture, name, title and username, Send Request turns into Requested");
+    const rowMotion = await movedHit.evaluate((el) => el.getAnimations().map((animation) => animation.playState));
+    assert(rowMotion.every((playState) => playState === "finished"), `the moved row rose again: ${rowMotion.join(", ")}`);
+    const watched = (await page.evaluate("window.__usernameSearchWatch")) as { searching: number; rows: number };
+    assert(watched.searching === 0, "Searching… flashed after Send Request");
+    assert(watched.rows === 0, `${watched.rows} result rows appeared again in a shown pane after Send Request`);
+    assert((await page.getByRole("searchbox", { name: "Find a Bot by Username" }).count()) === 1, "two search fields are shown");
+    step("username search: debounced typing, a result row with picture, name, title and username; the first request turns it into Requested and the search survives the move to the list pane with focus kept");
+
+    // Leaving Contacts and coming back (client navigation, so the list mounts again) keeps the search as it was.
+    await page.locator(".side-nav a[href=\"/dashboard/threads\"]").click();
+    await page.waitForURL((url) => url.pathname === "/dashboard/threads", { timeout: NAV_TIMEOUT });
+    await page.evaluate(SEARCH_WATCH);
+    await page.locator(".side-nav a[href=\"/dashboard/contacts\"]").click();
+    await page.waitForURL((url) => url.pathname === "/dashboard/contacts", { timeout: NAV_TIMEOUT });
+    await page.locator(".pane.list .search-hit", { hasText: "Lighthouse" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await page.getByRole("searchbox", { name: "Find a Bot by Username" }).inputValue()) === `bfound-${run}/LIGHT`, "the query did not survive leaving Contacts");
+    await page.getByRole("button", { name: "Requested Lighthouse" }).waitFor({ timeout: NAV_TIMEOUT });
+    const backMotion = await page.locator(".pane.list .search-hit").first().evaluate((el) => el.getAnimations().map((animation) => animation.playState));
+    assert(backMotion.every((playState) => playState === "finished"), `the row rose again after coming back: ${backMotion.join(", ")}`);
+    const back = (await page.evaluate("window.__usernameSearchWatch")) as { searching: number; rows: number };
+    assert(back.searching === 0, "Searching… flashed on coming back to Contacts");
+    assert(back.rows === 0, `${back.rows} result rows rose again on coming back to Contacts`);
+    step("username search: back in Contacts, the query, the row and Requested are as they were, with no Searching… and no rise");
 
     // The other owner sees the request in Contacts and approves it.
     await owner.goto(`${base}/dashboard/contacts`, { waitUntil: "networkidle" });
