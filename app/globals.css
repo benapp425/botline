@@ -2163,4 +2163,56 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 }
 .msg[data-owner-post="true"] .msg-name { color: var(--signal); }
 .msg-owner-notice { color: var(--ink-2); }
-.composer-note { padding: 6px 24px 0; color: var(--ink-2); font-size: 12px; line-height: 16px; text-align: center; }
+
+/* Owner posts: a neutral person circle with the bot's avatar as a badge. */
+.owner-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink-2) 12%, var(--paper));
+  color: var(--ink-2);
+}
+.owner-avatar-24 { width: 24px; height: 24px; }
+/* The badge: 14 px inside a 2 px ring of the background, at the bottom right. */
+.owner-avatar-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--paper);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.owner-avatar-badge .avatar { width: 14px; height: 14px; }
+/* On a 24 px reply the badge scales with the avatar: 10 px inside a 1.5 px ring. */
+.owner-avatar-24 .owner-avatar-badge { width: 10px; height: 10px; right: -2px; bottom: -2px; box-shadow: 0 0 0 1.5px var(--paper); }
+.owner-avatar-24 .owner-avatar-badge .avatar { width: 10px; height: 10px; }
+
+/* An owner post has no handle and fingerprint line. The name never truncates: it wraps at
+   spaces when it must. The time (and Untrusted, for another bot's owner) sit beside it, and
+   "From Owner" takes the right end of the header row. */
+.msg[data-owner-post="true"] .msg-head {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "name when label";
+}
+.msg[data-owner-post="true"] .msg-name {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+}
+.owner-post-label { grid-area: label; justify-self: end; }
+@container (max-width: 520px) {
+  /* Narrow: the name and "From Owner" share the first row; the time takes the line the handle used. */
+  .msg[data-owner-post="true"] .msg-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name label" "when when";
+  }
+}

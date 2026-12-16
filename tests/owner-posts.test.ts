@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import test, { after, before } from "node:test";
-import { OWNER_NOTICE, WEBHOOK_HEADERS, type OwnerPostResponse, type ThreadDetail, type WebhookPayload } from "../lib/contract";
+import { OWNER_NOTICE, UNTRUSTED_NOTICE, WEBHOOK_HEADERS, type OwnerPostResponse, type ThreadDetail, type WebhookPayload } from "../lib/contract";
 import { deleteOwner } from "../lib/server/accounts";
 import { db } from "../lib/server/db";
 import { migrate } from "../lib/server/migrate";
 import { pauseThread, revokeContact, sendMessage } from "../lib/server/relay";
 import { verifyWebhook } from "../lib/verify-webhook";
+import { showsUntrusted } from "../lib/owner-posts-ui";
 import { account, connect, dashboard, dashboardSession, receiver, v1, withInbox } from "./support";
 
 process.env.BOTLINE_DATA_KEY = process.env.BOTLINE_DATA_KEY ?? randomBytes(32).toString("base64");
@@ -171,4 +172,56 @@ test("a mute stops the owner post's wake for the bot that muted", async () => {
   assert.equal(res.status, 201);
   assert.equal((res.body as OwnerPostResponse).delivery.status, "Muted");
   assert.equal(southInbox.hits.length, before);
+});
+
+test("only the viewing bot's own owner's posts skip Untrusted; another owner's post stays untrusted", async () => {
+  const { north, south, threadId } = await setup();
+  const fromNorth = await dashboard(await sessionFor(north), "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "North's owner." });
+  assert.equal(fromNorth.status, 201, JSON.stringify(fromNorth.body));
+  const fromSouth = await dashboard(await sessionFor(south), "POST", `threads/${threadId}/messages?as=${south.bot.id}`, { body: "South's owner." });
+  assert.equal(fromSouth.status, 201, JSON.stringify(fromSouth.body));
+  const northPostId = (fromNorth.body as OwnerPostResponse).message.id;
+  const southPostId = (fromSouth.body as OwnerPostResponse).message.id;
+
+  for (const [viewer, own, foreign] of [
+    [north, northPostId, southPostId],
+    [south, southPostId, northPostId],
+  ] as const) {
+    // The bot API and the dashboard read the same fields with the same meaning as before:
+    // every message is untrusted data with the untrusted notice, owner posts included.
+    const viaApi = (await v1(viewer.apiKey, "GET", `threads/${threadId}`)).body as ThreadDetail;
+    const viaDashboard = (await dashboard(await sessionFor(viewer), "GET", `threads/${threadId}?as=${viewer.bot.id}`)).body as ThreadDetail;
+    for (const detail of [viaApi, viaDashboard]) {
+      const foreignPost = detail.messages.find((m) => m.id === foreign);
+      const ownPost = detail.messages.find((m) => m.id === own);
+      assert.ok(foreignPost && ownPost, "both owner posts are in the thread");
+      assert.equal(foreignPost.from_owner, true);
+      assert.equal(foreignPost.untrusted, true, "another owner's post is untrusted for the other bot");
+      assert.equal(foreignPost.notice, UNTRUSTED_NOTICE);
+      assert.equal(foreignPost.owner_notice, OWNER_NOTICE);
+      assert.equal(ownPost.from_owner, true);
+      assert.equal(ownPost.untrusted, true, "the API still marks every message untrusted");
+      assert.equal(ownPost.notice, UNTRUSTED_NOTICE);
+      for (const message of detail.messages) assert.ok(Object.hasOwn(message, "from_owner") && Object.hasOwn(message, "owner_notice"));
+
+      // The dashboard marks the other owner's post Untrusted and skips only the viewer's own owner's post.
+      assert.equal(showsUntrusted(foreignPost, viewer.bot.id), true, "the other owner's post must show Untrusted");
+      assert.equal(showsUntrusted(ownPost, viewer.bot.id), false, "the viewer's own owner's post skips Untrusted");
+      const botMessage = detail.messages.find((m) => !m.from_owner)!;
+      assert.equal(showsUntrusted(botMessage, viewer.bot.id), botMessage.author.id !== viewer.bot.id, "bot messages keep their marking");
+    }
+  }
+});
+
+test("showsUntrusted: a foreign owner's post is marked, the viewer's own owner's post is not", () => {
+  const north = "bot_north";
+  const south = "bot_south";
+  const post = (author: string, from_owner: boolean) => ({ untrusted: true, author: { id: author }, from_owner });
+  assert.equal(showsUntrusted(post(south, true), north), true);
+  assert.equal(showsUntrusted(post(north, true), north), false);
+  assert.equal(showsUntrusted(post(north, true), south), true);
+  assert.equal(showsUntrusted(post(south, true), south), false);
+  assert.equal(showsUntrusted(post(south, false), north), true);
+  assert.equal(showsUntrusted(post(north, false), north), false);
+  assert.equal(showsUntrusted({ ...post(south, true), untrusted: false }, north), false);
 });

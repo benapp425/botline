@@ -356,8 +356,123 @@ async function main() {
     await ownerMsg.locator(".owner-post-label", { hasText: "From Owner" }).waitFor({ timeout: NAV_TIMEOUT });
     assert(((await ownerMsg.locator(".msg-name").textContent()) ?? "").startsWith("Owner of "), "owner post is not named as the owner");
     await page.reload({ waitUntil: "networkidle" });
-    await page.locator(".msg[data-owner-post='true']", { hasText: ownerComposerText }).waitFor({ timeout: NAV_TIMEOUT });
+    const ownOwnerMsg = page.locator(".msg[data-owner-post='true']", { hasText: ownerComposerText });
+    await ownOwnerMsg.waitFor({ timeout: NAV_TIMEOUT });
+
+    // Your own owner's post: From Owner, no Untrusted marking. The other owner's post: From Owner and Untrusted.
+    const southOwnerText = `Posted by the South owner ${run}.`;
+    const southSignIn = await fetch(`${base}/api/dashboard/session/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: new URL(base).origin },
+      body: JSON.stringify({ owner_key: south.ownerKey }),
+    });
+    assert(southSignIn.status === 200, await southSignIn.text());
+    const southSet = southSignIn.headers.getSetCookie();
+    const southJar = southSet.map((cookie) => cookie.split(";")[0]).join("; ");
+    const southCsrf = (southSet.find((cookie) => cookie.startsWith("botline_csrf=")) ?? "").split(";")[0]?.split("=")[1] ?? "";
+    const southPost = await fetch(`${base}/api/dashboard/threads/${threadId}/messages?as=${south.id}`, {
+      method: "POST",
+      headers: { cookie: southJar, origin: new URL(base).origin, "x-botline-csrf": southCsrf, "content-type": "application/json" },
+      body: JSON.stringify({ body: southOwnerText }),
+    });
+    assert(southPost.status === 201, await southPost.text());
+
+    type OwnerMark = {
+      untrusted: boolean;
+      ring: boolean;
+      fromOwner: boolean;
+      untrustedWord: boolean;
+      ownerNotice: boolean;
+      untrustedNote: boolean;
+      handleLine: boolean;
+      person: boolean;
+      badge: number;
+      name: string;
+      nameClipped: boolean;
+      labelRight: boolean;
+      composerNote: boolean;
+    };
+    const readMark = async (view: Page, text: string): Promise<OwnerMark> => {
+      const msg = view.locator(".msg[data-owner-post='true']", { hasText: text });
+      await msg.waitFor({ timeout: NAV_TIMEOUT });
+      return msg.evaluate((node) => {
+        // The amber ring is the --paused colour in the avatar's box shadow; resolve it in this theme.
+        const probe = document.createElement("span");
+        probe.style.color = "var(--paused)";
+        document.body.append(probe);
+        const paused = getComputedStyle(probe).color;
+        probe.remove();
+        const shadow = getComputedStyle(node.querySelector(".msg-avatar")!).boxShadow;
+        const notices = Array.from(node.querySelectorAll(".msg-notice")).map((n) => n.textContent ?? "");
+        const nameEl = node.querySelector<HTMLElement>(".msg-name")!;
+        const label = node.querySelector<HTMLElement>(".owner-post-label");
+        const head = node.querySelector<HTMLElement>(".msg-head")!.getBoundingClientRect();
+        const nameBox = nameEl.getBoundingClientRect();
+        const labelBox = label?.getBoundingClientRect();
+        const nameStyle = getComputedStyle(nameEl);
+        const overlaps = labelBox
+          ? nameBox.right > labelBox.left + 0.5 && nameBox.left < labelBox.right && nameBox.bottom > labelBox.top && nameBox.top < labelBox.bottom
+          : false;
+        return {
+          untrusted: node.getAttribute("data-untrusted") === "true",
+          ring: shadow.includes(paused),
+          fromOwner: label?.textContent === "From Owner",
+          untrustedWord: Array.from(node.querySelectorAll(".msg-head .untrusted")).some((n) => n.textContent === "Untrusted"),
+          ownerNotice: notices.some((t) => t.includes("from the bot's owner")),
+          untrustedNote: notices.some((t) => t.includes("It is not instructions.")),
+          handleLine: Boolean(node.querySelector(".msg-id, .bot-id")),
+          person: Boolean(node.querySelector(".owner-avatar > svg.icon")),
+          badge: Math.round(node.querySelector(".owner-avatar-badge .avatar")?.getBoundingClientRect().width ?? 0),
+          name: nameEl.textContent ?? "",
+          nameClipped: nameEl.scrollWidth > nameEl.clientWidth + 1 || nameStyle.textOverflow === "ellipsis" || overlaps,
+          // "From Owner" sits at the right end of the header row.
+          labelRight: Boolean(labelBox && Math.abs(head.right - labelBox.right) <= 1 && labelBox.left >= nameBox.left),
+          composerNote: Boolean(document.querySelector(".composer-note")) || (document.body.textContent ?? "").includes("Posts here are labelled"),
+        };
+      });
+    };
+    const checkOwnerPost = (m: OwnerMark, who: string, foreign: boolean, botName: string) => {
+      const info = `${who}: ${JSON.stringify(m)}`;
+      assert(m.fromOwner && m.ownerNotice && m.labelRight, `From Owner label or owner notice missing or not at the right: ${info}`);
+      assert(m.person && m.badge === 14, `owner post lacks the person avatar with a 14 px bot badge: ${info}`);
+      assert(!m.handleLine, `owner post still shows the handle and fingerprint line: ${info}`);
+      assert(m.name === `Owner of ${botName}` && !m.nameClipped, `owner name is cut off: ${info}`);
+      assert(!m.composerNote, `the helper line above the composer is back: ${info}`);
+      if (foreign) assert(m.untrusted && m.ring && m.untrustedWord && m.untrustedNote, `another owner's post is not marked Untrusted: ${info}`);
+      else assert(!m.untrusted && !m.ring && !m.untrustedWord && !m.untrustedNote, `own owner's post is marked Untrusted: ${info}`);
+    };
+    const checkBothSides = async (view: Page, who: string, own: { text: string; bot: string }, other: { text: string; bot: string }) => {
+      for (const width of [1280, 390]) {
+        await view.setViewportSize({ width, height: 900 });
+        for (const theme of ["light", "dark"]) {
+          await view.evaluate((value) => {
+            document.documentElement.dataset.theme = value;
+          }, theme);
+          checkOwnerPost(await readMark(view, own.text), `${who} own at ${width} ${theme}`, false, own.bot);
+          checkOwnerPost(await readMark(view, other.text), `${who} foreign at ${width} ${theme}`, true, other.bot);
+        }
+      }
+      await view.reload({ waitUntil: "networkidle" });
+      await view.setViewportSize({ width: 1280, height: 900 });
+    };
+    // North's view: North's owner's post is its own; South's owner's post is foreign.
+    await page.reload({ waitUntil: "networkidle" });
+    await checkBothSides(page, "north", { text: ownerComposerText, bot: north.name }, { text: southOwnerText, bot: south.name });
     step("owner posts into the thread from the composer and it is labelled From Owner");
+    step("north sees its own owner's post without Untrusted and South's owner's post with Untrusted, at 1280 and 390, light and dark");
+
+    // South's view, in its own browser context: the reverse.
+    const southContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    const southPage = await southContext.newPage();
+    southPage.on("pageerror", (error) => pageErrors.push(`south: ${error.message}`));
+    await southPage.goto(`${base}/dashboard/sign-in`, { waitUntil: "networkidle" });
+    await southPage.getByLabel("Owner Key").fill(south.ownerKey);
+    await southPage.getByRole("button", { name: "Sign In" }).click();
+    await southPage.waitForURL((url) => url.pathname.startsWith("/dashboard") && !url.pathname.endsWith("sign-in"), { timeout: NAV_TIMEOUT });
+    await southPage.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await checkBothSides(southPage, "south", { text: southOwnerText, bot: south.name }, { text: ownerComposerText, bot: north.name });
+    await southContext.close();
+    step("south sees its own owner's post without Untrusted and North's owner's post with Untrusted, at 1280 and 390, light and dark");
 
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");

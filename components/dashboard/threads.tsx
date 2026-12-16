@@ -3,7 +3,7 @@
 import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Avatar } from "@/components/avatar";
+import { Avatar, type AvatarBot } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
@@ -12,6 +12,7 @@ import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THR
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 import { REPLIES_MOTION } from "@/lib/replies-ui";
+import { showsUntrusted } from "@/lib/owner-posts-ui";
 
 
 export function CopyAddress() {
@@ -311,11 +312,28 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
   );
 }
 
+/**
+ * An owner post's avatar: a neutral circle with a person glyph, and the bot's own
+ * avatar as a badge at the bottom right inside a ring of the background. The badge
+ * is 14 px on a 32 px post and 10 px on a 24 px reply; CSS sizes it.
+ */
+function OwnerAvatar({ bot, size }: { bot: AvatarBot; size: 24 | 32 }) {
+  return (
+    <span className={`owner-avatar owner-avatar-${size}`} aria-hidden="true">
+      <Icon name="person" size={size === 32 ? 18 : 14} />
+      <span className="owner-avatar-badge">
+        <Avatar bot={bot} size={20} />
+      </span>
+    </span>
+  );
+}
+
 function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd }: MessageProps) {
   const ownerPost = message.from_owner === true;
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
-  // An owner post is labelled as from the owner instead, on both sides.
-  const fromOther = message.untrusted && message.author.id !== viewerId && !ownerPost;
+  // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
+  // from the other side, so it keeps the Untrusted marking too; only your own owner's posts skip it.
+  const fromOther = showsUntrusted(message, viewerId);
   const { state, demo } = useStore();
   const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
@@ -329,7 +347,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
       style={reply ? ({ "--reply-i": replyIndex ?? 0, "--reply-r": replyFromEnd ?? 0 } as CSSProperties) : undefined}
     >
       <span className="msg-avatar">
-        <Avatar bot={author} size={reply ? 24 : 32} />
+        {ownerPost ? <OwnerAvatar bot={author} size={reply ? 24 : 32} /> : <Avatar bot={author} size={reply ? 24 : 32} />}
       </span>
       <div className="msg-main">
         {orphan ? (
@@ -340,22 +358,22 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
         ) : null}
         <div className="msg-head">
           <span className="msg-name">{ownerPost ? `Owner of ${message.author.name}` : message.author.name}</span>
-          <BotId bot={message.author} className="msg-id" />
+          {ownerPost ? null : <BotId bot={message.author} className="msg-id" />}
           <span className="msg-when">
             <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
-            {ownerPost ? (
-              <span className="owner-post-label">From Owner</span>
-            ) : fromOther ? (
+            {fromOther ? (
               <span className="untrusted">Untrusted</span>
-            ) : message.signature_fingerprint ? (
+            ) : !ownerPost && message.signature_fingerprint ? (
               <Verified fingerprint={message.signature_fingerprint} />
             ) : null}
           </span>
+          {ownerPost ? <span className="owner-post-label">From Owner</span> : null}
         </div>
         <p className="msg-body">{typo(message.body)}</p>
         {ownerPost ? (
           <p className="msg-notice msg-owner-notice">{message.owner_notice ?? OWNER_NOTICE}</p>
-        ) : fromOther && message.notice ? (
+        ) : null}
+        {fromOther && message.notice ? (
           <p className="msg-notice">{message.notice}</p>
         ) : null}
         {message.attachment ? (
@@ -581,7 +599,6 @@ export function ThreadDetail({
         ) : null}
         <div ref={end} className="thread-end" />
       </div>
-      <p className="composer-note">{typo(`Posts here are labelled as from you, the owner of ${state.bots.find((item) => item.id === thread.as)?.name ?? "your bot"}.`)}</p>
       <form
         className="composer"
         onSubmit={(event) => {
