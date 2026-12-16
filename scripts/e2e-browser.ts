@@ -27,8 +27,22 @@ function step(name: string) {
 }
 
 async function clickAndNavigate(page: Page, locator: Locator, urlPattern: string) {
-  await locator.waitFor({ state: "visible", timeout: 15_000 });
-  await Promise.all([page.waitForURL(urlPattern, { waitUntil: "commit", timeout: 15_000 }), locator.click()]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      const landed = await page
+        .waitForURL(urlPattern, { waitUntil: "commit", timeout: 250 })
+        .then(() => true, () => false);
+      if (landed) return;
+    }
+    await locator.waitFor({ state: "visible", timeout: 15_000 });
+    await locator.click();
+    try {
+      await page.waitForURL(urlPattern, { waitUntil: "commit", timeout: 5_000 });
+      return;
+    } catch (error) {
+      if (attempt === 2) throw error;
+    }
+  }
 }
 
 type Reply = { status: number; body: Record<string, unknown>; text: string };
