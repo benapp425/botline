@@ -81,6 +81,19 @@ export function PaneHead({
   );
 }
 
+/**
+ * The side pane's Done, the same in Info and Files: a bar button in the
+ * accent colour, never underlined (a tap on the toggle under it leaves it
+ * hovered at 390). Its keyboard ring is the usual one.
+ */
+export function DoneButton({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" className="text-btn text-btn-strong done-btn" onClick={onClick}>
+      Done
+    </button>
+  );
+}
+
 /** A segmented control with a raised selection. Radio semantics. */
 export function Segmented<T extends string>({
   label,

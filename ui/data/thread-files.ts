@@ -114,3 +114,18 @@ function demoKind(version: { text?: string | null; binary?: boolean } | undefine
 export function shareCount(count: number): string {
   return count === 1 ? "1 Share" : `${count} Shares`;
 }
+
+/**
+ * A Files row's line 2: the newest shared version's label, then who wrote it,
+ * or "Unavailable" when the bot can no longer read the file ("v1 Unavailable";
+ * just "Unavailable" once that version is removed). `spoken` is line 2 for
+ * the row's accessible label.
+ */
+export function rowDetail(file: ThreadFile): { version: string | null; author: PublicBot | null; unavailable: boolean; spoken: string | null } {
+  const latest = file.shares[0];
+  const version = latest ? (latest.version_label ?? (latest.version_number !== null ? versionLabel(latest.version_number) : null)) : null;
+  const author = file.available ? (latest?.version_author ?? null) : null;
+  if (!file.available) return { version, author: null, unavailable: true, spoken: version ? `${version} unavailable` : "unavailable" };
+  const spoken = version && author ? `${version} by ${author.name}` : (version ?? author?.name ?? null);
+  return { version, author, unavailable: false, spoken };
+}
