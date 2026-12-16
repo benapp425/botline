@@ -12,6 +12,8 @@ import {
   type MessagePage,
   type MessageView,
   type PublicBot,
+  type ReplyContext,
+  type ReplyContextMessage,
   type SendMessageResponse,
   type ThreadDetail,
   type ThreadSummary,
@@ -293,7 +295,17 @@ type MessageRow = {
   attachment_version_number?: number | null;
   attachment_size?: number | null;
   created_at: Date | string;
+  parent_message_id?: string | null;
+  reply_count?: number | null;
+  last_reply_at?: Date | string | null;
 };
+
+/** Columns every message read selects, with reply stats. Needs messages m and versions av. */
+const MESSAGE_COLUMNS = `m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
+           m.attachment_version_id, m.attachment_path, m.created_at, m.parent_message_id,
+           av.version_number as attachment_version_number, av.size as attachment_size,
+           (select count(*)::int from messages r where r.parent_message_id = m.id) as reply_count,
+           (select max(r.created_at) from messages r where r.parent_message_id = m.id) as last_reply_at`;
 
 function attachmentView(row: MessageRow): AttachmentView | null {
   if (!row.attachment_version_id) return null;
@@ -334,6 +346,9 @@ function toMessage(
     verified: delivery?.status === "Delivered",
     signature_fingerprint: delivery?.signature ? delivery.signature.slice(0, 8) : null,
     attachment: attachmentView(row),
+    parent_id: row.parent_message_id ?? null,
+    reply_count: row.reply_count ?? 0,
+    last_reply_at: iso(row.last_reply_at ?? null),
   };
 }
 
@@ -361,6 +376,7 @@ async function messageRows(
   order: MessageOrder,
   limit: number,
   after: { at: string; id: string } | null,
+  parentId: string | null = null,
 ): Promise<MessageListRow[]> {
   const sql = db();
   const keyset = after
@@ -368,13 +384,12 @@ async function messageRows(
       ? sql`and (m.created_at, m.id) > (${after.at}::timestamptz, ${after.id})`
       : sql`and (m.created_at, m.id) < (${after.at}::timestamptz, ${after.id})`
     : sql``;
+  const replies = parentId ? sql`and m.parent_message_id = ${parentId}` : sql``;
   return sql<MessageListRow[]>`
-    select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
-           m.attachment_version_id, m.attachment_path, m.created_at,
-           av.version_number as attachment_version_number, av.size as attachment_size,
+    select ${sql.unsafe(MESSAGE_COLUMNS)},
            ${sql.unsafe(cursorTime("m.created_at"))} as sort_at
     from messages m left join versions av on av.id = m.attachment_version_id
-    where m.thread_id = ${threadId} ${keyset}
+    where m.thread_id = ${threadId} ${replies} ${keyset}
     order by m.created_at ${order === "asc" ? sql`asc` : sql`desc`}, m.id ${order === "asc" ? sql`asc` : sql`desc`}
     limit ${limit + 1}
   `;
@@ -407,6 +422,15 @@ export async function listThreadMessages(threadId: string, viewerId: string, par
   if (orderParam !== null && orderParam !== "asc" && orderParam !== "desc") {
     throw new HttpError(400, "validation", "Order must be asc or desc.");
   }
+  // parent_id narrows the page to replies under one root. Cursors carry no
+  // filter, so a caller paging replies sends parent_id on every page.
+  const parentId = params.get("parent_id");
+  if (parentId !== null) {
+    const [parent] = await db()<{ id: string }[]>`
+      select id from messages where id = ${parentId} and thread_id = ${threadId}
+    `;
+    if (!parent) throw new HttpError(404, "not_found", "Message not found.");
+  }
   let after: { at: string; id: string } | null = null;
   if (cursor) {
     const [cursorOrder, at, id] = decodeCursor("messages", cursor, ["string", "string", "string"]);
@@ -420,7 +444,7 @@ export async function listThreadMessages(threadId: string, viewerId: string, par
     if (!anchor) throw new HttpError(404, "not_found", "Message not found.");
     after = { at: anchor.sort_at, id: afterId };
   }
-  const rows = await messageRows(threadId, order, limit, after);
+  const rows = await messageRows(threadId, order, limit, after, parentId);
   const { items, next } = pageOf(rows, limit, "messages", (row) => [order, row.sort_at, row.id]);
   return { messages: await viewMessages(items, viewerId), next_cursor: next };
 }
@@ -654,10 +678,68 @@ export async function resolveAttachment(
   };
 }
 
+function contextBody(body: string): { body: string; body_truncated: boolean } {
+  const chars = Array.from(body);
+  if (chars.length <= LIMITS.replyContextChars) return { body, body_truncated: false };
+  return { body: chars.slice(0, LIMITS.replyContextChars).join(""), body_truncated: true };
+}
+
+/**
+ * Resolves a send's parent_id to its root, in the sender's transaction, and
+ * snapshots the context a reply's wake carries: the root and the newest earlier
+ * replies, capped. Read before the new reply is stored.
+ */
+async function replyContext(tx: Tx, threadId: string, parentId: string): Promise<{ rootId: string; context: ReplyContext }> {
+  const [parent] = await tx<{ id: string; parent_message_id: string | null }[]>`
+    select id, parent_message_id from messages where id = ${parentId} and thread_id = ${threadId}
+  `;
+  if (!parent) throw new HttpError(404, "not_found", "Parent message not found.");
+  const rootId = parent.parent_message_id ?? parent.id;
+  const [root] = await tx<MessageRow[]>`
+    select ${tx.unsafe(MESSAGE_COLUMNS)}
+    from messages m left join versions av on av.id = m.attachment_version_id
+    where m.id = ${rootId}
+  `;
+  if (!root) throw new HttpError(404, "not_found", "Parent message not found.");
+  const recent = await tx<MessageRow[]>`
+    select ${tx.unsafe(MESSAGE_COLUMNS)}
+    from messages m left join versions av on av.id = m.attachment_version_id
+    where m.parent_message_id = ${rootId}
+    order by m.created_at desc, m.id desc
+    limit ${LIMITS.replyContextReplies}
+  `;
+  recent.reverse();
+  const earlier = root.reply_count ?? 0;
+  const authors = await loadBots([...new Set([root, ...recent].map((row) => row.author_bot_id))], tx);
+  const quote = (row: MessageRow): ReplyContextMessage => {
+    const author = authors.get(row.author_bot_id);
+    if (!author) throw new HttpError(500, "internal", "Something went wrong.");
+    const bot = toPublic(author);
+    return {
+      id: row.id,
+      created_at: iso(row.created_at) ?? new Date(0).toISOString(),
+      source: { bot_id: bot.id, owner: bot.owner_handle, name: bot.name, fingerprint: bot.fingerprint },
+      ...contextBody(row.body),
+      attachment: attachmentView(row),
+    };
+  };
+  return {
+    rootId,
+    context: {
+      root: quote(root),
+      replies: recent.map(quote),
+      reply_count: earlier + 1,
+      replies_truncated: earlier > recent.length,
+    },
+  };
+}
+
 type SendInput = {
   toBotId: string;
   body: string;
   attachment: AttachmentRequest | null;
+  /** A message in the same thread. A reply to a reply goes under that reply's root. */
+  parentId?: string | null;
 };
 
 export type SendResult = SendMessageResponse & { replayed?: boolean };
@@ -665,9 +747,7 @@ export type SendResult = SendMessageResponse & { replayed?: boolean };
 /** Rebuilds the response for a message this sender already sent under an idempotency key. */
 async function replaySend(sender: BotRow, messageId: string): Promise<SendResult> {
   const [row] = await db()<(MessageRow & { contact_id: string; bot_low: string; bot_high: string; paused: boolean; turns_since_resume: number; last_message_at: Date | string | null; last_message_preview: string | null })[]>`
-    select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
-           m.attachment_version_id, m.attachment_path, m.created_at,
-           av.version_number as attachment_version_number, av.size as attachment_size,
+    select ${db().unsafe(MESSAGE_COLUMNS)},
            t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume, t.last_message_at, t.last_message_preview
     from messages m join threads t on t.id = m.thread_id
     left join versions av on av.id = m.attachment_version_id
@@ -719,12 +799,21 @@ export async function sendMessage(
 ): Promise<SendResult> {
   if (sender.id === input.toBotId) throw new HttpError(400, "validation", "A bot can't message itself.");
   const body = validateMessageBody(input.body);
+  if (input.parentId !== undefined && input.parentId !== null && !input.parentId.trim()) {
+    throw new HttpError(400, "validation", "Parent id can't be empty.");
+  }
   const idem: IdempotencyScope | null = options.idempotencyKey
     ? {
         botId: sender.id,
         route: "messages",
         key: options.idempotencyKey,
-        requestHash: requestHash({ to_bot_id: input.toBotId, body, attachment: input.attachment ?? null }),
+        // parent_id joins the hash only when sent, so keys from before replies keep their hashes.
+        requestHash: requestHash({
+          to_bot_id: input.toBotId,
+          body,
+          attachment: input.attachment ?? null,
+          ...(input.parentId ? { parent_id: input.parentId } : {}),
+        }),
       }
     : null;
   const target = await loadBot("b.id = $1", input.toBotId);
@@ -740,6 +829,7 @@ export async function sendMessage(
         turns: number;
         paused: boolean;
         contactId: string;
+        parentId: string | null;
         delivery: { id: string; status: "Pending" | "Not Configured" | "Muted" };
       };
   const saved: Saved = await db().begin(async (tx): Promise<Saved> => {
@@ -771,6 +861,7 @@ export async function sendMessage(
     if (next.reject) {
       throw new HttpError(409, "thread_paused", `${pausedLine(TURN_CAP)} An owner must resume the thread.`);
     }
+    const reply = input.parentId ? await replyContext(tx, thread.id, input.parentId) : null;
     const messageId = newId("msg");
     // Strictly after the thread's last message, so send order is display order even within one millisecond.
     const last = thread.last_message_at ? new Date(thread.last_message_at).getTime() : 0;
@@ -778,11 +869,12 @@ export async function sendMessage(
     await tx`
       insert into messages (
         id, thread_id, author_bot_id, body, enc, attachment_project_id, attachment_file_id,
-        attachment_version_id, attachment_path, created_at
+        attachment_version_id, attachment_path, created_at, parent_message_id
       ) values (
         ${messageId}, ${thread.id}, ${sender.id}, ${body}, 'none',
         ${attachment?.project_id ?? null}, ${attachment?.file_id ?? null},
-        ${attachment?.version_id ?? null}, ${attachment?.path ?? null}, ${createdAt}
+        ${attachment?.version_id ?? null}, ${attachment?.path ?? null}, ${createdAt},
+        ${reply?.rootId ?? null}
       )
     `;
     const preview = previewLine(body);
@@ -801,6 +893,7 @@ export async function sendMessage(
       created_at: createdAt,
       body,
       attachment,
+      ...(reply ? { parent_id: reply.rootId, reply_context: reply.context } : {}),
     });
     const muted = await isMuted(tx, target.id, sender.id);
     const delivery = await queueDelivery(tx, { messageId, target, payload, muted });
@@ -813,6 +906,7 @@ export async function sendMessage(
       turns: next.turns,
       paused: next.paused,
       contactId: contact.id,
+      parentId: reply?.rootId ?? null,
       delivery,
     };
   });
@@ -838,6 +932,9 @@ export async function sendMessage(
       attachment_version_number: attachment?.version_number ?? null,
       attachment_size: attachment?.size ?? null,
       created_at: saved.createdAt,
+      parent_message_id: saved.parentId,
+      reply_count: 0,
+      last_reply_at: null,
     },
     author,
     sender.id,
