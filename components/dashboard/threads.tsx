@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
-import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
+import { BotId, EmptyState, PaneHead, useCopy, Sep } from "@/components/kit";
 import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
@@ -281,7 +281,7 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
         <Icon name="chevron-right" size={14} />
         <span className="replies-count">{open ? "Hide Replies" : replyWord(count)}</span>
         {!open && lastAt ? (
-          <span className="replies-last">{`\u00b7 Last reply ${replyWhen(formatWhen(lastAt))}`}</span>
+          <span className="replies-last">{`Last reply ${replyWhen(formatWhen(lastAt))}`}</span>
         ) : null}
       </button>
       {mounted ? (
@@ -358,7 +358,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
           >
             <Icon name="file" size={14} />
             <span className="mono">
-              {message.attachment.path} · {message.attachment.version_label ?? message.attachment.version_id.replace(/^.*_(\d+)$/, "v$1")}
+              <span>{message.attachment.path}</span><Sep /><span>{message.attachment.version_label ?? message.attachment.version_id.replace(/^.*_(\d+)$/, "v$1")}</span>
             </span>
           </Link>
         ) : null}

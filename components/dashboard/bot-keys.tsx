@@ -140,8 +140,14 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
     [],
   );
 
+  // A full page load starts with a placeholder owner (id ""); adopt the real id once it loads.
+  const ownerId = state.owner.id;
+  useEffect(() => {
+    if (!botId && ownerId) setBotId(ownerId);
+  }, [botId, ownerId]);
+
   const load = useCallback(async () => {
-    if (demo) return;
+    if (demo || !botId) return;
     try {
       const result = await api<BotKeysResponse>("GET", `/bots/${encodeURIComponent(botId)}/keys`);
       setKeys(result.data.keys);

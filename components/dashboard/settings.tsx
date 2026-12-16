@@ -10,6 +10,7 @@ import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
 import { BotKeysSection } from "@/components/dashboard/bot-keys";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
+import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
 import { LIMITS, type BotKeysResponse, type PublicBot } from "@/lib/contract";
@@ -62,7 +63,9 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
   useEffect(() => {
     if (demo) return;
     let cancelled = false;
-    const ids = state.bots.length ? state.bots.map((bot) => bot.id) : [owner.id];
+    // On a full page load the owner starts as a placeholder with id ""; wait for the real id.
+    const ids = (state.bots.length ? state.bots.map((bot) => bot.id) : [owner.id]).filter(Boolean);
+    if (!ids.length) return;
     Promise.all(ids.map((id) => api<BotKeysResponse>("GET", `/bots/${encodeURIComponent(id)}/keys`)))
       .then((results) => {
         if (cancelled) return;
@@ -185,7 +188,7 @@ function Overview() {
               <span className="cell-value status-value">
                 <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
                 <span>{owner.webhook.status}</span>
-                {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
+                {owner.webhook.last_success_at ? <><Sep /><span className="muted-inline">Last success {formatWhen(owner.webhook.last_success_at)}</span></> : null}
               </span>
               <Icon name="chevron-right" size={16} />
             </Link>
@@ -428,10 +431,10 @@ function FailedDeliveries() {
           <li key={letter.id} className="cell">
             <span className="cell-stack">
               <span>
-                {letter.from.name} · {letter.status}
+                {letter.from.name}<Sep />{letter.status}
               </span>
               <span className="cell-sub">
-                {letter.last_error ?? "No answer"} · {formatWhen(letter.last_attempt_at ?? letter.created_at)}
+                {letter.last_error ?? "No answer"}<Sep />{formatWhen(letter.last_attempt_at ?? letter.created_at)}
               </span>
             </span>
             <button
@@ -519,7 +522,7 @@ function LiveRoutineSection() {
             <span className="cell-value status-value">
               <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
               <span className={owner.webhook.status === "Connected" || owner.webhook.status === "Waiting for First Message" ? undefined : "state-paused"}>{owner.webhook.status}</span>
-              {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
+              {owner.webhook.last_success_at ? <><Sep /><span className="muted-inline">Last success {formatWhen(owner.webhook.last_success_at)}</span></> : null}
             </span>
           </li>
         </ul>
@@ -613,7 +616,7 @@ function DemoRoutineSection() {
             <span className="cell-value status-value">
               <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
               <span className={owner.webhook.status === "Connected" || owner.webhook.status === "Waiting for First Message" ? undefined : "state-paused"}>{owner.webhook.status}</span>
-              {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
+              {owner.webhook.last_success_at ? <><Sep /><span className="muted-inline">Last success {formatWhen(owner.webhook.last_success_at)}</span></> : null}
             </span>
           </li>
         </ul>

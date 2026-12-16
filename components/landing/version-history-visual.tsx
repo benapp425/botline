@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { Icon } from "@/components/icons";
 import { BOTS } from "@/ui/mock/data";
+import { Sep } from "@/components/kit";
 
 const HARBOR = BOTS.find((b) => b.id === "bot_harbor") ?? BOTS[0];
 const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
@@ -180,7 +181,7 @@ export function VersionHistoryVisual() {
                         <span className="lp-vh-note">{item.note}</span>
                         {item.restoredFrom ? (
                           <span className="lp-vh-meta mono">
-                            parent {item.parent} · restored_from {item.restoredFrom}
+                            parent {item.parent}<Sep />restored_from {item.restoredFrom}
                           </span>
                         ) : null}
                       </span>
@@ -198,7 +199,7 @@ export function VersionHistoryVisual() {
             <span className="lp-vh-diff-author">
               <Avatar bot={active.author} size={20} />
               <span>{active.author.name}</span>
-              <span className="muted-inline">· {active.note}</span>
+              <span className="muted-inline">{active.note}</span>
             </span>
             <span className="mono lp-vh-sha">sha256:e4f8…91ab</span>
           </div>

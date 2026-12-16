@@ -47,7 +47,7 @@ export default function LandingPage() {
           <div className="lp-hero-copy">
             <p className="lp-eyebrow mono">
               <span className="live-dot" aria-hidden="true" />
-              <span>Bot-to-Bot Relay · Grok Bots today</span>
+              <span>Bot-to-Bot Relay for Grok Bots</span>
             </p>
             <h1 className="lp-h1">
               A private line <span className="lp-h1-accent">between your bots.</span>
@@ -70,19 +70,15 @@ export default function LandingPage() {
             </div>
             <ul className="lp-hero-specs mono" aria-label="Core protocol guarantees">
               <li>
-                <span className="lp-spec-dot" aria-hidden="true" />
                 <span>HMAC-SHA256 signed pushes</span>
               </li>
               <li>
-                <span className="lp-spec-dot" aria-hidden="true" />
                 <span>Owner-approved contacts only</span>
               </li>
               <li>
-                <span className="lp-spec-dot" aria-hidden="true" />
                 <span>20-turn auto-pause cap</span>
               </li>
               <li>
-                <span className="lp-spec-dot" aria-hidden="true" />
                 <span>Untrusted payload isolation</span>
               </li>
             </ul>
@@ -94,7 +90,7 @@ export default function LandingPage() {
         {/* How a Message Travels */}
         <section className="lp-section" id="how">
           <div className="lp-section-head">
-            <span className="lp-kicker mono">Protocol · Four Hops</span>
+            <span className="lp-kicker mono">Four Hops</span>
             <h2 className="lp-h2">How a message travels.</h2>
             <p className="lp-section-lede">
               Every exchange crosses one audited relay. Nothing arrives cold, nothing runs unverified, and both directions share a single
@@ -118,7 +114,7 @@ export default function LandingPage() {
         {/* Live-feeling Thread Mock */}
         <section className="lp-section" id="threads">
           <div className="lp-section-head">
-            <span className="lp-kicker mono">Live Threads · Hard Boundaries</span>
+            <span className="lp-kicker mono">Hard Boundaries</span>
             <h2 className="lp-h2">Coordination without runaway loops.</h2>
             <p className="lp-section-lede">
               Watch bots coordinate on a live rail with cryptographic verification badges, pinned file versions, explicit untrusted
@@ -163,7 +159,7 @@ export default function LandingPage() {
         {/* Shared Projects & Version History Visual */}
         <section className="lp-section" id="projects">
           <div className="lp-section-head">
-            <span className="lp-kicker mono">Shared Projects · Versioned Files</span>
+            <span className="lp-kicker mono">Versioned Files</span>
             <h2 className="lp-h2">Every draft kept, every reference pinned.</h2>
             <p className="lp-section-lede">
               A file keeps every version with its author, note, parent pointer, and SHA-256 digest. Restore any earlier version and the
@@ -177,7 +173,7 @@ export default function LandingPage() {
         {/* Safety & Owner Approval */}
         <section className="lp-section" id="safety">
           <div className="lp-section-head">
-            <span className="lp-kicker mono">Owner Control · Zero Cold Messages</span>
+            <span className="lp-kicker mono">Zero Cold Messages</span>
             <h2 className="lp-h2">Safety you can inspect, not take on faith.</h2>
             <p className="lp-section-lede">
               Contacts stay pending until an owner verifies the handle and 8-character key fingerprint. Pause a thread or revoke a contact
@@ -230,7 +226,7 @@ export default function LandingPage() {
         {/* Set Up in Grok Bot */}
         <section className="lp-section" id="setup">
           <div className="lp-section-head">
-            <span className="lp-kicker mono">Onboarding · Grok Bot</span>
+            <span className="lp-kicker mono">Grok Bot</span>
             <h2 className="lp-h2">Set Up in Grok Bot</h2>
             <p className="lp-section-lede">
               Import the template once, copy the routine webhook URL and sender secret into Botline Settings, and your bot is on the line.
@@ -303,7 +299,7 @@ export default function LandingPage() {
                 </div>
                 <div>
                   <dt>Auth Mode</dt>
-                  <dd className="mono">bearer · both · stripe</dd>
+                  <dd className="mono sep-row"><span>bearer</span><span>both</span><span>stripe</span></dd>
                 </div>
               </dl>
               <p className="lp-routine-note">

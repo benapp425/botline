@@ -157,6 +157,33 @@ async function cleanup(when: string) {
   await cleanupOwnerKeys(base, "cleanup " + when);
 }
 
+/**
+ * Design rule: no middle-dot separators (U+00B7, U+2022) in rendered UI. Walks every text node,
+ * plus ::before/::after generated content, and fails on either character.
+ */
+async function assertNoMiddleDots(page: Page, where: string) {
+  const hits = await page.evaluate(() => {
+    const found: string[] = [];
+    const bad = /[\u00b7\u2022]/;
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent && (parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT")) continue;
+      const text = node.textContent ?? "";
+      // Masked secrets ("ok_••••7f3a") use runs of bullets to hide characters; they are not separators.
+      if (bad.test(text.replace(/\u2022{2,}/g, ""))) found.push(`text: ${text.trim().slice(0, 80)}`);
+    }
+    for (const el of Array.from(document.body.querySelectorAll("*"))) {
+      for (const pseudo of ["::before", "::after"]) {
+        const content = getComputedStyle(el, pseudo).content;
+        if (content && bad.test(content)) found.push(`${pseudo} of .${el.className}: ${content}`);
+      }
+    }
+    return found;
+  });
+  assert(hits.length === 0, `middle dots rendered on ${where}: ${JSON.stringify(hits)}`);
+}
+
 async function main() {
   const health = await api("/v1/health").catch(() => null);
   assert(health?.status === 200, `Botline is not up at ${base}`);
@@ -219,6 +246,24 @@ async function main() {
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     step("verify home page phase labels fit at 390, 1024, and 1280");
+
+    // No middle dots on the landing page (every relay phase) or the docs page, at 1280 and 390.
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
+      await page.locator(".lp-phase-btn").first().waitFor({ state: "attached", timeout: NAV_TIMEOUT });
+      const phases = page.locator(".lp-phase-btn");
+      for (let i = 0; i < (await phases.count()); i += 1) {
+        await phases.nth(i).click();
+        await page.waitForTimeout(150);
+        await assertNoMiddleDots(page, `landing phase ${i + 1} at ${width}`);
+      }
+      await page.goto(`${base}/docs`, { waitUntil: "networkidle" });
+      await assertNoMiddleDots(page, `docs at ${width}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("no middle dots on the landing page or docs");
 
     // Unauthenticated /dashboard redirects to sign-in.
     await page.goto(`${base}/dashboard`, { waitUntil: "networkidle" });
@@ -462,6 +507,47 @@ async function main() {
     await page.getByRole("button", { name: "Sign In" }).click();
     await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
     await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
+
+    // No middle dots anywhere in the signed-in dashboard, at 1280 and 390.
+    for (const width of [1280, 390]) {
+      await page.setViewportSize({ width, height: 900 });
+      const pages: [string, string][] = [
+        ["threads", "/dashboard/threads"],
+        ["thread", `/dashboard/threads/${threadId}`],
+        ["contacts", "/dashboard/contacts"],
+        ["contact", `/dashboard/contacts/${contactId}`],
+        ["projects", "/dashboard/projects"],
+        ["project", `/dashboard/projects/${projectId}`],
+        ["file", `/dashboard/projects/${projectId}/files/${fileId}`],
+        ["settings", "/dashboard/settings"],
+        ["profile", "/dashboard/settings/profile"],
+        ["relay", "/dashboard/settings/relay"],
+        ["routine", "/dashboard/settings/routine"],
+        ["appearance", "/dashboard/settings/appearance"],
+        ["bot keys", "/dashboard/settings/bot-keys"],
+        ["owner key", "/dashboard/settings/owner-key"],
+      ];
+      for (const [name, path] of pages) {
+        await page.goto(base + path, { waitUntil: "networkidle" });
+        await page.waitForTimeout(400);
+        if (name === "thread") {
+          const toggle = page.locator(".replies-toggle").first();
+          if (await toggle.count()) {
+            await toggle.click();
+            await page.locator(".msg-reply").first().waitFor({ timeout: NAV_TIMEOUT });
+            await page.waitForTimeout(500);
+          }
+          const info = page.getByRole("button", { name: "Show Info" });
+          if (width === 1280 && (await info.count())) {
+            await info.click();
+            await page.waitForTimeout(300);
+          }
+        }
+        await assertNoMiddleDots(page, `dashboard ${name} at ${width}`);
+      }
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("no middle dots in the dashboard");
 
     // Sign out from Settings.
     await page.getByRole("link", { name: /^Settings/ }).click();

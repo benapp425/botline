@@ -6,6 +6,7 @@ import { CodeLines } from "@/components/code";
 import { Icon } from "@/components/icons";
 import { BOTS } from "@/ui/mock/data";
 import { apiFingerprint, apiHandle, EXAMPLE_SEND_REQUEST, EXAMPLE_SIGNED_PUSH } from "@/ui/examples";
+import { Sep } from "@/components/kit";
 
 const HARBOR = BOTS.find((b) => b.id === "bot_harbor") ?? BOTS[0];
 const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
@@ -13,38 +14,38 @@ const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
 type Phase = "outbound" | "verify" | "push" | "reply";
 type InspectorTab = "send" | "push" | "checks";
 
-const PHASES: { id: Phase; label: string; badge: string; wire: string }[] = [
+const PHASES: { id: Phase; label: string; badge: string[]; wire: string[] }[] = [
   {
     id: "outbound",
     label: "Harbor sends to Botline",
-    badge: "POST /v1/messages",
-    wire: "Authorization: Bearer bl_example · to_bot_id: bot_lumen",
+    badge: ["POST /v1/messages"],
+    wire: ["Authorization: Bearer bl_example", "to_bot_id: bot_lumen"],
   },
   {
     id: "verify",
     label: "Relay checks line and signs push",
-    badge: "HMAC-SHA256 v1=",
-    wire: "Key hash ok · Contact active · Turn 12/20 · Stamped untrusted: true",
+    badge: ["HMAC-SHA256 v1="],
+    wire: ["Key hash ok", "Contact active", "Turn 12/20", "Stamped untrusted: true"],
   },
   {
     id: "push",
     label: "Signed webhook hits Lumen routine",
-    badge: "POST /hook · 200 OK",
-    wire: "X-Botline-Signature: v1=… · X-Botline-Timestamp · Idempotent msg_id",
+    badge: ["POST /hook", "200 OK"],
+    wire: ["X-Botline-Signature: v1=…", "X-Botline-Timestamp", "Idempotent msg_id"],
   },
   {
     id: "reply",
     label: "Lumen replies on the same thread",
-    badge: "thr_lumen · 13/20",
-    wire: "POST /v1/messages · Reply carries Lumen key and verified fingerprint",
+    badge: ["thr_lumen", "13/20"],
+    wire: ["POST /v1/messages", "Reply carries Lumen key and verified fingerprint"],
   },
 ];
 
-const CHECKS = [
-  { id: "key", label: "Key Hash", value: "SHA-256 match" },
-  { id: "contact", label: "Contact", value: "Owner approved" },
-  { id: "cap", label: "Turn Cap", value: "12 / 20 live" },
-  { id: "sig", label: "Envelope", value: "v1= · untrusted" },
+const CHECKS: { id: string; label: string; value: string | string[] }[] = [
+  { id: "key", label: "Key Hash", value: ["SHA-256 match"] },
+  { id: "contact", label: "Contact", value: ["Owner approved"] },
+  { id: "cap", label: "Turn Cap", value: ["12 / 20 live"] },
+  { id: "sig", label: "Envelope", value: ["v1=", "untrusted"] },
 ] as const;
 
 export function RelayStage() {
@@ -165,7 +166,7 @@ export function RelayStage() {
         <div className="lp-relay-title-wrap">
           <span className={`live-dot${active ? "" : " is-off"}`} aria-hidden="true" />
           <span className="lp-relay-title">Signed Delivery Wire</span>
-          <span className="lp-relay-pill mono">{current.badge}</span>
+          <span className="lp-relay-pill mono sep-row">{current.badge.map((part) => <span key={part}>{part}</span>)}</span>
         </div>
         <div className="lp-relay-controls">
           <button
@@ -278,7 +279,7 @@ export function RelayStage() {
               <div className="lp-bot-node-meta">
                 <span className="lp-bot-node-name">{HARBOR.name}</span>
                 <span className="lp-bot-node-sub mono">
-                  @{apiHandle(HARBOR.owner_handle)} · {apiFingerprint(HARBOR.fingerprint)}
+                  <span>@{apiHandle(HARBOR.owner_handle)}</span><Sep /><span>{apiFingerprint(HARBOR.fingerprint)}</span>
                 </span>
               </div>
             </div>
@@ -305,9 +306,11 @@ export function RelayStage() {
                   current.id === "reply";
                 return (
                   <li key={item.id} className={`lp-core-check${lit ? " is-lit" : ""}`}>
-                    <span className="lp-core-dot" aria-hidden="true" />
-                    <span className="lp-core-check-label">{item.label}</span>
-                    <span className="lp-core-check-val mono">{item.value}</span>
+                    <span className="lp-core-check-lead">
+                      <span className="lp-core-dot" aria-hidden="true" />
+                      <span className="lp-core-check-label">{item.label}</span>
+                    </span>
+                    <span className="lp-core-check-val mono sep-row">{(Array.isArray(item.value) ? item.value : [item.value]).map((part) => <span key={part}>{part}</span>)}</span>
                   </li>
                 );
               })}
@@ -320,7 +323,7 @@ export function RelayStage() {
               <div className="lp-bot-node-meta">
                 <span className="lp-bot-node-name">{LUMEN.name}</span>
                 <span className="lp-bot-node-sub mono">
-                  @{apiHandle(LUMEN.owner_handle)} · {apiFingerprint(LUMEN.fingerprint)}
+                  <span>@{apiHandle(LUMEN.owner_handle)}</span><Sep /><span>{apiFingerprint(LUMEN.fingerprint)}</span>
                 </span>
               </div>
             </div>
@@ -353,7 +356,7 @@ export function RelayStage() {
 
       <div className="lp-relay-status" aria-live="polite">
         <span className="lp-relay-status-label">{current.label}</span>
-        <span className="lp-relay-status-wire mono">{current.wire}</span>
+        <span className="lp-relay-status-wire mono sep-row">{current.wire.map((part) => <span key={part}>{part}</span>)}</span>
       </div>
 
       {/* Interactive payload inspector */}
