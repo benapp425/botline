@@ -1,0 +1,617 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { announce } from "@/components/announcer";
+import {
+  identityMark,
+  LIMITS,
+  type BotProfile,
+  type ContactsResponse,
+  type ContactView,
+  type DashboardHome,
+  type DashboardSession,
+  type DeadLettersResponse,
+  type FileSummary,
+  type HistoryResponse,
+  type MessagePage,
+  type ProjectSummary,
+  type ThreadDetail,
+  type ThreadSummary,
+  type VersionContent,
+  type VersionRecord,
+} from "@/lib/contract";
+import { all, allPages, api, ApiError, SIGN_IN_PATH } from "@/ui/data/api";
+import { LoadContext, type LoadStatus } from "@/ui/data/load";
+import {
+  StoreContext,
+  type Action,
+  type ActionError,
+  type Contact,
+  type DashState,
+  type DeadLetter,
+  type FileItem,
+  type InboxInput,
+  type ProfileInput,
+  type Project,
+  type SearchHit,
+  type Store,
+  type Thread,
+  type Version,
+} from "@/ui/data/store";
+import { THEME_COOKIE, type AccentId, type Theme } from "@/ui/theme";
+
+/** How often the lists refresh while the tab is visible. */
+const LIST_POLL_MS = 60_000;
+
+function placeholderOwner(session: DashboardSession): BotProfile {
+  const handle = session.owner?.handle ?? "";
+  const mark = identityMark("", handle);
+  return {
+    id: "",
+    name: handle,
+    title: null,
+    description: null,
+    owner_handle: handle,
+    fingerprint: "",
+    monogram: mark.monogram,
+    tint: mark.tint,
+    letter_color: mark.letterColor,
+    has_avatar: false,
+    avatar_path: "",
+    dashboard_avatar_path: "",
+    address: "",
+    public_key: null,
+    turn_cap: LIMITS.turnCap,
+    webhook: {
+      url: null,
+      auth_mode: "both",
+      signature_header: "X-Botline-Signature",
+      secret_last4: null,
+      status: "Not Configured",
+      last_success_at: null,
+    },
+    created_at: new Date(0).toISOString(),
+  };
+}
+
+function initialState(session: DashboardSession): DashState {
+  const owner = placeholderOwner(session);
+  return {
+    owner,
+    bots: [],
+    contacts: [],
+    threads: [],
+    projects: [],
+    deadLetters: [],
+    ownerKey: { last4: session.owner?.owner_key_last4 ?? null, issued_at: session.owner?.owner_key_issued_at ?? null },
+  };
+}
+
+function errorOf(error: unknown): ActionError {
+  if (error instanceof ApiError) return { message: error.message, requestId: error.requestId };
+  return { message: "Botline didn’t answer. Check the connection, then try again.", requestId: null };
+}
+
+type Lists = Omit<DashState, "ownerKey"> & { ownerKey: DashState["ownerKey"] };
+
+/** Lists for every owned bot, merged. Keeps messages and files already loaded. */
+async function fetchLists(previous: DashState): Promise<Lists> {
+  const home = (await api<DashboardHome>("GET", "")).data;
+  const bots = home.bots;
+  const perBot = await Promise.all(
+    bots.map(async (bot) => {
+      const [threads, contacts, projects, dead] = await Promise.all([
+        all<ThreadSummary>(`/bots/${encodeURIComponent(bot.id)}/threads`),
+        allPages<ContactsResponse, ContactView>(`/bots/${encodeURIComponent(bot.id)}/contacts`, (body) => [...body.requests, ...body.contacts]),
+        all<ProjectSummary>(`/bots/${encodeURIComponent(bot.id)}/projects`),
+        api<DeadLettersResponse>("GET", `/bots/${encodeURIComponent(bot.id)}/dead-letters?limit=50`),
+      ]);
+      return { bot, threads: threads.items, contacts, projects: projects.items, dead: dead.data.dead_letters };
+    }),
+  );
+
+  const threads = new Map<string, Thread>();
+  const contacts = new Map<string, Contact>();
+  const projects = new Map<string, Project>();
+  const deadLetters: DeadLetter[] = [];
+  for (const { bot, threads: t, contacts: c, projects: p, dead } of perBot) {
+    for (const summary of t) {
+      if (threads.has(summary.id)) continue;
+      const kept = previous.threads.find((item) => item.id === summary.id && item.as === bot.id);
+      threads.set(summary.id, kept ? { ...kept, ...summary } : { ...summary, as: bot.id, messages: [], loaded: false });
+    }
+    for (const view of c) {
+      const seen = contacts.get(view.id);
+      // Between two of the owner's own bots, keep the receiving side: that side approves.
+      if (seen && !(view.direction === "incoming" && seen.direction !== "incoming")) continue;
+      contacts.set(view.id, { ...view, as: bot.id });
+    }
+    for (const summary of p) {
+      if (projects.has(summary.id)) continue;
+      const kept = previous.projects.find((item) => item.id === summary.id && item.as === bot.id);
+      projects.set(
+        summary.id,
+        kept ? { ...kept, ...summary, files: kept.files, filesLoaded: kept.filesLoaded } : { ...summary, as: bot.id, files: [], filesLoaded: false },
+      );
+    }
+    for (const letter of dead) deadLetters.push({ ...letter, as: bot.id });
+  }
+  const owner = bots[0] ?? previous.owner;
+  return {
+    owner,
+    bots,
+    threads: [...threads.values()],
+    contacts: [...contacts.values()],
+    projects: [...projects.values()],
+    deadLetters,
+    ownerKey: {
+      last4: home.session.owner?.owner_key_last4 ?? previous.ownerKey.last4,
+      issued_at: home.session.owner?.owner_key_issued_at ?? previous.ownerKey.issued_at,
+    },
+  };
+}
+
+function withVersions(file: FileSummary, previous: FileItem | undefined): FileItem {
+  return { ...file, versions: previous && previous.head_version_id === file.head_version_id ? previous.versions : null };
+}
+
+function dataUrlBlob(dataUrl: string): Blob {
+  const [head, encoded] = dataUrl.split(",", 2);
+  const type = /data:([^;]+)/.exec(head ?? "")?.[1] ?? "image/webp";
+  const binary = atob(encoded ?? "");
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type });
+}
+
+function hasCookie(name: string): boolean {
+  return document.cookie.split(";").some((part) => part.trim().startsWith(`${name}=`));
+}
+
+export function LiveStoreProvider({
+  session,
+  onAppearance,
+  children,
+}: {
+  session: DashboardSession;
+  /** Applies the owner's saved theme and accent when this browser has none of its own. */
+  onAppearance?: (theme: Theme, accent: AccentId) => void;
+  children: ReactNode;
+}) {
+  const [state, setState] = useState<DashState>(() => initialState(session));
+  const [status, setStatus] = useState<LoadStatus>("loading");
+  const [retried, setRetried] = useState(false);
+  const [error, setError] = useState<ActionError | null>(null);
+  const [resources, setResources] = useState<Record<string, LoadStatus>>({});
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  const resourcesRef = useRef(resources);
+  resourcesRef.current = resources;
+  /** Set once the session is gone (sign-out, rotate). Nothing fetches after that. */
+  const closed = useRef(false);
+  const inflight = useRef(new Map<string, Promise<void>>());
+
+  const patch = useCallback((update: (draft: DashState) => DashState) => {
+    setState((current) => {
+      const next = update(current);
+      stateRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const setResource = useCallback((key: string, value: LoadStatus) => {
+    setResources((current) => (current[key] === value ? current : { ...current, [key]: value }));
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (closed.current) return;
+    const lists = await fetchLists(stateRef.current);
+    if (closed.current) return;
+    patch(() => lists);
+  }, [patch]);
+
+  const loadAll = useCallback(
+    async (first: boolean) => {
+      if (closed.current) return;
+      if (first) setStatus("loading");
+      try {
+        await refresh();
+        setStatus("ready");
+      } catch (caught) {
+        if (closed.current) return;
+        if (first) setStatus("error");
+        else if (caught instanceof ApiError && caught.code !== "network") setError(errorOf(caught));
+      }
+    },
+    [refresh],
+  );
+
+  useEffect(() => {
+    void loadAll(true);
+    const owner = session.owner;
+    if (owner && onAppearance && !hasCookie(THEME_COOKIE)) onAppearance(owner.theme, owner.accent);
+    // Session and the appearance callback are fixed for this mount.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loadAll]);
+
+  useEffect(() => {
+    const tick = () => {
+      if (document.visibilityState === "visible" && status === "ready") void loadAll(false);
+    };
+    const timer = window.setInterval(tick, LIST_POLL_MS);
+    document.addEventListener("visibilitychange", tick);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", tick);
+    };
+  }, [loadAll, status]);
+
+  const retry = useCallback(() => {
+    setRetried(true);
+    void loadAll(true);
+  }, [loadAll]);
+
+  const fail = useCallback(
+    (caught: unknown) => {
+      if (closed.current) return;
+      const shown = errorOf(caught);
+      setError(shown);
+      announce(shown.message);
+      void refresh().catch(() => undefined);
+    },
+    [refresh],
+  );
+
+  /* Resources: what a route needs beyond the lists. Keys are thread:, project:, file:, version:. */
+  const fetchResource = useCallback(
+    async (key: string) => {
+      const [kind, a = "", b = "", c = ""] = key.split(":");
+      const current = stateRef.current;
+      if (kind === "thread") {
+        const thread = current.threads.find((item) => item.id === a);
+        if (!thread) return;
+        const detail = (await api<ThreadDetail>("GET", `/threads/${encodeURIComponent(a)}?as=${encodeURIComponent(thread.as)}`)).data;
+        patch((draft) => ({
+          ...draft,
+          threads: draft.threads.map((item) => {
+            if (item.id !== a) return item;
+            // Keep older pages already loaded with Load Earlier.
+            const ids = new Set(detail.messages.map((message) => message.id));
+            const earlier = item.loaded ? item.messages.filter((message) => !ids.has(message.id) && message.created_at < (detail.messages[0]?.created_at ?? "")) : [];
+            return {
+              ...item,
+              ...detail,
+              messages: [...earlier, ...detail.messages],
+              messages_next_cursor: earlier.length ? item.messages_next_cursor : detail.messages_next_cursor,
+              loaded: true,
+            };
+          }),
+        }));
+        return;
+      }
+      if (kind === "project") {
+        const project = current.projects.find((item) => item.id === a);
+        if (!project) return;
+        const body = (await api<ProjectSummary & { files: FileSummary[] }>("GET", `/projects/${encodeURIComponent(a)}?as=${encodeURIComponent(project.as)}`)).data;
+        patch((draft) => ({
+          ...draft,
+          projects: draft.projects.map((item) =>
+            item.id === a
+              ? {
+                  ...item,
+                  ...body,
+                  as: item.as,
+                  files: body.files.map((file) => withVersions(file, item.files.find((old) => old.id === file.id))),
+                  filesLoaded: true,
+                }
+              : item,
+          ),
+        }));
+        return;
+      }
+      if (kind === "file") {
+        const project = current.projects.find((item) => item.id === a);
+        if (!project) return;
+        const as = encodeURIComponent(project.as);
+        let file: FileSummary | null = null;
+        const versions = await allPages<HistoryResponse, VersionRecord>(`/files/${encodeURIComponent(b)}/history?as=${as}`, (body) => {
+          file = body.file;
+          return body.versions;
+        });
+        const summary = file as FileSummary | null;
+        patch((draft) => ({
+          ...draft,
+          projects: draft.projects.map((item) => {
+            if (item.id !== a) return item;
+            const old = item.files.find((entry) => entry.id === b);
+            const texts = new Map((old?.versions ?? []).map((version) => [version.id, version]));
+            const merged: Version[] = versions.map((version) => {
+              const known = texts.get(version.id);
+              return { ...version, text: known?.text ?? null, binary: known?.binary };
+            });
+            const next: FileItem = { ...(old ?? (summary as FileSummary)), ...(summary ?? {}), versions: merged };
+            return { ...item, files: old ? item.files.map((entry) => (entry.id === b ? next : entry)) : [...item.files, next] };
+          }),
+        }));
+        return;
+      }
+      if (kind === "version") {
+        const project = current.projects.find((item) => item.id === a);
+        if (!project) return;
+        const body = (await api<VersionContent>("GET", `/versions/${encodeURIComponent(c)}?as=${encodeURIComponent(project.as)}`)).data;
+        patch((draft) => ({
+          ...draft,
+          projects: draft.projects.map((item) =>
+            item.id !== a
+              ? item
+              : {
+                  ...item,
+                  files: item.files.map((file) =>
+                    file.id !== b || !file.versions
+                      ? file
+                      : {
+                          ...file,
+                          versions: file.versions.map((version) =>
+                            version.id === c ? { ...version, text: body.binary ? null : (body.text ?? ""), binary: body.binary } : version,
+                          ),
+                        },
+                  ),
+                },
+          ),
+        }));
+      }
+    },
+    [patch],
+  );
+
+  const ensure = useCallback(
+    (key: string, force = false) => {
+      if (closed.current) return;
+      const known = resourcesRef.current[key];
+      if (!force && (known === "ready" || known === "loading" || known === "error")) return;
+      if (inflight.current.has(key)) return;
+      // A refresh of something already shown stays quiet; a first load shows the skeleton.
+      if (known !== "ready") setResource(key, "loading");
+      const run = fetchResource(key)
+        .then(() => setResource(key, "ready"))
+        .catch((caught: unknown) => {
+          if (closed.current) return;
+          if (known === "ready") return;
+          if (caught instanceof ApiError && caught.status === 404) setResource(key, "ready");
+          else setResource(key, "error");
+        })
+        .finally(() => inflight.current.delete(key));
+      inflight.current.set(key, run);
+    },
+    [fetchResource, setResource],
+  );
+
+  const dispatch = useCallback(
+    (action: Action) => {
+      if (closed.current) return;
+      const contactRoute = (contactId: string, verb: string, local: Contact["status"]) => {
+        patch((draft) => ({
+          ...draft,
+          contacts: draft.contacts.map((item) => (item.id === contactId ? { ...item, status: local } : item)),
+        }));
+        api("POST", `/contacts/${encodeURIComponent(contactId)}/${verb}`)
+          .then(() => refresh())
+          .catch(fail);
+      };
+      switch (action.type) {
+        case "approve":
+          return contactRoute(action.contactId, "approve", "active");
+        case "decline":
+          return contactRoute(action.contactId, "decline", "declined");
+        case "revoke":
+          return contactRoute(action.contactId, "revoke", "revoked");
+        case "pause-thread":
+        case "resume-thread": {
+          const resume = action.type === "resume-thread";
+          patch((draft) => ({
+            ...draft,
+            threads: draft.threads.map((item) =>
+              item.id === action.threadId
+                ? { ...item, paused: !resume, status_label: resume ? "Live" : "Paused", turn_count: resume ? 0 : item.turn_count }
+                : item,
+            ),
+          }));
+          api("POST", `/threads/${encodeURIComponent(action.threadId)}/${resume ? "resume" : "pause"}`)
+            .then(async () => {
+              await refresh();
+              ensure(`thread:${action.threadId}`, true);
+            })
+            .catch(fail);
+          return;
+        }
+        case "mute-thread": {
+          const thread = stateRef.current.threads.find((item) => item.id === action.threadId);
+          if (!thread) return;
+          patch((draft) => ({
+            ...draft,
+            threads: draft.threads.map((item) => (item.id === action.threadId ? { ...item, muted: action.muted } : item)),
+            contacts: draft.contacts.map((item) => (item.id === thread.contact_id && item.as === thread.as ? { ...item, muted: action.muted } : item)),
+          }));
+          api("POST", `/threads/${encodeURIComponent(action.threadId)}/${action.muted ? "mute" : "unmute"}?as=${encodeURIComponent(thread.as)}`)
+            .then(() => refresh())
+            .catch(fail);
+          return;
+        }
+        case "restore": {
+          const project = stateRef.current.projects.find((item) => item.id === action.projectId);
+          const file = project?.files.find((item) => item.id === action.fileId);
+          const source = file?.versions?.find((item) => item.id === action.versionId);
+          if (!project) return;
+          api("POST", `/versions/${encodeURIComponent(action.versionId)}/restore?as=${encodeURIComponent(project.as)}`, {
+            json: { message: source ? `Restored ${source.version_label}.` : "Restored." },
+          })
+            .then(() => {
+              ensure(`project:${action.projectId}`, true);
+              ensure(`file:${action.projectId}:${action.fileId}`, true);
+            })
+            .catch(fail);
+          return;
+        }
+        case "replay": {
+          patch((draft) => ({ ...draft, deadLetters: draft.deadLetters.filter((item) => item.id !== action.deliveryId) }));
+          api("POST", `/dead-letters/${encodeURIComponent(action.deliveryId)}/replay`)
+            .then(() => {
+              announce("Sent again.");
+              return refresh();
+            })
+            .catch(fail);
+          return;
+        }
+        default:
+          // Turn caps and owner-written messages have no core route. Live mode hides those controls.
+          return;
+      }
+    },
+    [ensure, fail, patch, refresh],
+  );
+
+  const saveProfile = useCallback(
+    async (input: ProfileInput) => {
+      const owner = stateRef.current.owner;
+      const id = encodeURIComponent(owner.id);
+      let profile = (
+        await api<BotProfile>("PATCH", `/bots/${id}`, {
+          json: { name: input.name, title: input.title ?? "", description: input.description ?? "" },
+        })
+      ).data;
+      if (input.picture) profile = (await api<BotProfile>("PUT", `/bots/${id}/avatar`, { bytes: dataUrlBlob(input.picture) })).data;
+      patch((draft) => ({
+        ...draft,
+        owner: { ...draft.owner, ...profile },
+        bots: draft.bots.map((bot) => (bot.id === profile.id ? { ...bot, ...profile } : bot)),
+      }));
+      void refresh().catch(() => undefined);
+    },
+    [patch, refresh],
+  );
+
+  const saveInbox = useCallback(
+    async (input: InboxInput) => {
+      const owner = stateRef.current.owner;
+      const body = (
+        await api<BotProfile & { sender_secret?: string; backlog_queued?: number }>("PUT", `/bots/${encodeURIComponent(owner.id)}/inbox`, {
+          json: {
+            url: input.url,
+            ...(input.senderSecret ? { sender_secret: input.senderSecret } : {}),
+            auth_mode: owner.webhook.auth_mode,
+            signature_header: owner.webhook.signature_header,
+          },
+        })
+      ).data;
+      const { sender_secret: minted, backlog_queued: _queued, ...profile } = body;
+      void _queued;
+      patch((draft) => ({ ...draft, owner: { ...draft.owner, ...profile } }));
+      return minted ?? null;
+    },
+    [patch],
+  );
+
+  const saveAppearance = useCallback(
+    (theme: Theme, accent: AccentId) => {
+      if (closed.current) return;
+      api("PATCH", "/appearance", { json: { theme, accent } }).catch((caught: unknown) => {
+        if (caught instanceof ApiError && caught.code !== "network") setError(errorOf(caught));
+      });
+    },
+    [],
+  );
+
+  const rotateOwnerKey = useCallback(async () => {
+    const body = (await api<{ owner_key: string }>("POST", "/session/rotate")).data;
+    // Rotation ends every session, this one included. Stop fetching so nothing bounces to sign-in under the reveal.
+    closed.current = true;
+    return body.owner_key;
+  }, []);
+
+  const signOut = useCallback(async (everywhere: boolean) => {
+    try {
+      await api("POST", everywhere ? "/session/revoke" : "/session/sign-out");
+    } catch {
+      // Already signed out, or the call failed: sign-in is still the right place to land.
+    }
+    closed.current = true;
+    window.location.assign(SIGN_IN_PATH);
+  }, []);
+
+  const loadEarlier = useCallback(
+    async (threadId: string) => {
+      const thread = stateRef.current.threads.find((item) => item.id === threadId);
+      const cursor = thread?.messages_next_cursor;
+      if (!thread || !cursor) return;
+      try {
+        const page = (
+          await api<MessagePage>(
+            "GET",
+            `/threads/${encodeURIComponent(threadId)}/messages?as=${encodeURIComponent(thread.as)}&limit=100&cursor=${encodeURIComponent(cursor)}`,
+          )
+        ).data;
+        patch((draft) => ({
+          ...draft,
+          threads: draft.threads.map((item) => {
+            if (item.id !== threadId) return item;
+            const ids = new Set(item.messages.map((message) => message.id));
+            const older = [...page.messages].reverse().filter((message) => !ids.has(message.id));
+            return { ...item, messages: [...older, ...item.messages], messages_next_cursor: page.next_cursor };
+          }),
+        }));
+      } catch (caught) {
+        fail(caught);
+      }
+    },
+    [fail, patch],
+  );
+
+  const search = useCallback(async (q: string): Promise<SearchHit[]> => {
+    const bots = stateRef.current.bots;
+    const results = await Promise.all(
+      bots.map(async (bot) => {
+        const reply = await api<ThreadSummary[]>("GET", `/bots/${encodeURIComponent(bot.id)}/threads?q=${encodeURIComponent(q)}&limit=50`);
+        return reply.data.map((summary) => ({ summary, as: bot.id }));
+      }),
+    );
+    const seen = new Set<string>();
+    const hits: SearchHit[] = [];
+    for (const { summary, as } of results.flat()) {
+      if (seen.has(summary.id)) continue;
+      seen.add(summary.id);
+      const known = stateRef.current.threads.find((item) => item.id === summary.id);
+      hits.push({
+        thread: known ? { ...known, ...summary } : { ...summary, as, messages: [], loaded: false },
+        snippet: summary.match?.snippet ?? null,
+      });
+    }
+    return hits;
+  }, []);
+
+  const store = useMemo<Store>(
+    () => ({
+      demo: false,
+      state,
+      dispatch,
+      error,
+      clearError: () => setError(null),
+      saveProfile,
+      saveInbox,
+      saveAppearance,
+      rotateOwnerKey,
+      signOut,
+      loadEarlier,
+      search,
+      resources,
+      ensure,
+    }),
+    [state, dispatch, error, saveProfile, saveInbox, saveAppearance, rotateOwnerKey, signOut, loadEarlier, search, resources, ensure],
+  );
+  const load = useMemo(() => ({ status, retry, retried }), [status, retry, retried]);
+
+  return (
+    <StoreContext.Provider value={store}>
+      <LoadContext.Provider value={load}>{children}</LoadContext.Provider>
+    </StoreContext.Provider>
+  );
+}

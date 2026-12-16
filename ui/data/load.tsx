@@ -3,12 +3,12 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 /**
- * Load state for the dashboard panes.
+ * Load state for the dashboard panes: ready, loading, or error, with the
+ * retry that Try Again calls.
  *
- * The mock store answers at once, so this only changes when a preview asks
- * for it (`?load=loading` or `?load=error`) or when Try Again runs. At
- * integration the core fetch sets these same three states, and Try Again
- * calls the same retry.
+ * Live mode: the data store (ui/data/live.tsx) provides this from its real
+ * fetches. Demo mode: the mock answers at once, so this only changes when a
+ * preview asks for it (`?load=loading` or `?load=error`) or when Try Again runs.
  */
 export type LoadStatus = "ready" | "loading" | "error";
 
@@ -16,13 +16,14 @@ export function isLoadStatus(value: string | null): value is LoadStatus {
   return value === "ready" || value === "loading" || value === "error";
 }
 
-type Load = { status: LoadStatus; retry: () => void; retried: boolean };
+export type Load = { status: LoadStatus; retry: () => void; retried: boolean };
 
-const LoadContext = createContext<Load>({ status: "ready", retry: () => undefined, retried: false });
+export const LoadContext = createContext<Load>({ status: "ready", retry: () => undefined, retried: false });
 
-/** How long the mock refetch takes after Try Again. */
+/** How long the demo refetch takes after Try Again. */
 export const RETRY_MS = 700;
 
+/** Demo previews only. */
 export function LoadProvider({ preview, children }: { preview: LoadStatus; children: ReactNode }) {
   const [status, setStatus] = useState<LoadStatus>(preview);
   const [retried, setRetried] = useState(false);

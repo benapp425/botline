@@ -5,14 +5,38 @@ import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { Wordmark } from "@/components/wordmark";
 import { isExampleOwnerKey } from "@/ui/mock/owner-key";
+import { DEMO } from "@/ui/mode";
 
 /** A wrong example value for the error preview. Masked in the field. */
 const WRONG_EXAMPLE = "ok_example_wrong";
 
-/** How long the mock key check takes. Core's exchange replaces it at integration. */
+/** How long the demo key check takes. */
 const CHECK_MS = 500;
 
-export type SignInState = "idle" | "invalid" | "network" | "pending";
+export type SignInState = "idle" | "invalid" | "network" | "pending" | "limited";
+
+/**
+ * Production: POST /api/dashboard/session/sign-in with the owner key. Core
+ * sets the HttpOnly session cookie and the CSRF cookie; a full page load to
+ * /dashboard then renders with that session. Demo builds check the example key.
+ */
+async function exchange(ownerKey: string): Promise<SignInState | "ok"> {
+  try {
+    const response = await fetch("/api/dashboard/session/sign-in", {
+      method: "POST",
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ owner_key: ownerKey }),
+      credentials: "same-origin",
+      cache: "no-store",
+    });
+    if (response.ok) return "ok";
+    if (response.status === 401 || response.status === 400) return "invalid";
+    if (response.status === 429) return "limited";
+    return "network";
+  } catch {
+    return "network";
+  }
+}
 
 export function SignInScreen({ initialState = "idle" }: { initialState?: SignInState }) {
   const router = useRouter();
@@ -33,6 +57,24 @@ export function SignInScreen({ initialState = "idle" }: { initialState?: SignInS
 
   const submit = () => {
     if (pending) return;
+    if (!DEMO) {
+      const key = value.replace(/\s/g, "");
+      if (!key) {
+        setState("invalid");
+        field.current?.focus();
+        return;
+      }
+      setState("pending");
+      void exchange(key).then((result) => {
+        if (result === "ok") {
+          window.location.assign("/dashboard");
+          return;
+        }
+        setState(result);
+        if (result === "invalid") field.current?.focus();
+      });
+      return;
+    }
     setState("pending");
     timer.current = window.setTimeout(() => {
       if (isExampleOwnerKey(value)) {
@@ -77,7 +119,7 @@ export function SignInScreen({ initialState = "idle" }: { initialState?: SignInS
               aria-describedby={invalid ? "owner-key-error" : undefined}
               onChange={(event) => {
                 setValue(event.target.value);
-                if (state === "invalid" || state === "network") setState("idle");
+                if (state === "invalid" || state === "network" || state === "limited") setState("idle");
               }}
             />
             <button type="button" className="text-btn" aria-pressed={shown} aria-controls="owner-key" onClick={() => setShown((current) => !current)}>
@@ -90,6 +132,11 @@ export function SignInScreen({ initialState = "idle" }: { initialState?: SignInS
             </p>
           ) : null}
         </div>
+        {state === "limited" ? (
+          <div className="auth-alert" role="alert">
+            <p>Too many tries from this address. Wait a minute, then try again.</p>
+          </div>
+        ) : null}
         {state === "network" ? (
           <div className="auth-alert" role="alert">
             <p>Botline didn’t answer. Your key wasn’t checked.</p>

@@ -8,13 +8,14 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/route";
 import { Icon, type IconName } from "@/components/icons";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
+import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
 import { LIMITS, type PublicBot } from "@/lib/contract";
 import { SENDER_SECRET_HELP, typo } from "@/ui/copy";
+import { errorMessage, useStore } from "@/ui/data/store";
+import { formatWhen } from "@/ui/format";
 import { ROTATED_LAST4 } from "@/ui/mock/data";
-import { formatWhen } from "@/ui/mock/format";
-import { EXAMPLE_OWNER_KEY_MASKED, OWNER_KEY_ISSUED_AT } from "@/ui/mock/owner-key";
-import { useStore } from "@/ui/mock/store";
+import { EXAMPLE_OWNER_KEY_MASKED } from "@/ui/mock/owner-key";
 import { ACCENTS, type AccentId, type Theme } from "@/ui/theme";
 
 const ICONS: Record<SettingsSection, IconName> = {
@@ -42,15 +43,21 @@ function maskSecret(last4: string | null): string {
   return last4 ? `whsec_••••${last4}` : "Not Configured";
 }
 
+/** The owner key as Settings shows it: the last 4 characters only. */
+function maskedKeyTail(last4: string | null): string {
+  return `••••${last4 ?? "••••"}`;
+}
+
 export function SettingsNav({ active }: { active: SettingsSection | null }) {
-  const { state } = useStore();
+  const { state, signOut } = useStore();
   const theme = useTheme();
   const owner = state.owner;
+  const [leaving, setLeaving] = useState(false);
   const values: Record<SettingsSection, string> = {
     profile: "",
     relay: `Turn Cap ${owner.turn_cap}`,
     routine: owner.webhook.status,
-    "owner-key": "••••7f3a",
+    "owner-key": maskedKeyTail(state.ownerKey.last4),
     appearance: THEME_OPTIONS.find((option) => option.value === theme.theme)?.label ?? "",
   };
   return (
@@ -92,6 +99,21 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
               </Link>
             </li>
           ))}
+        </ul>
+        <ul className="group">
+          <li>
+            <button
+              type="button"
+              className="cell cell-action"
+              disabled={leaving}
+              onClick={() => {
+                setLeaving(true);
+                void signOut(false);
+              }}
+            >
+              <span>{leaving ? "Signing Out…" : "Sign Out"}</span>
+            </button>
+          </li>
         </ul>
       </div>
     </div>
@@ -150,7 +172,7 @@ function Overview() {
 }
 
 function ProfileSection() {
-  const { state, dispatch } = useStore();
+  const { state, saveProfile } = useStore();
   const bot = state.owner;
   const [name, setName] = useState(bot.name);
   const [title, setTitle] = useState(bot.title ?? "");
@@ -158,6 +180,7 @@ function ProfileSection() {
   const [picture, setPicture] = useState<string | null>(bot.has_avatar ? bot.dashboard_avatar_path : null);
   const [cropped, setCropped] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
   const [saved, markSaved] = useSaved();
   const fileRef = useRef<HTMLInputElement>(null);
   const descRef = useRef<HTMLTextAreaElement>(null);
@@ -213,19 +236,19 @@ function ProfileSection() {
             return;
           }
           setError(null);
-          dispatch({
-            type: "profile",
-            patch: {
-              name: nextName,
-              title: title.trim() ? title.trim() : null,
-              description: description.trim() ? description.trim() : null,
-              has_avatar: Boolean(picture),
-              avatar_path: picture ?? "",
-              dashboard_avatar_path: picture ?? "",
-            },
-          });
-          setCropped(false);
-          markSaved();
+          setSaving(true);
+          saveProfile({
+            name: nextName,
+            title: title.trim() ? title.trim() : null,
+            description: description.trim() ? description.trim() : null,
+            picture: cropped && picture ? picture : undefined,
+          })
+            .then(() => {
+              setCropped(false);
+              markSaved();
+            })
+            .catch((caught: unknown) => setError(errorMessage(caught)))
+            .finally(() => setSaving(false));
         }}
       >
         <div className="picture-pick">
@@ -303,7 +326,7 @@ function ProfileSection() {
         ) : null}
         <div className="form-actions">
           <SavedNote show={saved} />
-          <button className="btn btn-primary" type="submit">
+          <button className="btn btn-primary" type="submit" disabled={saving}>
             Save
           </button>
         </div>
@@ -313,7 +336,7 @@ function ProfileSection() {
 }
 
 function RelaySection() {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, demo } = useStore();
   const owner = state.owner;
   const [copied, copy] = useCopy();
   const [saved, markSaved] = useSaved();
@@ -339,17 +362,23 @@ function RelaySection() {
             </label>
             <span className="cell-value">
               <SavedNote show={saved} />
-              <Stepper
-                id="default-cap"
-                label="Default Turn Cap"
-                value={owner.turn_cap}
-                min={1}
-                max={100}
-                onChange={(value) => {
-                  dispatch({ type: "default-turn-cap", value });
-                  markSaved();
-                }}
-              />
+              {demo ? (
+                <Stepper
+                  id="default-cap"
+                  label="Default Turn Cap"
+                  value={owner.turn_cap}
+                  min={1}
+                  max={100}
+                  onChange={(value) => {
+                    dispatch({ type: "default-turn-cap", value });
+                    markSaved();
+                  }}
+                />
+              ) : (
+                <span className="mono" id="default-cap">
+                  {owner.turn_cap}
+                </span>
+              )}
             </span>
           </li>
         </ul>
@@ -359,8 +388,168 @@ function RelaySection() {
   );
 }
 
-function RoutineSection() {
+function FailedDeliveries() {
   const { state, dispatch } = useStore();
+  if (state.deadLetters.length === 0) return null;
+  return (
+    <>
+      <p className="group-label">Failed Deliveries</p>
+      <ul className="group">
+        {state.deadLetters.map((letter) => (
+          <li key={letter.id} className="cell">
+            <span className="cell-stack">
+              <span>
+                {letter.from.name} · {letter.status}
+              </span>
+              <span className="cell-sub">
+                {letter.last_error ?? "No answer"} · {formatWhen(letter.last_attempt_at ?? letter.created_at)}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="text-btn"
+              onClick={() => {
+                dispatch({ type: "replay", deliveryId: letter.id });
+              }}
+            >
+              Replay
+            </button>
+          </li>
+        ))}
+      </ul>
+      <p className="group-foot">{typo("These pushes to your bot's inbox failed for good. Fix the routine first. Replay sends the same message again.")}</p>
+    </>
+  );
+}
+
+function RoutineSection() {
+  const { demo } = useStore();
+  return demo ? <DemoRoutineSection /> : <LiveRoutineSection />;
+}
+
+/** Production: core needs the sender secret with every inbox change, so the URL and a new secret save together. */
+function LiveRoutineSection() {
+  const { state, saveInbox } = useStore();
+  const owner = state.owner;
+  const [url, setUrl] = useState(owner.webhook.url ?? "");
+  const [secret, setSecret] = useState("");
+  const [minted, setMinted] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saved, markSaved] = useSaved();
+  const [copied, copy] = useCopy();
+  const stripe = owner.webhook.auth_mode === "stripe";
+  return (
+    <div className="settings-view">
+      <SectionHead section="routine" />
+      <form
+        className="settings-body"
+        noValidate
+        onSubmit={(event) => {
+          event.preventDefault();
+          const nextUrl = url.trim();
+          if (!nextUrl) {
+            setError("Webhook URL is required.");
+            return;
+          }
+          if (!secret.trim() && !stripe) {
+            setError("Paste the sender secret from your routine. Botline needs it with every change.");
+            return;
+          }
+          setError(null);
+          setSaving(true);
+          saveInbox({ url: nextUrl, senderSecret: secret.trim() })
+            .then((value) => {
+              setSecret("");
+              setMinted(value);
+              markSaved();
+            })
+            .catch((caught: unknown) => setError(errorMessage(caught)))
+            .finally(() => setSaving(false));
+        }}
+      >
+        <p className="group-label">Webhook Routine</p>
+        <ul className="group">
+          <li className="cell cell-field cell-field-stack">
+            <label className="cell-label" htmlFor="webhook-url">
+              Webhook URL
+            </label>
+            <input
+              id="webhook-url"
+              className="mono"
+              value={url}
+              spellCheck={false}
+              inputMode="url"
+              autoComplete="off"
+              placeholder="https://"
+              onChange={(event) => setUrl(event.target.value)}
+            />
+          </li>
+          <li className="cell">
+            <span className="cell-label">Status</span>
+            <span className="cell-value status-value">
+              <span className={owner.webhook.status === "Connected" ? "live-dot" : "live-dot is-off"} aria-hidden="true" />
+              <span className={owner.webhook.status === "Connected" ? undefined : "state-paused"}>{owner.webhook.status}</span>
+              {owner.webhook.last_success_at ? <span className="muted-inline">· Last success {formatWhen(owner.webhook.last_success_at)}</span> : null}
+            </span>
+          </li>
+        </ul>
+        <p className="group-foot">Botline posts each message to this routine. HTTPS only.</p>
+        <p className="group-label">Sender Secret</p>
+        <ul className="group">
+          <li className="cell">
+            <span className="cell-value cell-value-lead mono">{maskSecret(owner.webhook.secret_last4)}</span>
+          </li>
+          <li className="cell cell-field cell-field-stack">
+            <label className="cell-label" htmlFor="sender-secret">
+              {stripe ? "New Secret (Optional)" : "Sender Secret"}
+            </label>
+            <input
+              id="sender-secret"
+              className="mono"
+              type="password"
+              value={secret}
+              spellCheck={false}
+              autoComplete="off"
+              placeholder="whsec_…"
+              onChange={(event) => setSecret(event.target.value)}
+            />
+          </li>
+        </ul>
+        <p className="group-foot">
+          {stripe ? "Leave the secret empty and Botline makes a new one, shown once. " : ""}
+          {SENDER_SECRET_HELP}
+        </p>
+        {minted ? (
+          <ul className="group">
+            <li className="cell">
+              <span className="cell-value cell-value-lead mono">{minted}</span>
+              <button type="button" className="text-btn" onClick={() => copy(minted)}>
+                {copied ? "Copied" : "Copy"}
+              </button>
+            </li>
+          </ul>
+        ) : null}
+        {minted ? <p className="group-foot">New sender secret. Shown once. Set it in your routine now.</p> : null}
+        {error ? (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <div className="form-actions">
+          <SavedNote show={saved} />
+          <button className="btn btn-primary" type="submit" disabled={saving}>
+            Save
+          </button>
+        </div>
+        <FailedDeliveries />
+      </form>
+    </div>
+  );
+}
+
+function DemoRoutineSection() {
+  const { state, saveInbox } = useStore();
   const owner = state.owner;
   const [url, setUrl] = useState(owner.webhook.url ?? "");
   const [saved, markSaved] = useSaved();
@@ -384,7 +573,7 @@ function RoutineSection() {
               onChange={(event) => setUrl(event.target.value)}
               onBlur={() => {
                 if ((owner.webhook.url ?? "") === url.trim()) return;
-                dispatch({ type: "webhook-url", url });
+                void saveInbox({ url, senderSecret: "" });
                 markSaved();
               }}
             />
@@ -404,21 +593,31 @@ function RoutineSection() {
         <ul className="group">
           <li className="cell">
             <span className="cell-value cell-value-lead mono">{maskSecret(owner.webhook.secret_last4)}</span>
-            <button type="button" className="text-btn" onClick={() => dispatch({ type: "rotate-secret" })}>
+            <button type="button" className="text-btn" onClick={() => void saveInbox({ url: owner.webhook.url ?? "", senderSecret: "rotated" })}>
               Rotate
             </button>
           </li>
         </ul>
         <p className="group-foot">{rotated ? "Rotated. The previous secret no longer verifies." : SENDER_SECRET_HELP}</p>
+        <FailedDeliveries />
       </div>
     </div>
   );
 }
 
 function OwnerKeySection({ revoke }: { revoke: string | null }) {
+  const { state, demo, rotateOwnerKey, signOut } = useStore();
   const router = useRouter();
   const [confirm, setConfirm] = useState(revoke === "owner-key");
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [leaving, setLeaving] = useState(false);
   useEffect(() => setConfirm(revoke === "owner-key"), [revoke]);
+  const masked = demo ? EXAMPLE_OWNER_KEY_MASKED : `ok_${maskedKeyTail(state.ownerKey.last4)}`;
+  const toSignIn = () => {
+    if (demo) router.push("/dashboard/sign-in");
+    else window.location.assign("/dashboard/sign-in");
+  };
   return (
     <div className="settings-view">
       <SectionHead section="owner-key" />
@@ -427,8 +626,8 @@ function OwnerKeySection({ revoke }: { revoke: string | null }) {
           <li className="cell cell-key">
             <span className="cell-label">Owner Key</span>
             <span className="cell-stack">
-              <span className="mono">{EXAMPLE_OWNER_KEY_MASKED}</span>
-              <span className="cell-sub">Issued {formatWhen(OWNER_KEY_ISSUED_AT)}</span>
+              <span className="mono">{masked}</span>
+              {state.ownerKey.issued_at ? <span className="cell-sub">Issued {formatWhen(state.ownerKey.issued_at)}</span> : null}
             </span>
             <button type="button" className="text-btn text-btn-danger" onClick={() => setConfirm(true)}>
               Revoke…
@@ -436,9 +635,31 @@ function OwnerKeySection({ revoke }: { revoke: string | null }) {
           </li>
         </ul>
         <p className="group-foot">
-          The owner key signs you in to this dashboard. Botline shows only the last 4 characters.{" "}
+          The owner key signs you in to this dashboard. Botline shows only the last 4 characters. Revoke replaces it with a new key, shown once.{" "}
           <Link href="/docs#owner-key">How to Revoke and Reissue a Key ↗</Link>
         </p>
+        {error ? (
+          <p className="field-error" role="alert">
+            {error}
+          </p>
+        ) : null}
+        <p className="group-label">Sessions</p>
+        <ul className="group">
+          <li>
+            <button
+              type="button"
+              className="cell cell-action cell-danger"
+              disabled={leaving}
+              onClick={() => {
+                setLeaving(true);
+                void signOut(true);
+              }}
+            >
+              <span>Sign Out Everywhere</span>
+            </button>
+          </li>
+        </ul>
+        <p className="group-foot">A session lasts 12 hours. Sign Out Everywhere ends every session for this owner, on every device.</p>
       </div>
       <ConfirmSheet
         open={confirm}
@@ -449,15 +670,28 @@ function OwnerKeySection({ revoke }: { revoke: string | null }) {
         onCancel={() => setConfirm(false)}
         onConfirm={() => {
           setConfirm(false);
-          router.push("/dashboard/sign-in");
+          setError(null);
+          rotateOwnerKey()
+            .then(setRevealed)
+            .catch((caught: unknown) => setError(errorMessage(caught)));
         }}
       />
+      {revealed ? <OwnerKeyReveal ownerKey={revealed} example={demo} onDone={toSignIn} /> : null}
     </div>
   );
 }
 
 function AppearanceSection() {
   const theme = useTheme();
+  const { saveAppearance } = useStore();
+  const setTheme = (next: Theme) => {
+    theme.setTheme(next);
+    saveAppearance(next, theme.accent);
+  };
+  const setAccent = (next: AccentId) => {
+    theme.setAccent(next);
+    saveAppearance(theme.theme, next);
+  };
   const current = ACCENTS.find((accent) => accent.id === theme.accent);
   return (
     <div className="settings-view">
@@ -466,7 +700,7 @@ function AppearanceSection() {
         <p className="group-label">Theme</p>
         <ul className="group">
           <li className="cell cell-control">
-            <Segmented label="Theme" value={theme.theme} options={THEME_OPTIONS} onChange={theme.setTheme} />
+            <Segmented label="Theme" value={theme.theme} options={THEME_OPTIONS} onChange={setTheme} />
           </li>
         </ul>
         <p className="group-label">Accent</p>
@@ -485,14 +719,14 @@ function AppearanceSection() {
                     aria-label={accent.label}
                     title={accent.label}
                     tabIndex={selected ? 0 : -1}
-                    onClick={() => theme.setAccent(accent.id as AccentId)}
+                    onClick={() => setAccent(accent.id as AccentId)}
                     onKeyDown={(event) => {
                       const step = event.key === "ArrowRight" || event.key === "ArrowDown" ? 1 : event.key === "ArrowLeft" || event.key === "ArrowUp" ? -1 : 0;
                       if (!step) return;
                       event.preventDefault();
                       const index = ACCENTS.findIndex((item) => item.id === accent.id);
                       const next = ACCENTS[(index + step + ACCENTS.length) % ACCENTS.length];
-                      theme.setAccent(next.id as AccentId);
+                      setAccent(next.id as AccentId);
                       const group = event.currentTarget.parentElement;
                       group?.querySelector<HTMLButtonElement>(`[aria-label="${next.label}"]`)?.focus();
                     }}

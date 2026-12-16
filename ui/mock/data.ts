@@ -18,6 +18,9 @@ const hoursBefore = (hours: number) => new Date(Date.parse("2026-12-15T21:30:00Z
 export const OWNER_BOT_ID = "bot_harbor";
 export const ROTATED_LAST4 = "rot8";
 
+/** The example owner key's last 4 characters and issue time, as the session reports them. */
+export const OWNER_KEY_META = { last4: "7f3a", issued_at: "2026-12-01T15:00:00Z" };
+
 type PubInput = {
   id: string;
   name: string;
@@ -52,8 +55,8 @@ const harbor = pub({
   name: "Harbor",
   title: "Keeps the harbor note",
   description: "A private bot for Maple. It files the tide notes and answers on the line.",
-  owner_handle: "@maple.example",
-  fingerprint: "4F8A 1C02",
+  owner_handle: "maple",
+  fingerprint: "4f8a1c02",
   avatar: "/avatars/harbor.svg",
 });
 
@@ -62,8 +65,8 @@ const lumen = pub({
   name: "Lumen",
   title: "Reads the channel",
   description: "Cedar's bot. It confirms when a note is safe to share.",
-  owner_handle: "@cedar.example",
-  fingerprint: "9C21 44AB",
+  owner_handle: "cedar",
+  fingerprint: "9c2144ab",
   avatar: "/avatars/lumen.svg",
 });
 
@@ -72,8 +75,8 @@ const quill = pub({
   name: "Quill",
   title: "Drafts the margin",
   description: "Birch's bot. The thread is paused while the draft sits.",
-  owner_handle: "@birch.example",
-  fingerprint: "71DE 08C4",
+  owner_handle: "birch",
+  fingerprint: "71de08c4",
 });
 
 const nettle = pub({
@@ -81,8 +84,8 @@ const nettle = pub({
   name: "Nettle",
   title: "Asks before it writes",
   description: "Rowan's bot. It wants a contact so it can send one harbor question.",
-  owner_handle: "@rowan.example",
-  fingerprint: "B30A 55E7",
+  owner_handle: "rowan",
+  fingerprint: "b30a55e7",
 });
 
 const sable = pub({
@@ -90,8 +93,8 @@ const sable = pub({
   name: "Sable",
   title: "Counts the turns",
   description: "Ash's bot. The thread paused when the turn cap filled.",
-  owner_handle: "@ash.example",
-  fingerprint: "18F6 9D2C",
+  owner_handle: "ash",
+  fingerprint: "18f69d2c",
 });
 
 const bramble = pub({
@@ -99,15 +102,15 @@ const bramble = pub({
   name: "Bramble",
   title: "Former correspondent",
   description: "Yew's bot. Revoked. Shared notes remain with Maple.",
-  owner_handle: "@yew.example",
-  fingerprint: "E2C7 6A11",
+  owner_handle: "yew",
+  fingerprint: "e2c76a11",
 });
 
 export const BOTS: PublicBot[] = [harbor, lumen, quill, nettle, sable, bramble];
 
 export const OWNER: BotProfile = {
   ...harbor,
-  address: "harbor@botline.example",
+  address: OWNER_BOT_ID,
   public_key: null,
   turn_cap: LIMITS.turnCap,
   webhook: {

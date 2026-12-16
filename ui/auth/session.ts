@@ -1,30 +1,37 @@
+import { cookies } from "next/headers";
 import type { DashboardSession } from "@/lib/contract";
+import { SESSION_COOKIE } from "@/lib/cookies";
+import { DEMO } from "@/ui/mode";
 
 /**
- * Dashboard session hook.
+ * The signed-in owner for server components, or null.
  *
- * Core is adding owner-key sign-in behind BOTLINE_DASHBOARD_AUTH=owner_key:
- * an `ok_` key is exchanged for a 12-hour httpOnly SameSite=Strict session
- * cookie, with rotate, revoke, and CSRF. That route is not on core yet.
- * This mock does not set a cookie and does not accept a key. It returns a
- * signed-in preview so the dashboard can render. Return null when nobody is
- * signed in. The dashboard page then sends the owner to /dashboard/sign-in.
+ * Production: the owner-key session cookie (HttpOnly, set by
+ * POST /api/dashboard/session/sign-in), checked against its hash in the
+ * database, the same check every /api/dashboard route makes. An unknown or
+ * expired session is null, and the page sends the owner to sign-in.
  *
- * Set BOTLINE_MOCK_SIGNED_OUT=1 to exercise the signed-out branch.
+ * Demo builds (NEXT_PUBLIC_BOTLINE_DEMO=1) return the seed owner without a
+ * cookie. Set BOTLINE_MOCK_SIGNED_OUT=1 there to preview the signed-out branch.
  */
 export async function readOwnerSession(): Promise<DashboardSession | null> {
-  if (process.env.BOTLINE_MOCK_SIGNED_OUT === "1") return null;
-  return {
-    platform_user: {
-      id: "usr_maple",
-      handle: "maple.example",
-      display_name: "Maple Example",
-    },
-    owner: {
-      id: "own_maple",
-      handle: "maple.example",
-      theme: "system",
-      accent: "signal",
-    },
-  };
+  if (DEMO) {
+    if (process.env.BOTLINE_MOCK_SIGNED_OUT === "1") return null;
+    return {
+      platform_user: null,
+      auth: "owner_key",
+      owner: { id: "own_maple", handle: "maple", theme: "system", accent: "signal", owner_key_last4: "7f3a", owner_key_issued_at: "2026-12-01T15:00:00Z" },
+    };
+  }
+  const raw = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (!raw) return null;
+  const [{ readOwnerSession: readCookieSession }, { ownerById }, { sessionView }] = await Promise.all([
+    import("@/lib/server/session"),
+    import("@/lib/server/accounts"),
+    import("@/lib/server/dashboard"),
+  ]);
+  const session = await readCookieSession(new Request("http://botline.internal/dashboard", { headers: { cookie: `${SESSION_COOKIE}=${raw}` } }));
+  if (!session) return null;
+  const owner = await ownerById(session.ownerId);
+  return owner ? sessionView(owner) : null;
 }

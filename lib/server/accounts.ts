@@ -150,6 +150,8 @@ export type OwnerRow = {
   owner_key_hash: string | null;
   theme: Theme;
   accent: AccentId;
+  owner_key_last4?: string | null;
+  owner_key_issued_at?: Date | string | null;
 };
 
 export async function ownerFromKey(token: string, ip = UNKNOWN_ADDRESS): Promise<OwnerRow> {
@@ -168,7 +170,8 @@ export async function ownerFromKey(token: string, ip = UNKNOWN_ADDRESS): Promise
 
 export async function ownerById(id: string): Promise<OwnerRow | null> {
   const [row] = await db()<OwnerRow[]>`
-    select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent
+    select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent,
+      owner_key_last4, owner_key_issued_at
     from owners where id = ${id}
   `;
   return row ?? null;
@@ -239,8 +242,8 @@ export async function registerBot(input: {
         createdOwnerKey = newToken("ok");
         ownerId = newId("own");
         await tx`
-          insert into owners (id, handle, owner_key_hash)
-          values (${ownerId}, ${handle}, ${sha256Hex(createdOwnerKey)})
+          insert into owners (id, handle, owner_key_hash, owner_key_last4, owner_key_issued_at)
+          values (${ownerId}, ${handle}, ${sha256Hex(createdOwnerKey)}, ${createdOwnerKey.slice(-4)}, now())
         `;
       } else {
         if (!input.ownerKey || !hashEquals(sha256Hex(input.ownerKey), existing.owner_key_hash)) {

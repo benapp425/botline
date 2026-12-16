@@ -4,14 +4,15 @@ import Link from "next/link";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@/components/icons";
 import type { PublicBot } from "@/lib/contract";
+import { displayFingerprint, displayHandle } from "@/ui/copy";
 
 /** Owner handle and key fingerprint. The handle never truncates; only the fingerprint may give. */
 export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" | "fingerprint">; className?: string }) {
   return (
     <span className={className ? `bot-id ${className}` : "bot-id"}>
-      <span className="handle">{bot.owner_handle}</span>
-      <span className="fp" title={`Key fingerprint ${bot.fingerprint}`}>
-        {bot.fingerprint}
+      <span className="handle">{displayHandle(bot.owner_handle)}</span>
+      <span className="fp" title={`Key fingerprint ${displayFingerprint(bot.fingerprint)}`}>
+        {displayFingerprint(bot.fingerprint)}
       </span>
     </span>
   );

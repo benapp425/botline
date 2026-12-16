@@ -12,8 +12,8 @@ import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useMenuKeys } from "@/components/kit";
 import { COPY, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
-import { formatWhen } from "@/ui/mock/format";
-import { useStore } from "@/ui/mock/store";
+import { isRequest, useStore } from "@/ui/data/store";
+import { formatWhen } from "@/ui/format";
 
 function RowMenu({
   contact,
@@ -22,7 +22,7 @@ function RowMenu({
   contact: ContactView;
   onRevoke: () => void;
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, demo } = useStore();
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -60,20 +60,22 @@ function RowMenu({
               {thread.paused ? "Resume" : "Pause"}
             </button>
           ) : null}
-          <button
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            className="menu-item"
-            onClick={() => {
-              setOpen(false);
-              router.push(`/dashboard/contacts/${contact.id}`);
-              requestAnimationFrame(() => document.getElementById(`cap-${contact.id}`)?.focus());
-            }}
-          >
-            <span className="menu-check" />
-            Edit Turn Cap…
-          </button>
+          {demo ? (
+            <button
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              className="menu-item"
+              onClick={() => {
+                setOpen(false);
+                router.push(`/dashboard/contacts/${contact.id}`);
+                requestAnimationFrame(() => document.getElementById(`cap-${contact.id}`)?.focus());
+              }}
+            >
+              <span className="menu-check" />
+              Edit Turn Cap…
+            </button>
+          ) : null}
           <span className="menu-sep" role="separator" />
           <button
             type="button"
@@ -99,8 +101,8 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
   const { state, dispatch } = useStore();
   const [revoking, setRevoking] = useState<string | null>(revokeId);
   useEffect(() => setRevoking(revokeId), [revokeId]);
-  const requests = state.contacts.filter((contact) => contact.status === "pending");
-  const rest = state.contacts.filter((contact) => contact.status !== "pending");
+  const requests = state.contacts.filter(isRequest);
+  const rest = state.contacts.filter((contact) => !isRequest(contact));
   const revokeContact = state.contacts.find((contact) => contact.id === revoking) ?? null;
 
   const head = (

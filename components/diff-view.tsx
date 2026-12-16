@@ -1,5 +1,5 @@
 import type { DiffLine } from "@/lib/contract";
-import { lineDiff, toSplitRows } from "@/ui/mock/format";
+import { lineDiff, toSplitRows } from "@/ui/format";
 
 function gutter(kind: DiffLine["kind"] | "empty") {
   if (kind === "add") return "+";

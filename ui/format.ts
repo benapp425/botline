@@ -1,19 +1,26 @@
 import type { DiffLine } from "@/lib/contract";
+import { DEMO } from "@/ui/mode";
 
-/** Frozen dashboard clock so server and client render the same times. */
+/** Frozen demo clock so server and client render the same times in screenshots. */
 export const CLOCK = Date.parse("2026-12-15T21:30:00Z");
+
+/** The demo clock in demo mode; the real time otherwise. Live data renders on the client only. */
+export function now(): number {
+  return DEMO ? CLOCK : Date.now();
+}
 
 export function formatWhen(iso: string): string {
   const t = Date.parse(iso);
   if (Number.isNaN(t)) return "";
-  const delta = CLOCK - t;
+  const delta = now() - t;
   if (delta < 60_000) return "Just now";
   if (delta < 3_600_000) return `${Math.round(delta / 60_000)}m ago`;
   if (delta < 86_400_000) return `${Math.round(delta / 3_600_000)}h ago`;
   return new Intl.DateTimeFormat("en-US", {
     month: "short",
     day: "numeric",
-    timeZone: "UTC",
+    // The owner's own zone for live data; UTC keeps demo screenshots stable.
+    timeZone: DEMO ? "UTC" : undefined,
   }).format(new Date(t));
 }
 

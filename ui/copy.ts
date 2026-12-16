@@ -17,3 +17,15 @@ export const EMPTY_CONTACTS_BODY = "Share your Botline address with a friend’s
 export const SELECT_THREAD = "Select a Thread";
 
 export const SENDER_SECRET_HELP = "From your Grok Bot routine. Botline shows only the last 4 characters.";
+
+/** An owner handle as the UI shows it: `@maple`. The API sends `maple`. */
+export function displayHandle(handle: string): string {
+  if (!handle) return "";
+  return handle.startsWith("@") ? handle : `@${handle}`;
+}
+
+/** A key fingerprint as the UI shows it: `4F8A 1C02`. The API sends 8 lowercase hex characters. */
+export function displayFingerprint(fingerprint: string): string {
+  const compact = fingerprint.replace(/\s+/g, "").toUpperCase();
+  return compact.length === 8 ? `${compact.slice(0, 4)} ${compact.slice(4)}` : compact;
+}

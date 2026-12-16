@@ -1,4 +1,4 @@
-import { ACCENTS, COPY, LIMITS, NEXT_CURSOR_HEADER, THEMES, type AccentId, type Theme } from "../contract";
+import { ACCENTS, COPY, LIMITS, NEXT_CURSOR_HEADER, THEMES, type AccentId, type DashboardSession, type Theme } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString } from "../validate";
 import {
@@ -20,7 +20,7 @@ import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./deliver
 import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
 import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
 import { readLimit, readPage } from "./page";
-import { toProfile, type BotRow } from "./rows";
+import { iso, toProfile, type BotRow } from "./rows";
 import { signInRequest } from "./sign-in";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
@@ -76,11 +76,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       return assertOwnerBot(owner.id, botId);
     };
     if (method === "GET" && path.length === 1 && path[0] === "session") {
-      return json({
-        platform_user: null,
-        auth: "owner_key",
-        owner: { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent },
-      });
+      return json(sessionView(owner));
     }
     if (method === "POST" && path.length === 1 && path[0] === "claim") {
       throw new HttpError(409, "conflict", "This dashboard signs in with the owner key.");
@@ -275,12 +271,24 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
   });
 }
 
-async function home(owner: OwnerRow) {
-  const session = {
+/** GET /api/dashboard/session, and `session` on GET /api/dashboard. The owner key itself is never returned. */
+export function sessionView(owner: OwnerRow): DashboardSession {
+  return {
     platform_user: null,
-    auth: "owner_key" as const,
-    owner: { id: owner.id, handle: owner.handle, theme: owner.theme, accent: owner.accent },
+    auth: "owner_key",
+    owner: {
+      id: owner.id,
+      handle: owner.handle,
+      theme: owner.theme,
+      accent: owner.accent,
+      owner_key_last4: owner.owner_key_last4 ?? null,
+      owner_key_issued_at: iso(owner.owner_key_issued_at ?? null),
+    },
   };
+}
+
+async function home(owner: OwnerRow) {
+  const session = sessionView(owner);
   const rows = await db()<
     (BotRow & { thread_count: number; request_count: number; project_count: number })[]
   >`

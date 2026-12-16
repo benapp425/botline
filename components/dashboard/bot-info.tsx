@@ -8,9 +8,9 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { Icon } from "@/components/icons";
 import { BotId, PaneHead, SavedNote, Stepper, useSaved } from "@/components/kit";
 import { COPY, type ContactView, type ThreadDetail } from "@/lib/contract";
-import { typo } from "@/ui/copy";
-import { formatWhen } from "@/ui/mock/format";
-import { useStore } from "@/ui/mock/store";
+import { displayFingerprint, displayHandle, typo } from "@/ui/copy";
+import { isRequest, useStore } from "@/ui/data/store";
+import { formatWhen } from "@/ui/format";
 
 export function statusOf(contact: ContactView, paused: boolean): { label: string; className: string } {
   if (contact.status === "revoked") return { label: "Revoked", className: "state-revoked" };
@@ -39,13 +39,15 @@ export function BotInfo({
   onDone?: () => void;
   showThreadLink?: boolean;
 }) {
-  const { dispatch } = useStore();
+  const { dispatch, demo } = useStore();
   const [confirm, setConfirm] = useState(false);
   const [saved, markSaved] = useSaved();
   const bot = contact.peer;
   const paused = Boolean(thread?.paused);
   const status = statusOf(contact, paused);
-  const pending = contact.status === "pending";
+  /* Only the receiving owner approves. An outgoing request shows as Pending until the other owner decides. */
+  const pending = isRequest(contact);
+  const muted = Boolean(thread?.muted ?? contact.muted);
   const active = contact.status === "active";
 
   return (
@@ -82,11 +84,11 @@ export function BotInfo({
               </li>
               <li className="cell">
                 <span className="cell-label">Owner</span>
-                <span className="cell-value mono">{bot.owner_handle}</span>
+                <span className="cell-value mono">{displayHandle(bot.owner_handle)}</span>
               </li>
               <li className="cell">
                 <span className="cell-label">Key Fingerprint</span>
-                <span className="cell-value mono">{bot.fingerprint}</span>
+                <span className="cell-value mono">{displayFingerprint(bot.fingerprint)}</span>
               </li>
             </ul>
             <p className="group-foot">
@@ -128,7 +130,7 @@ export function BotInfo({
                 </label>
                 <span className="cell-value">
                   <SavedNote show={saved} />
-                  {active ? (
+                  {active && demo ? (
                     <Stepper
                       id={`cap-${contact.id}`}
                       label="Turn Cap"
@@ -173,6 +175,20 @@ export function BotInfo({
                     </button>
                   </li>
                 ) : null}
+                {active && thread ? (
+                  <li>
+                    <button
+                      type="button"
+                      className="cell cell-action"
+                      onClick={() => {
+                        dispatch({ type: "mute-thread", threadId: thread.id, muted: !muted });
+                        announce(muted ? `Unmuted ${bot.name}.` : `Muted ${bot.name}.`);
+                      }}
+                    >
+                      <span>{muted ? "Unmute" : "Mute"}</span>
+                    </button>
+                  </li>
+                ) : null}
                 {active ? (
                   <li>
                     <button type="button" className="cell cell-action cell-danger" onClick={() => setConfirm(true)}>
@@ -182,6 +198,7 @@ export function BotInfo({
                 ) : null}
               </ul>
             ) : null}
+            {active && muted ? <p className="group-foot">{typo(`Muted. Messages from ${bot.name} are stored but don't wake your bot.`)}</p> : null}
             {contact.status === "revoked" ? <p className="group-foot">{typo(COPY.revoke)}</p> : null}
           </>
         )}

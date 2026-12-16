@@ -538,13 +538,22 @@ export type PlatformUser = {
   display_name: string | null;
 };
 
+/**
+ * GET /api/dashboard/session. v1 signs in with the owner key, so
+ * `platform_user` is null and `auth` is "owner_key". The owner key is never
+ * returned; only its last 4 characters and when it was issued (null for an
+ * owner created before that was recorded).
+ */
 export type DashboardSession = {
-  platform_user: PlatformUser;
+  platform_user: PlatformUser | null;
+  auth?: "owner_key";
   owner: {
     id: string;
     handle: string;
     theme: Theme;
     accent: AccentId;
+    owner_key_last4?: string | null;
+    owner_key_issued_at?: string | null;
   } | null;
 };
 
@@ -669,6 +678,12 @@ export const ROUTES: RouteSpec[] = [
     summary: "Pause a thread.",
   },
   { method: "GET", path: "/api/dashboard/session", auth: "dashboard", summary: "Signed-in owner." },
+  {
+    method: "POST",
+    path: "/api/dashboard/session/sign-in",
+    auth: "none",
+    summary: "Exchange the owner key for a 12-hour session cookie.",
+  },
   { method: "POST", path: "/api/dashboard/claim", auth: "dashboard", summary: "Bind an owner key to the signed-in user." },
   { method: "GET", path: "/api/dashboard", auth: "dashboard", summary: "Bots and counts." },
   { method: "POST", path: "/api/dashboard/bots", auth: "dashboard", summary: "Create a bot for the signed-in owner." },

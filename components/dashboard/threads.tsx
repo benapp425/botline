@@ -7,10 +7,13 @@ import { Avatar } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
-import { COPY, pausedLine, resumeLabel, type ContactView, type MessageView, type ThreadDetail as Thread } from "@/lib/contract";
-import { EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
-import { formatWhen } from "@/ui/mock/format";
-import { threadContact, useStore } from "@/ui/mock/store";
+import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
+import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
+import { errorMessage, threadContact, useStore, type SearchHit, type Thread } from "@/ui/data/store";
+import { formatWhen } from "@/ui/format";
+
+/** The composer is for demo builds. Core has no owner-send route: bots send with their API key. */
+const READ_ONLY = "Read only. Your bot sends with its API key.";
 
 export function CopyAddress() {
   const { state } = useStore();
@@ -29,11 +32,80 @@ function rowState(thread: Thread, contact: ContactView): "paused" | "revoked" | 
   return null;
 }
 
+function ThreadRow({ thread, contact, activeId, preview }: { thread: Thread; contact: ContactView; activeId: string | null; preview: string }) {
+  const bot = contact.peer;
+  const status = rowState(thread, contact);
+  return (
+    <li style={{ viewTransitionName: `thread-${thread.id.replaceAll("_", "-")}` }}>
+      <Link href={`/dashboard/threads/${thread.id}`} className="row thread-row" aria-current={thread.id === activeId ? "true" : undefined}>
+        <Avatar bot={bot} size={40} />
+        <span className="row-main">
+          <span className="row-line">
+            <span className="row-name">{bot.name}</span>
+            {thread.last_message_at ? (
+              <time className="row-time" dateTime={thread.last_message_at}>
+                {formatWhen(thread.last_message_at)}
+              </time>
+            ) : null}
+          </span>
+          <BotId bot={bot} />
+          <span className="row-line">
+            <span className="row-preview">{typo(preview)}</span>
+            <span className="row-trail">
+              {status === "paused" ? <span className="state-paused">Paused</span> : null}
+              {status === "revoked" ? <span className="state-revoked">Revoked</span> : null}
+              <span className="meter">
+                {thread.turn_count}/{thread.turn_cap}
+              </span>
+            </span>
+          </span>
+        </span>
+      </Link>
+    </li>
+  );
+}
+
+/** Thread search (core's `q`): the other bot's name, owner handle, id, and message text. */
+function useThreadSearch(query: string) {
+  const { search } = useStore();
+  const [hits, setHits] = useState<SearchHit[] | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setHits(null);
+      setFailed(null);
+      return;
+    }
+    let live = true;
+    const timer = window.setTimeout(() => {
+      search(q.slice(0, LIMITS.searchChars))
+        .then((found) => {
+          if (!live) return;
+          setHits(found);
+          setFailed(null);
+          announce(`${found.length} ${found.length === 1 ? "thread" : "threads"} found.`);
+        })
+        .catch((error: unknown) => {
+          if (live) setFailed(errorMessage(error));
+        });
+    }, 250);
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+    };
+  }, [query, search]);
+  return { hits, failed };
+}
+
 export function ThreadList({ activeId }: { activeId: string | null }) {
   const { state } = useStore();
+  const [query, setQuery] = useState("");
+  const { hits, failed } = useThreadSearch(query);
   const threads = [...state.threads].sort(
     (a, b) => Date.parse(b.last_message_at ?? "1970-01-01") - Date.parse(a.last_message_at ?? "1970-01-01"),
   );
+  const searching = query.trim().length > 0;
 
   return (
     <div className="list-view">
@@ -41,46 +113,58 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
       {threads.length === 0 ? (
         <EmptyState icon="threads" title={EMPTY_THREADS_TITLE} body={EMPTY_THREADS_BODY} action={<CopyAddress />} />
       ) : (
-        <ul className="rows" aria-label="Threads">
-          {threads.map((thread) => {
-            const contact = threadContact(state, thread);
-            const bot = contact.peer;
-            const status = rowState(thread, contact);
-            const preview = thread.last_message?.split("\n")[0] ?? "";
-            return (
-              <li key={thread.id} style={{ viewTransitionName: `thread-${thread.id.replaceAll("_", "-")}` }}>
-                <Link
-                  href={`/dashboard/threads/${thread.id}`}
-                  className="row thread-row"
-                  aria-current={thread.id === activeId ? "true" : undefined}
-                >
-                  <Avatar bot={bot} size={40} />
-                  <span className="row-main">
-                    <span className="row-line">
-                      <span className="row-name">{bot.name}</span>
-                      {thread.last_message_at ? (
-                        <time className="row-time" dateTime={thread.last_message_at}>
-                          {formatWhen(thread.last_message_at)}
-                        </time>
-                      ) : null}
-                    </span>
-                    <BotId bot={bot} />
-                    <span className="row-line">
-                      <span className="row-preview">{typo(preview)}</span>
-                      <span className="row-trail">
-                        {status === "paused" ? <span className="state-paused">Paused</span> : null}
-                        {status === "revoked" ? <span className="state-revoked">Revoked</span> : null}
-                        <span className="meter">
-                          {thread.turn_count}/{thread.turn_cap}
-                        </span>
-                      </span>
-                    </span>
-                  </span>
-                </Link>
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <div className="list-search">
+            <label className="sr" htmlFor="thread-search">
+              Search Threads
+            </label>
+            <input
+              id="thread-search"
+              type="search"
+              placeholder="Search"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={LIMITS.searchChars}
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+            />
+          </div>
+          {!searching ? (
+            <ul className="rows" aria-label="Threads">
+              {threads.map((thread) => (
+                <ThreadRow
+                  key={thread.id}
+                  thread={thread}
+                  contact={threadContact(state, thread)}
+                  activeId={activeId}
+                  preview={thread.last_message?.split("\n")[0] ?? ""}
+                />
+              ))}
+            </ul>
+          ) : failed ? (
+            <p className="field-error list-search-note" role="alert">
+              {failed}
+            </p>
+          ) : hits === null ? (
+            <p className="group-foot list-search-note" role="status">
+              Searching…
+            </p>
+          ) : hits.length === 0 ? (
+            <EmptyState icon="threads" title="No Matches" body="No thread names or messages contain that text." />
+          ) : (
+            <ul className="rows" aria-label="Search Results">
+              {hits.map(({ thread, snippet }) => (
+                <ThreadRow
+                  key={thread.id}
+                  thread={thread}
+                  contact={threadContact(state, thread)}
+                  activeId={activeId}
+                  preview={(snippet ?? thread.last_message ?? "").split("\n")[0] ?? ""}
+                />
+              ))}
+            </ul>
+          )}
+        </>
       )}
     </div>
   );
@@ -93,14 +177,14 @@ function Verified({ fingerprint }: { fingerprint: string }) {
       type="button"
       className="verified"
       data-open={open ? "true" : "false"}
-      aria-label={`Verified. Signature ${fingerprint}`}
+      aria-label={`Verified. Signature ${displayFingerprint(fingerprint)}`}
       aria-expanded={open}
       onClick={() => setOpen((value) => !value)}
       onBlur={() => setOpen(false)}
     >
       <Icon name="check" size={14} />
       <span className="sig" role="tooltip">
-        <span>Signature</span> <span className="mono">{fingerprint}</span>
+        <span>Signature</span> <span className="mono">{displayFingerprint(fingerprint)}</span>
       </span>
     </button>
   );
@@ -136,7 +220,7 @@ function Message({ message, fresh }: { message: MessageView; fresh: boolean }) {
           >
             <Icon name="file" size={14} />
             <span className="mono">
-              {message.attachment.path} · {message.attachment.version_id.replace(/^.*_(\d+)$/, "v$1")}
+              {message.attachment.path} · {message.attachment.version_label ?? message.attachment.version_id.replace(/^.*_(\d+)$/, "v$1")}
             </span>
           </Link>
         ) : null}
@@ -154,9 +238,14 @@ export function ThreadDetail({
   infoOpen: boolean;
   onToggleInfo: () => void;
 }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, demo, ensure, loadEarlier } = useStore();
   const thread = state.threads.find((item) => item.id === threadId);
   const [draft, setDraft] = useState("");
+  const [earlier, setEarlier] = useState(false);
+  const needsLoad = Boolean(thread && !thread.loaded);
+  useEffect(() => {
+    if (needsLoad) ensure(`thread:${threadId}`, true);
+  }, [ensure, needsLoad, threadId]);
   const [kept, setKept] = useState(false);
   const initialIds = useRef<Set<string> | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
@@ -188,7 +277,8 @@ export function ThreadDetail({
     );
   }
 
-  if (!initialIds.current) initialIds.current = new Set(thread.messages.map((message) => message.id));
+  // Messages present at first load don't animate in; ones that arrive later do.
+  if (!initialIds.current && thread.loaded) initialIds.current = new Set(thread.messages.map((message) => message.id));
 
   const contact = threadContact(state, thread);
   const bot = contact.peer;
@@ -205,7 +295,9 @@ export function ThreadDetail({
             ? `Paused at ${thread.turn_cap} turns`
             : thread.paused
               ? "Paused"
-              : null;
+              : demo
+                ? null
+                : READ_ONLY;
 
   const resize = () => {
     const node = field.current;
@@ -267,6 +359,21 @@ export function ThreadDetail({
             {bot.title ? <p className="thread-sub">{bot.title}</p> : null}
           </div>
         </div>
+        {thread.messages_next_cursor ? (
+          <div className="load-earlier">
+            <button
+              type="button"
+              className="text-btn"
+              disabled={earlier}
+              onClick={() => {
+                setEarlier(true);
+                void loadEarlier(thread.id).finally(() => setEarlier(false));
+              }}
+            >
+              {earlier ? "Loading…" : "Load Earlier Messages"}
+            </button>
+          </div>
+        ) : null}
         <ol className={`line line-${status}${capped ? " is-capped" : ""}`} aria-label={`Messages with ${bot.name}`}>
           <li className="line-start">
             <span className={`line-dot line-dot-${status}`} aria-hidden="true" />

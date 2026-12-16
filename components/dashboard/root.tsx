@@ -5,19 +5,24 @@ import type { ReactNode } from "react";
 import { parseDash } from "@/components/dashboard/route";
 import { DashboardBoundary } from "@/components/dashboard/boundary";
 import { DashboardClient } from "@/components/dashboard/shell";
-import { isLoadStatus } from "@/ui/mock/load";
+import { isLoadStatus } from "@/ui/data/load";
 import type { EmptySection } from "@/ui/mock/store";
+import { DEMO } from "@/ui/mode";
 
 /**
  * Lives in the dashboard layout so the shell persists across navigations.
  * That keeps panes mounted for the 390 push and the info pane slide, and
- * keeps mock state while the owner moves between sections.
+ * keeps loaded data while the owner moves between sections.
+ *
+ * Preview query flags (`empty`, `load`) and the first-run key reveal at
+ * /dashboard/owner-key exist only in demo builds. In production the reveal
+ * appears after Rotate, with the real key.
  */
 export function DashboardRoot({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const search = useSearchParams();
   if (pathname.startsWith("/dashboard/sign-in")) return children;
-  const reveal = pathname === "/dashboard/owner-key";
+  const reveal = DEMO && pathname === "/dashboard/owner-key";
   const path = reveal
     ? ["settings", "owner-key"]
     : pathname
@@ -28,11 +33,11 @@ export function DashboardRoot({ children }: { children: ReactNode }) {
   if (!parseDash(path)) return children;
   const head = path[0];
   const empty: EmptySection =
-    search.has("empty") && (head === "threads" || head === "projects" || head === "contacts") ? head : null;
+    DEMO && search.has("empty") && (head === "threads" || head === "projects" || head === "contacts") ? head : null;
   const revoke = search.get("revoke");
   const info = search.has("info") && head === "threads" && path.length === 2;
   const loadParam = search.get("load");
-  const load = isLoadStatus(loadParam) ? loadParam : "ready";
+  const load = DEMO && isLoadStatus(loadParam) ? loadParam : "ready";
   return (
     <>
       {children}

@@ -14,8 +14,13 @@ import { BotId } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { LineMark, Wordmark } from "@/components/wordmark";
 import { PaneError, PaneLoading, type SkeletonKind } from "@/components/dashboard/states";
-import { LoadProvider, useLoad, type LoadStatus } from "@/ui/mock/load";
-import { findProject, StoreProvider, useStore, type EmptySection } from "@/ui/mock/store";
+import { useSession } from "@/components/session";
+import { useTheme } from "@/components/theme-provider";
+import { useLoad, type LoadStatus } from "@/ui/data/load";
+import { LiveStoreProvider } from "@/ui/data/live";
+import { findProject, isRequest, threadContact, useRouteLoad, useStore } from "@/ui/data/store";
+import { DemoStoreProvider, type EmptySection } from "@/ui/mock/store";
+import { DEMO } from "@/ui/mode";
 
 const SECTIONS: Array<{ id: Section; href: string; label: string; icon: IconName }> = [
   { id: "threads", href: "/dashboard/threads", label: "Threads", icon: "threads" },
@@ -33,15 +38,15 @@ function markScrolled(event: UIEvent<HTMLElement>) {
 function Sidebar({ section, activeThread }: { section: Section; activeThread: string | null }) {
   const { state } = useStore();
   const owner = state.owner;
-  const requests = state.contacts.filter((contact) => contact.status === "pending").length;
+  const requests = state.contacts.filter(isRequest).length;
   const counts: Record<Section, number | null> = {
     threads: state.threads.length,
     projects: state.projects.length,
-    contacts: state.contacts.filter((contact) => contact.status !== "pending").length,
+    contacts: state.contacts.filter((contact) => !isRequest(contact)).length,
     settings: null,
   };
   const recent = [...state.threads]
-    .filter((thread) => state.contacts.find((contact) => contact.id === thread.contact_id)?.status !== "revoked")
+    .filter((thread) => threadContact(state, thread).status !== "revoked")
     .sort((a, b) => Date.parse(b.last_message_at ?? "1970-01-01") - Date.parse(a.last_message_at ?? "1970-01-01"));
 
   return (
@@ -111,7 +116,7 @@ function Sidebar({ section, activeThread }: { section: Section; activeThread: st
 
 function TabBar({ section }: { section: Section }) {
   const { state } = useStore();
-  const requests = state.contacts.filter((contact) => contact.status === "pending").length;
+  const requests = state.contacts.filter(isRequest).length;
   return (
     <nav className="tabbar" aria-label="Sections">
       {SECTIONS.map((item) => (
@@ -204,7 +209,7 @@ function Frame({
   overlay: "owner-key" | null;
 }) {
   const route = parseDash(path);
-  const { state } = useStore();
+  const { state, error, clearError } = useStore();
   const load = useLoad();
   const shellRef = useRef<HTMLDivElement>(null);
   const infoOpener = useRef<HTMLElement | null>(null);
@@ -214,6 +219,15 @@ function Frame({
   const [step, setStep] = useState(0);
   const prev = useRef<{ path: string; depth: number; pane: string } | null>(null);
   const ghost = useRef<ReactNode>(null);
+
+  /* What the detail pane needs beyond the lists: a thread's messages, a project's files, a file's history. */
+  const shownProject =
+    route && (route.kind === "projects" || route.kind === "project" || route.kind === "file" || route.kind === "diff")
+      ? route.kind === "projects"
+        ? (state.projects[0]?.id ?? null)
+        : route.projectId
+      : null;
+  const detailLoad = useRouteLoad(route, route?.kind === "projects" && shownProject ? [`project:${shownProject}`] : []);
 
   const depth = route ? depthOf(route, infoOpen) : 0;
   const pane = route ? mobilePane(route, infoOpen) : "list";
@@ -308,7 +322,7 @@ function Frame({
     );
   } else if (section === "projects") {
     empty = state.projects.length === 0;
-    const shown = activeProject ?? state.projects[0]?.id ?? null;
+    const shown = activeProject ?? shownProject;
     list = <ProjectList activeId={activeProject} defaultId={activeProject ? null : shown} />;
     if (route.kind === "file" || route.kind === "diff") {
       detail = <FileView key={`${route.fileId}`} projectId={route.projectId} fileId={route.fileId} mode={route.kind} />;
@@ -318,8 +332,7 @@ function Frame({
   } else if (section === "contacts") {
     empty = state.contacts.length === 0;
     const contactId = route.kind === "contacts" ? route.contactId : null;
-    const selected =
-      contactId ?? state.contacts.find((contact) => contact.status === "pending")?.id ?? state.contacts[0]?.id ?? null;
+    const selected = contactId ?? state.contacts.find(isRequest)?.id ?? state.contacts[0]?.id ?? null;
     list = <ContactList activeId={contactId} defaultId={contactId ? null : selected} revokeId={revoke} />;
     detail = empty ? null : <ContactDetail contactId={selected} />;
   } else {
@@ -346,6 +359,11 @@ function Frame({
       const spec = detailSpec(route, projectName);
       if (spec) detail = paneState(spec, load.status, load.retry, load.retried);
     }
+  } else if (detailLoad.status !== "ready" && overlay === null && !(empty && root)) {
+    /* The lists are in; what this route opens is still loading, or failed. */
+    const projectName = shownProject ? (findProject(state, shownProject)?.name ?? null) : null;
+    const spec = detailSpec(route.kind === "projects" && shownProject ? { kind: "project", projectId: shownProject } : route, projectName);
+    if (spec) detail = paneState(spec, detailLoad.status, detailLoad.retry, detailLoad.retried);
   }
   if (!root) ghost.current = detail;
 
@@ -370,6 +388,17 @@ function Frame({
       </section>
       <main className="pane detail" id="content" tabIndex={-1} aria-label="Detail" onScroll={markScrolled}>
         <h1 className="sr">{SECTIONS.find((item) => item.id === section)?.label}</h1>
+        {error ? (
+          <div className="auth-alert action-alert" role="alert">
+            <p>
+              {error.message}
+              {error.requestId ? <span className="mono"> Reference {error.requestId}</span> : null}
+            </p>
+            <button type="button" className="text-btn text-btn-strong" onClick={clearError}>
+              Dismiss
+            </button>
+          </div>
+        ) : null}
         <div className="pane-inner" key={`step-${step}`} data-step={step > 0 ? dir : undefined}>
           {detail}
         </div>
@@ -409,11 +438,31 @@ export function DashboardClient({
   overlay?: "owner-key" | null;
   load?: LoadStatus;
 }) {
+  const frame = <Frame path={path} revoke={revoke} info={info} overlay={overlay} />;
+  if (DEMO) {
+    return (
+      <DemoStoreProvider key={empty ?? "all"} empty={empty} load={load}>
+        {frame}
+      </DemoStoreProvider>
+    );
+  }
+  return <LiveDashboard>{frame}</LiveDashboard>;
+}
+
+/** Production: the real owner session and data from /api/dashboard. */
+function LiveDashboard({ children }: { children: ReactNode }) {
+  const session = useSession();
+  const theme = useTheme();
+  const applyAppearance = useCallback(
+    (next: Parameters<typeof theme.setTheme>[0], accent: Parameters<typeof theme.setAccent>[0]) => {
+      theme.setTheme(next);
+      theme.setAccent(accent);
+    },
+    [theme],
+  );
   return (
-    <StoreProvider key={empty ?? "all"} empty={empty}>
-      <LoadProvider preview={load}>
-        <Frame path={path} revoke={revoke} info={info} overlay={overlay} />
-      </LoadProvider>
-    </StoreProvider>
+    <LiveStoreProvider session={session} onAppearance={applyAppearance}>
+      {children}
+    </LiveStoreProvider>
   );
 }

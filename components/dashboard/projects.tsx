@@ -2,22 +2,28 @@
 
 import { announce } from "@/components/announcer";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { DiffView } from "@/components/diff-view";
 import { Icon } from "@/components/icons";
+import { PaneError, PaneLoading } from "@/components/dashboard/states";
 import { EmptyState, PaneHead, PopUpButton, SegmentedLinks } from "@/components/kit";
 import { EMPTY_PROJECTS_BODY, EMPTY_PROJECTS_TITLE } from "@/ui/copy";
-import { formatBytes, formatWhen } from "@/ui/mock/format";
-import { findProject, useStore } from "@/ui/mock/store";
+import { findProject, useStore, useVersionText, type Version } from "@/ui/data/store";
+import { formatBytes, formatWhen } from "@/ui/format";
 
 function plural(n: number, one: string, many: string) {
   return `${n} ${n === 1 ? one : many}`;
 }
 
 export function ProjectList({ activeId, defaultId }: { activeId: string | null; defaultId: string | null }) {
-  const { state } = useStore();
+  const { state, ensure } = useStore();
+  /* Rows show the file count and last update, which come with each project's files. */
+  const ids = state.projects.map((project) => project.id).join("|");
+  useEffect(() => {
+    for (const id of ids ? ids.split("|") : []) ensure(`project:${id}`);
+  }, [ensure, ids]);
   return (
     <div className="list-view">
       <PaneHead center title={<span className="pane-title">Projects</span>} trailing={<span className="head-count">{state.projects.length}</span>} />
@@ -69,8 +75,12 @@ export function ProjectList({ activeId, defaultId }: { activeId: string | null; 
 }
 
 export function ProjectFiles({ projectId }: { projectId: string }) {
-  const { state } = useStore();
+  const { state, ensure } = useStore();
   const project = findProject(state, projectId);
+  const needsLoad = Boolean(project && !project.filesLoaded);
+  useEffect(() => {
+    if (needsLoad) ensure(`project:${projectId}`, true);
+  }, [ensure, needsLoad, projectId]);
   if (!project) {
     return (
       <div className="list-view">
@@ -160,18 +170,27 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
 }
 
 export function FileView({ projectId, fileId, mode }: { projectId: string; fileId: string; mode: "file" | "diff" }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, ensure } = useStore();
   const project = findProject(state, projectId);
   const file = project?.files.find((item) => item.id === fileId);
-  const head = file?.versions[file.versions.length - 1];
+  const versions: Version[] = useMemo(() => file?.versions ?? [], [file]);
+  const head = versions.find((item) => item.id === file?.head_version_id) ?? versions[versions.length - 1];
   const [selected, setSelected] = useState<string | null>(null);
   const [fromId, setFromId] = useState<string | null>(null);
   const [toId, setToId] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
-  const version = useMemo(() => {
-    if (!file) return undefined;
-    return file.versions.find((item) => item.id === (selected ?? head?.id)) ?? head;
-  }, [file, head, selected]);
+  const version = useMemo(() => versions.find((item) => item.id === (selected ?? head?.id)) ?? head, [versions, head, selected]);
+  const ordered = [...versions].sort((a, b) => a.version_number - b.version_number);
+  const headParent = head ? ordered.find((item) => item.id === head.parent_version_id) : undefined;
+  const fromVersion = ordered.find((item) => item.id === (fromId ?? headParent?.id)) ?? ordered[0];
+  const toVersion = ordered.find((item) => item.id === (toId ?? head?.id)) ?? head;
+  /* Only the versions on screen are fetched: the one shown, or the two compared. */
+  const shownIds = mode === "file" ? [version?.id] : [fromVersion?.id, toVersion?.id];
+  const textStatus = useVersionText(projectId, fileId, shownIds.filter((id): id is string => Boolean(id)));
+  const needsHistory = Boolean(file && !file.versions);
+  useEffect(() => {
+    if (needsHistory) ensure(`file:${projectId}:${fileId}`, true);
+  }, [ensure, fileId, needsHistory, projectId]);
 
   if (!project || !file || !version || !head) {
     return (
@@ -182,10 +201,18 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
     );
   }
 
-  const ordered = [...file.versions].sort((a, b) => a.version_number - b.version_number);
-  const headParent = ordered.find((item) => item.id === head.parent_version_id);
-  const fromVersion = ordered.find((item) => item.id === (fromId ?? headParent?.id)) ?? ordered[0];
-  const toVersion = ordered.find((item) => item.id === (toId ?? head.id)) ?? head;
+  const retryText = () => {
+    for (const id of shownIds) if (id) ensure(`version:${projectId}:${fileId}:${id}`, true);
+  };
+  const binary = mode === "file" ? Boolean(version.binary) : Boolean(fromVersion?.binary || toVersion?.binary);
+  const textState =
+    textStatus === "loading" ? (
+      <PaneLoading kind="doc" what={mode === "diff" ? "the changes" : "the file"} />
+    ) : textStatus === "error" ? (
+      <PaneError title={mode === "diff" ? "Couldn’t Load the Changes" : "Couldn’t Load This File"} onRetry={retryText} />
+    ) : binary ? (
+      <EmptyState icon="file" title="Binary File" body="This version isn’t text. A bot reads its bytes with GET /v1/versions/:versionId." />
+    ) : null;
   const base = `/dashboard/projects/${projectId}/files/${fileId}`;
   const options = ordered.map((item) => ({ value: item.id, label: item.version_label }));
 
@@ -280,8 +307,9 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
                 </button>
               ) : null}
             </div>
+            {textState ?? (
             <pre className="doc-body">
-              {version.text.split("\n").map((line, index) => (
+              {(version.text ?? "").split("\n").map((line, index) => (
                 <span key={index} className="doc-line">
                   <span className="doc-num" aria-hidden="true">
                     {index + 1}
@@ -290,11 +318,12 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
                 </span>
               ))}
             </pre>
+            )}
           </div>
           {history}
         </div>
       ) : fromVersion && toVersion && fromVersion.id !== toVersion.id ? (
-        <DiffView before={fromVersion.text} after={toVersion.text} fromLabel={fromVersion.version_label} toLabel={toVersion.version_label} />
+        (textState ?? <DiffView before={fromVersion.text ?? ""} after={toVersion.text ?? ""} fromLabel={fromVersion.version_label} toLabel={toVersion.version_label} />)
       ) : (
         <EmptyState icon="file" title="Same Version" body="Pick two different versions to compare." />
       )}

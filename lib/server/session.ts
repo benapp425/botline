@@ -156,7 +156,10 @@ export async function rotateOwnerKey(req: Request): Promise<Response> {
   await assertDashboardCsrf(req, session);
   const ownerKey = newToken("ok");
   await db().begin(async (tx) => {
-    await tx`update owners set owner_key_hash = ${sha256Hex(ownerKey)} where id = ${session.ownerId}`;
+    await tx`
+      update owners set owner_key_hash = ${sha256Hex(ownerKey)}, owner_key_last4 = ${ownerKey.slice(-4)}, owner_key_issued_at = now()
+      where id = ${session.ownerId}
+    `;
     await tx`delete from owner_sessions where owner_id = ${session.ownerId}`;
   });
   return jsonWithCookies({ owner_key: ownerKey }, 200, sessionClearCookies());

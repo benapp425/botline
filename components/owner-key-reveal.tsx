@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Icon } from "@/components/icons";
 import { Checkbox, useCopy } from "@/components/kit";
-import type { LoadStatus } from "@/ui/mock/load";
+import type { LoadStatus } from "@/ui/data/load";
 import { EXAMPLE_OWNER_KEY_GROUPED, ownerKeyForCopy } from "@/ui/mock/owner-key";
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])";
