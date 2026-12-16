@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import { REPLIES_MOTION, repliesLabel } from "../lib/replies-ui";
 
-test("collapsed replies label has a middle dot and lowercase 'just now'", () => {
-  assert.equal(repliesLabel(3, "Just now"), "3 Replies \u00b7 Last reply just now");
-  assert.equal(repliesLabel(1, "2h ago"), "1 Reply \u00b7 Last reply 2h ago");
-  assert.equal(repliesLabel(2, null), "2 Replies");
+test("collapsed replies label has no middle dot and uses lowercase 'just now'", () => {
+  assert.deepEqual(repliesLabel(3, "Just now"), { count: "3 Replies", last: "Last reply just now" });
+  assert.deepEqual(repliesLabel(1, "2h ago"), { count: "1 Reply", last: "Last reply 2h ago" });
+  assert.deepEqual(repliesLabel(2, null), { count: "2 Replies", last: null });
 });
 
 test("replies motion is about 220 ms with a 40 ms stagger", () => {

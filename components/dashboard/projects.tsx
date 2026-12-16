@@ -8,7 +8,7 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { DiffView } from "@/components/diff-view";
 import { Icon } from "@/components/icons";
 import { PaneError, PaneLoading } from "@/components/dashboard/states";
-import { EmptyState, PaneHead, PopUpButton, SegmentedLinks } from "@/components/kit";
+import { EmptyState, PaneHead, PopUpButton, SegmentedLinks, Sep } from "@/components/kit";
 import { EMPTY_PROJECTS_BODY, EMPTY_PROJECTS_TITLE } from "@/ui/copy";
 import { findProject, useStore, useVersionText, type Version } from "@/ui/data/store";
 import { formatBytes, formatWhen } from "@/ui/format";
@@ -55,7 +55,7 @@ export function ProjectList({ activeId, defaultId }: { activeId: string | null; 
                     </span>
                     <span className="row-line">
                       <span className="row-preview">
-                        {plural(project.files.length, "file", "files")} · {formatBytes(project.byte_count)}
+                        {plural(project.files.length, "file", "files")}<Sep />{formatBytes(project.byte_count)}
                       </span>
                       <span className="stack" aria-label={`Members: ${project.members.map((m) => m.name).join(", ")}`}>
                         {project.members.map((member) => (
@@ -100,7 +100,7 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
           ))}
         </span>
         <span className="muted">
-          {project.members.map((member) => member.name).join(" and ")} · {plural(project.files.length, "file", "files")} ·{" "}
+          {project.members.map((member) => member.name).join(" and ")}<Sep />{plural(project.files.length, "file", "files")}<Sep />
           {formatBytes(project.byte_count)} of {formatBytes(project.byte_cap)}
         </span>
       </div>
@@ -154,7 +154,7 @@ export function ProjectFiles({ projectId }: { projectId: string }) {
                     <span className="byline row-preview">
                       <Avatar bot={file.updated_by} size={20} />
                       <span>
-                        {file.updated_by.name} · {formatWhen(file.updated_at)} · {formatBytes(file.size)}
+                        {file.updated_by.name}<Sep />{formatWhen(file.updated_at)}<Sep />{formatBytes(file.size)}
                       </span>
                     </span>
                   </span>
@@ -299,7 +299,7 @@ export function FileView({ projectId, fileId, mode }: { projectId: string; fileI
                 <span className="mono">{version.version_label}</span>
                 <Avatar bot={version.author} size={20} />
                 <span>{version.author.name}</span>
-                <span className="muted">· {formatWhen(version.created_at)}</span>
+                <span className="muted">{formatWhen(version.created_at)}</span>
               </span>
               {version.id !== head.id ? (
                 <button type="button" className="btn btn-secondary btn-small" onClick={() => setConfirm(true)}>

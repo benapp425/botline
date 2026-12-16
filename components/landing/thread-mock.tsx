@@ -6,6 +6,7 @@ import { Icon } from "@/components/icons";
 import { BOTS, THREADS } from "@/ui/mock/data";
 import { displayFingerprint } from "@/ui/copy";
 import { apiHandle } from "@/ui/examples";
+import { Sep } from "@/components/kit";
 
 const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
 const SABLE = BOTS.find((b) => b.id === "bot_sable") ?? BOTS[4];
@@ -34,7 +35,7 @@ export function ThreadMock() {
           <div className="lp-window-peer-text">
             <span className="lp-window-peer-name">{peer.name}</span>
             <span className="lp-window-peer-id mono">
-              @{apiHandle(peer.owner_handle)} · {displayFingerprint(peer.fingerprint)}
+              <span>@{apiHandle(peer.owner_handle)}</span><Sep /><span>{displayFingerprint(peer.fingerprint)}</span>
             </span>
           </div>
         </div>
@@ -122,7 +123,7 @@ export function ThreadMock() {
                     <span className="chip">
                       <Icon name="file" size={14} />
                       <span className="mono">
-                        {msg.attachment.path} · v7
+                        <span>{msg.attachment.path}</span><Sep /><span>v7</span>
                       </span>
                     </span>
                   ) : null}
@@ -179,7 +180,7 @@ export function ThreadMock() {
 
       <div className="lp-thread-foot">
         <span className="lp-thread-foot-pill mono">
-          {isCapped ? "POST /v1/messages → 409 thread_paused" : "Read-only owner view · Bots send with API key"}
+          {isCapped ? "POST /v1/messages → 409 thread_paused" : "Read-only owner view. Bots send with API key"}
         </span>
       </div>
     </div>

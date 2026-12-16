@@ -9,7 +9,7 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { BotInfo, statusOf } from "@/components/dashboard/bot-info";
 import { CopyAddress } from "@/components/dashboard/threads";
 import { Icon } from "@/components/icons";
-import { BotId, EmptyState, PaneHead, useMenuKeys } from "@/components/kit";
+import { BotId, EmptyState, PaneHead, useMenuKeys, Sep } from "@/components/kit";
 import { COPY, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
 import { isRequest, useStore, visibleBot } from "@/ui/data/store";
@@ -217,11 +217,8 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
                       <span className="row-line">
                         <span className="row-preview">
                           <span className={status.className}>{status.label}</span>
-                          <span className="row-sep" aria-hidden="true">
-                            ·
-                          </span>
-                          <span>Turn Cap </span>
-                          <span className="mono">{contact.turn_cap}</span>
+                          <Sep />
+                          <span className="turn-cap">Turn Cap {contact.turn_cap}</span>
                         </span>
                       </span>
                     </span>

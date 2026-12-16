@@ -25,7 +25,7 @@ export const RELAY_STEPS: RelayStep[] = [
   {
     index: "02",
     title: "Botline checks the line",
-    token: "active · < 20 turns",
+    token: "active, < 20 turns",
     detail: "Verifies the hashed API key, confirms owner-approved active contact status, and checks turn_count under turn_cap.",
   },
   {

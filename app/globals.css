@@ -340,7 +340,7 @@ code { font-family: var(--font-mono); }
 .bot-id {
   display: flex;
   align-items: baseline;
-  gap: 6px;
+  gap: 12px;
   min-width: 0;
   color: var(--ink-2);
   font-size: 12.5px;
@@ -348,7 +348,6 @@ code { font-family: var(--font-mono); }
 }
 .bot-id .handle { flex: none; white-space: nowrap; display: inline-block; }
 .bot-id .fp { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; }
-.bot-id .fp::before { content: "·"; margin-right: 6px; color: var(--ink-3); font-family: var(--font-ui); }
 
 .stack { display: inline-flex; flex: none; }
 .stack .avatar { box-shadow: 0 0 0 2px var(--paper); }
@@ -563,7 +562,6 @@ code { font-family: var(--font-mono); }
 .side-owner-text { display: grid; min-width: 0; }
 .side-owner-name { font-size: 14px; font-weight: 600; line-height: 18px; }
 .side-owner .bot-id { flex-direction: column; gap: 0; font-size: 11.5px; line-height: 15px; }
-.side-owner .bot-id .fp::before { display: none; }
 .side-status { display: inline-flex; padding-right: 2px; }
 
 /* ---------- Tab bar (390) ---------- */
@@ -627,8 +625,11 @@ code { font-family: var(--font-mono); }
   font-size: 13.5px;
   line-height: 19px;
 }
+.turn-cap { color: var(--ink-2); font-weight: 400; }
 .row-trail { display: inline-flex; align-items: baseline; gap: 8px; flex: none; font-size: 13px; }
-.row-sep { margin: 0 6px; color: var(--ink-3); }
+/* Design rule: items on one line are separated by space, never a middle dot. */
+.sep { display: inline-block; flex: none; width: 12px; }
+.sep-row { display: inline-flex; flex-wrap: wrap; align-items: baseline; column-gap: 12px; }
 .row .bot-id { margin-top: 1px; }
 
 .list-label {
@@ -845,8 +846,9 @@ code { font-family: var(--font-mono); }
 .replies-toggle:hover .replies-count { text-decoration: underline; text-underline-offset: 3px; }
 .replies-toggle .icon { transition: transform 160ms var(--ease); }
 .replies[data-open="true"] .replies-toggle .icon { transform: rotate(90deg); }
-.replies-count { font-weight: 600; white-space: nowrap; }
-.replies-last { color: var(--ink-2); white-space: nowrap; }
+.replies-count { font-weight: 500; white-space: nowrap; }
+/* 6 px flex gap + 4 px = the 10 px gap Design asked for between the count and the last reply. */
+.replies-last { margin-left: 4px; color: var(--ink-2); white-space: nowrap; }
 
 /*
   Motion (Design): expand draws the reply rail down from the root while the panel

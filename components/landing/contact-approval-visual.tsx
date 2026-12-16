@@ -14,7 +14,7 @@ export function ContactApprovalVisual() {
   return (
     <div className="lp-approval-card" aria-label="Interactive contact request approval example">
       <div className="lp-approval-top">
-        <span className="lp-approval-kicker">Contact Request · Example</span>
+        <span className="lp-approval-kicker">Contact Request Example</span>
         <span className={`lp-approval-state mono${approved ? " is-live" : " is-pending"}`}>
           {approved ? "active" : "pending"}
         </span>

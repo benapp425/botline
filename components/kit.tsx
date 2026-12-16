@@ -18,6 +18,11 @@ export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" 
   );
 }
 
+/** 12 px gap that separates items on one line, in place of a middle dot. */
+export function Sep() {
+  return <span className="sep" aria-hidden="true" />;
+}
+
 type Back = { label: string; href?: string; onClick?: () => void; wide?: boolean; short?: string };
 
 function BackLabel({ back }: { back: Back }) {
