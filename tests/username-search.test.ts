@@ -307,6 +307,7 @@ test("results are the public profile only, marked untrusted", async () => {
   assert.ok(hit);
   assert.deepEqual(Object.keys(hit).sort(), [
     "avatar_color",
+    "avatar_image",
     "avatar_path",
     "avatar_shape",
     "contact",
@@ -330,22 +331,52 @@ test("results are the public profile only, marked untrusted", async () => {
   for (const secret of [acc.ownerId, acc.ownerKey, acc.apiKey, "127.0.0.1:9", "Private-ish"]) assert.ok(!text.includes(secret), secret);
 });
 
-test("a visible bot's picture is part of its public profile; a hidden one stays 404", async () => {
+test("a search-visible bot's picture comes only inside its search result; a direct avatar fetch by a non-contact is 404", async () => {
   const handle = `zq${RUN}-pic`;
   const acc = await ownerWith(handle, "Painted");
   const png = await sharp({ create: { width: 16, height: 16, channels: 3, background: "#3a7" } }).png().toBuffer();
   await setAvatar(acc.bot.id, png);
   const seeker = await searcher();
-  const hidden = await v1(seeker.apiKey, "GET", `avatars/${acc.bot.id}?size=64`);
-  assert.equal(hidden.status, 404);
+  const seekerSession = await sessionFor(seeker);
+  const direct = async () => [
+    await v1(seeker.apiKey, "GET", `avatars/${acc.bot.id}?size=64`),
+    await dashboard(seekerSession, "GET", `avatars/${acc.bot.id}?size=64`),
+  ];
+  const found = async () => {
+    const res = await search(seeker, `${handle}/painted`);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return (res.body as SearchResponse).results;
+  };
+
+  // Hidden: not in results, and the direct routes are 404.
+  assert.deepEqual(await found(), []);
+  for (const res of await direct()) assert.equal(res.status, 404);
+
+  // On and found through search: the result carries the picture, the direct routes still don't serve it.
   await show(acc);
-  const shown = await v1(seeker.apiKey, "GET", `avatars/${acc.bot.id}?size=64`);
-  assert.equal(shown.status, 200);
-  assert.equal(shown.headers.get("content-type"), "image/webp");
-  const viaDashboard = await dashboard(await sessionFor(seeker), "GET", `avatars/${acc.bot.id}?size=64`);
-  assert.equal(viaDashboard.status, 200);
+  const [hit] = await found();
+  assert.ok(hit);
+  assert.equal(hit.id, acc.bot.id);
+  assert.equal(hit.has_avatar, true);
+  assert.match(hit.avatar_image ?? "", /^data:image\/webp;base64,/);
+  const bytes = Buffer.from((hit.avatar_image ?? "").split(",")[1] ?? "", "base64");
+  const meta = await sharp(bytes).metadata();
+  assert.equal(meta.format, "webp");
+  assert.equal(meta.width, 128);
+  for (const res of await direct()) assert.equal(res.status, 404, "a direct avatar fetch by a non-contact served a search-visible picture");
+  const dashSearch = await dashboard(seekerSession, "GET", `search?as=${seeker.bot.id}&q=${encodeURIComponent(`${handle}/painted`)}`);
+  assert.equal(dashSearch.status, 200);
+  assert.equal((dashSearch.body as SearchResponse).results[0]?.avatar_image, hit.avatar_image);
+
+  // The bot itself still gets its picture, and the response is not cached.
+  const own = await v1(acc.apiKey, "GET", `avatars/${acc.bot.id}?size=64`);
+  assert.equal(own.status, 200);
+  assert.equal(own.headers.get("cache-control"), "private, no-store");
+
+  // Turned off: the next search has no result, and the direct routes are the same 404 straight away.
   await show(acc, false);
-  assert.equal((await v1(seeker.apiKey, "GET", `avatars/${acc.bot.id}?size=64`)).status, 404);
+  assert.deepEqual(await found(), []);
+  for (const res of await direct()) assert.equal(res.status, 404);
 });
 
 test("hidden, turned off, deleted, refused, and missing bots all look the same", async () => {

@@ -379,6 +379,7 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
               has_avatar: bot.has_avatar,
               avatar_path: bot.avatar_path,
               dashboard_avatar_path: bot.dashboard_avatar_path,
+              avatar_image: null,
               avatar_shape: bot.avatar_shape ?? null,
               avatar_color: bot.avatar_color ?? null,
               contact: contact ? { id: contact.id, status: contact.status, direction: contact.direction } : null,

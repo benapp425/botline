@@ -27,6 +27,7 @@ const hit = (id: string, name = id): SearchResult => ({
   has_avatar: false,
   avatar_path: "",
   dashboard_avatar_path: "",
+  avatar_image: null,
   avatar_shape: null,
   avatar_color: null,
   contact: null,

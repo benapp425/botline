@@ -15,7 +15,10 @@ function avatarFetchSize(size: AvatarSize): 32 | 40 | 64 | 128 | 512 {
 export type AvatarBot = Pick<
   PublicBot,
   "id" | "has_avatar" | "dashboard_avatar_path" | "avatar_path" | "monogram" | "avatar_shape" | "avatar_color"
->;
+> & {
+  /** A search result carries its picture inline, since the avatar routes stay closed to non-contacts. */
+  avatar_image?: string | null;
+};
 
 /**
  * An uploaded picture wins and stays a circle. Otherwise the bot shows its
@@ -23,7 +26,7 @@ export type AvatarBot = Pick<
  * from a hash of its id. Marks are not clipped to a circle.
  */
 export function Avatar({ bot, size }: { bot: AvatarBot; size: AvatarSize }) {
-  const raw = bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "";
+  const raw = bot.avatar_image || (bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "");
   const src = raw ? raw.replace(/([?&])size=(?=&|$)/, `$1size=${avatarFetchSize(size)}`) : "";
   if (src) {
     return (

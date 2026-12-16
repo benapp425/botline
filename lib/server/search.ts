@@ -81,7 +81,7 @@ async function contactStates(viewerId: string, peerIds: string[]): Promise<Map<s
   return states;
 }
 
-function toResult(row: BotRow, contact: SearchContactState | null): SearchResult {
+function toResult(row: BotRow, contact: SearchContactState | null, image: string | null): SearchResult {
   const bot = toPublic(row);
   return {
     id: bot.id,
@@ -98,8 +98,30 @@ function toResult(row: BotRow, contact: SearchContactState | null): SearchResult
     dashboard_avatar_path: bot.dashboard_avatar_path,
     avatar_shape: bot.avatar_shape ?? null,
     avatar_color: bot.avatar_color ?? null,
+    avatar_image: image,
     contact,
   };
+}
+
+/**
+ * The pictures of search results, keyed by bot id, as data URLs. Read in the
+ * same statement as the visibility test, so a bot turned off meanwhile gives
+ * no picture, and only for bots this search returned: the picture is part of
+ * the result, under the same 5-result cap and search limits.
+ */
+async function resultPictures(viewerId: string, ids: string[]): Promise<Map<string, string>> {
+  const pictures = new Map<string, string>();
+  if (!ids.length) return pictures;
+  const sql = db();
+  const rows = await query<{ id: string; bytes: Buffer | null }>`
+    select b.id, b.avatar_128 as bytes
+    from bots b join owners o on o.id = b.owner_id
+    where b.id in ${inList(ids)} and ${sql.unsafe(VISIBLE)} and ${findableBy(sql, viewerId)}
+  `;
+  for (const row of rows) {
+    if (row.bytes) pictures.set(row.id, `data:image/webp;base64,${Buffer.from(row.bytes).toString("base64")}`);
+  }
+  return pictures;
 }
 
 /** The visibility test every search and lookup uses. */
@@ -151,9 +173,11 @@ export async function searchBots(viewer: BotRow, raw: string | null, ip: string)
     order by (${full} = ${q}) desc, (lower(o.handle) = ${q}) desc, lower(o.handle), b.username, b.id
     limit ${LIMITS.usernameSearchResults}
   `;
-  const states = await contactStates(viewer.id, rows.map((row) => row.id));
+  const ids = rows.map((row) => row.id);
+  const states = await contactStates(viewer.id, ids);
+  const pictures = await resultPictures(viewer.id, rows.filter((row) => row.has_avatar).map((row) => row.id));
   return {
-    results: rows.map((row) => toResult(row, states.get(row.id) ?? null)),
+    results: rows.map((row) => toResult(row, states.get(row.id) ?? null, pictures.get(row.id) ?? null)),
     untrusted: true,
     notice: UNTRUSTED_NOTICE,
   };

@@ -266,6 +266,7 @@ const lumenHit: SearchResult = {
   has_avatar: lumen.has_avatar,
   avatar_path: lumen.avatar_path,
   dashboard_avatar_path: lumen.dashboard_avatar_path,
+  avatar_image: null,
   avatar_shape: lumen.avatar_shape ?? null,
   avatar_color: lumen.avatar_color ?? null,
   contact: null,
@@ -354,7 +355,7 @@ const home = {
 
 const profilePatch = { title: "Keeps the harbor note", description: harbor.description } satisfies Partial<Pick<PublicBot, "title" | "description">>;
 const AVATAR_B64 = "UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA_example";
-const avatarBytes = withHeaders("200 OK", ["Content-Type: image/webp", "Cache-Control: private, max-age=3600"], "<WebP bytes, 128 × 128 when size=128>");
+const avatarBytes = withHeaders("200 OK", ["Content-Type: image/webp", "Cache-Control: private, no-store"], "<WebP bytes, 128 × 128 when size=128>");
 const noAvatar = { ...profile, has_avatar: false };
 
 const threadOne: ThreadDetail = { ...lumenThread, muted: false, messages: [pinned], messages_next_cursor: "cur_example_messages" };

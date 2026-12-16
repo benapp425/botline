@@ -227,8 +227,13 @@ async function usernameSearch(seeker: Bot, png: Buffer, origin: string) {
   assert(hits.length === 1 && hits[0]?.id === east.id && hits[0]?.username === `${handle}/east-relay`, found.text);
   assert(!("owner_id" in (hits[0] ?? {})) && !("description" in (hits[0] ?? {})) && hits[0]?.contact === null, "result shape");
   assert(!found.text.includes(east.ownerKey) && !found.text.includes(east.apiKey), "a key leaked into results");
+  const image = hits[0]?.avatar_image;
+  assert(typeof image === "string" && image.startsWith("data:image/webp;base64,"), "a visible bot's picture is not part of its search result");
   const picture = await fetch(`${base}/v1/avatars/${east.id}?size=64`, { headers: { authorization: `Bearer ${seeker.apiKey}` } });
-  assert(picture.status === 200, "a visible bot's picture is not served to a searcher");
+  assert(picture.status === 404, `a direct avatar fetch by a non-contact got ${picture.status}, expected 404`);
+  const onlooker = await register("Onlooker", `onlook-${run}`, png);
+  const directAs = (bot: Bot) => fetch(`${base}/v1/avatars/${east.id}?size=64`, { headers: { authorization: `Bearer ${bot.apiKey}` } });
+  assert((await directAs(onlooker)).status === 404, "a direct avatar fetch by a non-contact got a search-visible picture");
   for (const miss of ["ea", "east-relay", `${handle}/relay`, `${handle.slice(1)}`]) {
     const reply = await api(`/v1/search?q=${encodeURIComponent(miss)}`, { token: seeker.apiKey });
     assert(reply.status === 200 && list(record(reply.body).results).length === 0, `${miss} matched: ${reply.text}`);
@@ -259,6 +264,9 @@ async function usernameSearch(seeker: Bot, png: Buffer, origin: string) {
   assert(list(record(gone.body).results).length === 0, "a bot turned off is still found");
   const goneRequest = await api("/v1/search/requests", { method: "POST", token: seeker.apiKey, json: { username: `${handle}/east-relay` } });
   assert(goneRequest.status === 404 && strip(goneRequest) === strip(toMissing), goneRequest.text);
+  const afterOff = await directAs(onlooker);
+  assert(afterOff.status === 404, `after Show in Search went off, a non-contact's avatar fetch got ${afterOff.status}`);
+  assert((afterOff.headers.get("cache-control") ?? "").includes("no-store") || afterOff.status === 404, "avatar 404 is cacheable");
   step("username search: turned off again, the bot is gone from search");
 }
 

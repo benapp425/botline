@@ -366,6 +366,8 @@ type FieldGeometry = {
   well: string;
   signal: string;
   border: string;
+  borderWidth: string;
+  placeholder: string;
   left: number;
   right: number;
   gap: number;
@@ -404,6 +406,8 @@ async function fieldGeometry(page: Page, selector: string): Promise<FieldGeometr
       well,
       signal,
       border: `${style.borderTopWidth} ${style.borderTopStyle}`,
+      borderWidth: style.borderTopWidth,
+      placeholder: input.placeholder,
       left: Math.round(box.left - paneBox.left),
       right: Math.round(paneBox.right - box.right),
       gap: Math.round(box.top - headBox.bottom),
@@ -423,7 +427,8 @@ async function checkSearchField(page: Page, selector: string, where: string) {
   assert(rest.height === 32, `${where}: search field is ${rest.height} px tall`);
   assert(rest.radius === "8px", `${where}: radius ${rest.radius}`);
   assert(rest.bg === rest.well, `${where}: background ${rest.bg}, expected --well ${rest.well}`);
-  assert(rest.border === "1px solid", `${where}: border ${rest.border}`);
+  assert(rest.borderWidth === "0px", `${where}: border ${rest.border}, expected no border at rest`);
+  if (selector.includes("username")) assert(rest.placeholder === "Find by username", `${where}: placeholder "${rest.placeholder}"`);
   assert(rest.left === 12 && rest.right === 12, `${where}: inset ${rest.left}/${rest.right}`);
   assert(rest.gap === 8, `${where}: ${rest.gap} px below the header`);
   assert(rest.iconInside, `${where}: the magnifier is not inside the field on the left`);
@@ -434,6 +439,8 @@ async function checkSearchField(page: Page, selector: string, where: string) {
   assert(focused.outline === "2px solid" && focused.outlineOffset === "2px", `${where}: focus ring ${focused.outline} ${focused.outlineOffset}`);
   assert(focused.outlineColor === focused.signal, `${where}: ring colour ${focused.outlineColor}, signal ${focused.signal}`);
   assert(focused.radius === "8px", `${where}: radius changes on focus to ${focused.radius}`);
+  assert(focused.bg === focused.well, `${where}: focus changes the fill to ${focused.bg}`);
+  assert(focused.borderWidth === "0px", `${where}: focus adds a border ${focused.border}`);
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
 }
 
@@ -604,7 +611,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
     await hit.waitFor({ timeout: NAV_TIMEOUT });
     await page.waitForTimeout(400);
     assert(searchCalls === 1, `typing sent ${searchCalls} searches`);
-    const rowText = await hit.innerText();
+    const rowText = (await hit.textContent()) ?? "";
     assert(rowText.includes("Browser test desk") && rowText.includes(`bfound-${run}/lighthouse`), `result row: ${rowText}`);
     const rowAnimation = await hit.evaluate((el) => getComputedStyle(el).animationName);
     assert(rowAnimation === "rise", `result row animation ${rowAnimation}`);
@@ -705,7 +712,136 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     assert(overflow <= 0, `results overflow at 390 by ${overflow} px`);
     await assertNoMiddleDots(page, "Contacts with username results at 390");
-    step("list search field: 32 px, radius 8, --well, hairline, magnifier, 12 px inset, 8 px under the header, signal ring, at 1280 and 390");
+    step("list search field: 32 px, radius 8, --well fill with no border at rest or focused, magnifier, 12 px inset, 8 px under the header, signal ring, placeholder Find by username, at 1280 and 390");
+
+    // Truncation order at 390, long owner in both cases:
+    // (a) bot part "north-harbor": the owner part is cut and the bot part stays whole.
+    // (b) bot part "north-harbor-warehouse-dock": the owner part collapses to its minimum first, and the bot part
+    //     is cut only if it can't fit in the row on its own.
+    const longOwner = `harborworks-long-owner-${run}`;
+    const longBot = await register("Longwater Station", longOwner, png);
+    const caseA = "north-harbor";
+    const caseB = "north-harbor-warehouse-dock";
+    const saveLong = (page: Page, username: string) =>
+      page.evaluate(
+        async ([id, name]) => {
+          const res = await fetch(`/api/dashboard/bots/${id}/search`, {
+            method: "PUT",
+            headers: {
+              "content-type": "application/json",
+              "x-botline-csrf": decodeURIComponent(document.cookie.split("; ").find((c) => c.startsWith("botline_csrf="))?.split("=")[1] ?? ""),
+            },
+            body: JSON.stringify({ search_visible: true, username: name }),
+          });
+          return res.status;
+        },
+        [longBot.id, username] as const,
+      );
+    const measureUsername = (el: Element) => {
+      const owner = el.querySelector(".username-owner") as HTMLElement;
+      const bot = (el.querySelector(".username-bot input") ?? el.querySelector(".username-bot")) as HTMLElement;
+      const box = el.getBoundingClientRect();
+      const line = parseFloat(getComputedStyle(el).lineHeight) || 19;
+      return {
+        text: el.textContent || (bot as HTMLInputElement).value,
+        width: Math.round(box.width),
+        ownerWidth: Math.round(owner.getBoundingClientRect().width * 10) / 10,
+        ownerCut: owner.scrollWidth > owner.clientWidth + 1,
+        botWidth: Math.round(bot.getBoundingClientRect().width * 10) / 10,
+        botScroll: bot.scrollWidth,
+        botClient: bot.clientWidth,
+        botWhole: bot.scrollWidth <= bot.clientWidth + 1,
+        botText: (bot as HTMLInputElement).value ?? bot.textContent,
+        ownerNowrap: getComputedStyle(owner).whiteSpace,
+        botNowrap: getComputedStyle(bot).whiteSpace,
+        height: Math.round(box.height * 10) / 10,
+        ownerMid: Math.round((owner.getBoundingClientRect().top + owner.getBoundingClientRect().bottom) / 2),
+        botMid: Math.round((bot.getBoundingClientRect().top + bot.getBoundingClientRect().bottom) / 2),
+        ownerHeight: Math.round(owner.getBoundingClientRect().height * 10) / 10,
+        botHeight: Math.round(bot.getBoundingClientRect().height * 10) / 10,
+        line,
+      };
+    };
+    type Measured = ReturnType<typeof measureUsername>;
+    const oneLine = (m: Measured, where: string) => {
+      assert(m.ownerNowrap === "nowrap" && m.botNowrap === "nowrap", `${where}: username spans wrap ${JSON.stringify(m)}`);
+      // Same line: the two parts share a vertical middle (the Settings input is taller than its text because of its padding).
+      assert(Math.abs(m.ownerMid - m.botMid) <= 3, `${where}: owner and bot parts are on different lines ${JSON.stringify(m)}`);
+    };
+    // Settings username row at 390, case (a).
+    // Signed in at 1280 (the sidebar name is hidden at 390), then narrowed to 390.
+    const longDash = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const lp = await longDash.newPage();
+      await signIn(lp, longBot);
+      await lp.setViewportSize({ width: 390, height: 844 });
+      assert((await saveLong(lp, caseA)) === 200, "saving the long username failed");
+      await lp.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });
+      const field = lp.locator(".cell-username .username");
+      await field.waitFor({ timeout: NAV_TIMEOUT });
+      const settingsRow = await field.evaluate(measureUsername);
+      const gaps = await lp.evaluate(() => {
+        const cell = document.querySelector(".cell-username") as HTMLElement;
+        const input = cell.querySelector("input") as HTMLInputElement;
+        return {
+          fieldRight: Math.round(cell.getBoundingClientRect().right - (cell.querySelector(".username") as HTMLElement).getBoundingClientRect().right),
+          inputRight: Math.round(cell.getBoundingClientRect().right - input.getBoundingClientRect().right),
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      assert(settingsRow.ownerCut, `Settings username at 390: the owner part is not ellipsized ${JSON.stringify(settingsRow)}`);
+      assert(settingsRow.botWhole, `Settings username at 390: the bot part is cut ${JSON.stringify(settingsRow)}`);
+      assert(gaps.fieldRight === 16 && gaps.inputRight === 16, `Settings username at 390: value ends ${gaps.fieldRight}/${gaps.inputRight} px from the card edge, expected 16`);
+      assert(gaps.overflowX <= 0, `Settings overflows at 390 by ${gaps.overflowX} px`);
+      oneLine(settingsRow, "Settings username at 390");
+      const foot = await lp.locator("#username-help").innerText();
+      assert(foot.trim() === "Letters, numbers and hyphens, up to 30 characters.", `username help: ${foot}`);
+      step("Settings username at 390: long owner ellipsized, bot part whole, value right-aligned 16 px from the card edge, one line");
+    } finally {
+      await longDash.close();
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const resultFor = async (botPart: string) => {
+      await page.goto(`${base}/dashboard/contacts`, { waitUntil: "networkidle" });
+      await page.getByRole("searchbox", { name: "Find a Bot by Username" }).fill(`${longOwner}/${botPart}`);
+      const hit = page.locator(".search-hit .search-username", { hasText: botPart }).first();
+      await hit.waitFor({ timeout: NAV_TIMEOUT });
+      await page.waitForTimeout(300);
+      return hit.evaluate(measureUsername);
+    };
+    // The long bot's owner sets its username through its own dashboard session (API), so the row shows each case.
+    const ownerApi = await browser.newContext();
+    const setName = async (username: string) => {
+      const signInResponse = await ownerApi.request.post(`${base}/api/dashboard/session/sign-in`, { headers: { origin: base }, data: { owner_key: longBot.ownerKey } });
+      assert(signInResponse.status() === 200, "long bot owner sign-in failed");
+      const csrf = (await ownerApi.cookies()).find((c) => c.name === "botline_csrf")?.value ?? "";
+      const res = await ownerApi.request.put(`${base}/api/dashboard/bots/${longBot.id}/search`, {
+        headers: { origin: base, "x-botline-csrf": decodeURIComponent(csrf) },
+        data: { username },
+      });
+      assert(res.status() === 200, `renaming to ${username} failed: ${res.status()}`);
+    };
+    try {
+      await setName(caseA);
+      const a = await resultFor(caseA);
+      assert(a.text === `${longOwner}/${caseA}`, `result username text ${a.text}`);
+      assert(a.ownerCut, `case (a) at 390: the owner part is not ellipsized ${JSON.stringify(a)}`);
+      assert(a.botWhole, `case (a) at 390: the bot part is cut ${JSON.stringify(a)}`);
+      oneLine(a, "case (a) result at 390");
+      await setName(caseB);
+      const b = await resultFor(caseB);
+      assert(b.text === `${longOwner}/${caseB}`, `result username text ${b.text}`);
+      assert(b.ownerCut && b.ownerWidth <= 12, `case (b) at 390: the owner part did not collapse to its minimum first ${JSON.stringify(b)}`);
+      if (!b.botWhole) {
+        // Cut only because the bot part alone is wider than the username's room.
+        assert(b.botScroll > b.width + 1, `case (b) at 390: the bot part is cut although it fits on its own ${JSON.stringify(b)}`);
+      }
+      oneLine(b, "case (b) result at 390");
+      step(`username at 390: (a) long owner + north-harbor cuts the owner and keeps the bot whole; (b) long owner + north-harbor-warehouse-dock collapses the owner to ${b.ownerWidth} px, bot ${b.botWhole ? "whole" : "cut because it is wider than the row"}; both one line`);
+    } finally {
+      await ownerApi.close();
+    }
 
     // The owner turns it off again; the finder no longer finds it.
     await owner.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });

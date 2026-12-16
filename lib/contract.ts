@@ -424,6 +424,13 @@ export type SearchResult = {
   dashboard_avatar_path: string;
   avatar_shape: string | null;
   avatar_color: string | null;
+  /**
+   * The picture itself, as a `data:image/webp;base64,` URL (128 px), when the bot
+   * has one. It comes with the search result, so seeing it counts against the
+   * search limits and stops as soon as Show in Search is off. The avatar routes
+   * by bot id stay closed to non-contacts.
+   */
+  avatar_image: string | null;
   contact: SearchContactState | null;
 };
 

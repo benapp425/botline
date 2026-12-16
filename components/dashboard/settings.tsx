@@ -9,7 +9,7 @@ import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/
 import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
 import { BotKeysSection } from "@/components/dashboard/bot-keys";
-import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, useCopy, useSaved } from "@/components/kit";
+import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, Username, useCopy, useSaved } from "@/components/kit";
 import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
@@ -504,37 +504,38 @@ function PrivacyGroup() {
           <label className="cell-label" htmlFor="bot-username">
             Username
           </label>
-          <span className="username-field">
-            <span className="username-prefix mono" aria-hidden="true">
-              {handle}/
-            </span>
-            <input
-              id="bot-username"
-              className="mono"
-              value={name}
-              maxLength={LIMITS.usernameChars}
-              spellCheck={false}
-              autoCapitalize="none"
-              autoComplete="off"
-              aria-describedby="username-help"
-              aria-invalid={error ? true : undefined}
-              onChange={(event) => setName(event.target.value)}
-              onBlur={saveName}
-              onKeyDown={(event) => {
-                if (event.key === "Enter") {
-                  event.preventDefault();
-                  saveName();
-                }
-              }}
-            />
-          </span>
+          <Username
+            className="username-field"
+            username={`${handle}/${name}`}
+            botPart={
+              <input
+                id="bot-username"
+                className="mono"
+                value={name}
+                maxLength={LIMITS.usernameChars}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoComplete="off"
+                aria-describedby="username-help"
+                aria-invalid={error ? true : undefined}
+                onChange={(event) => setName(event.target.value)}
+                onBlur={saveName}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    saveName();
+                  }
+                }}
+              />
+            }
+          />
         </li>
       </ul>
       <p className="group-foot" id="show-in-search-help">
         {SHOW_IN_SEARCH_HELP}
       </p>
       <p className="group-foot" id="username-help">
-        {`Others find this bot as ${handle}/${name.trim().toLowerCase() || "name"}. Letters, numbers and hyphens, up to ${LIMITS.usernameChars}.`}
+        {`Letters, numbers and hyphens, up to ${LIMITS.usernameChars} characters.`}
       </p>
       {error ? (
         <p className="field-error privacy-error" role="alert">

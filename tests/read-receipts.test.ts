@@ -546,7 +546,8 @@ test("read dates, the Apple way: just now, time today, Yesterday, weekday for 2 
 test("migration 011 applies on a database at 010 and is safe to run twice", async () => {
   const dir = path.join(process.cwd(), "migrations");
   const files = readdirSync(dir).filter((file) => file.endsWith(".sql")).sort();
-  assert.equal(files.at(-1), "011_read_receipts.sql");
+  // 012 (username search) comes after it, so 011 is no longer the last file.
+  assert.ok(files.includes("011_read_receipts.sql"));
   const schema = `rr_mig_${randomBytes(4).toString("hex")}`;
   const rollback = new Error("rollback");
   await db()

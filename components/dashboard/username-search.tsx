@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useEffect, useId, useMemo, useR
 import { announce } from "@/components/announcer";
 import { Avatar } from "@/components/avatar";
 import { Icon } from "@/components/icons";
-import { EmptyState, PopUpButton } from "@/components/kit";
+import { EmptyState, PopUpButton, Username } from "@/components/kit";
 import { LIMITS, type SearchResult } from "@/lib/contract";
 import { normalizeSearchQuery } from "@/lib/usernames";
 import { errorMessage, useStore } from "@/ui/data/store";
@@ -296,7 +296,7 @@ export function UsernameResults() {
                         </span>
                       ) : null}
                       <span className="row-line">
-                        <span className="row-preview search-username">{hit.username}</span>
+                        <Username username={hit.username} className="row-preview search-username" />
                       </span>
                     </span>
                   </div>

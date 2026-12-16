@@ -525,9 +525,10 @@ export async function clearAvatar(botId: string, ownerId?: string): Promise<BotP
 
 /**
  * Who is asking for a picture. A bot sees its own, its owner's other bots',
- * its approved contacts', and any bot whose owner turned on Show in Search
- * (that picture is part of its public search profile). An owner sees their
- * bots', the approved contacts of any of their bots, and search-visible bots.
+ * and its approved contacts'. An owner sees their bots' and the approved
+ * contacts of any of their bots. Show in Search does not open this route: a
+ * search-visible bot's picture reaches a non-contact only inside its search
+ * result (see lib/server/search.ts).
  */
 export type AvatarViewer = { ownerId: string | null; botIds: string[] };
 
@@ -549,7 +550,6 @@ export async function avatarBytes(botId: string, size: AvatarSize, viewer: Avata
      where t.id = $1 and t.deleted_at is null and (
        t.id = any($2::text[])
        or ($3::text is not null and t.owner_id = $3::text)
-       or (t.search_visible and t.owner_id is not null)
        or exists (
          select 1 from contacts c
          where c.status = 'active'

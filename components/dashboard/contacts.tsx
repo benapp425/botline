@@ -140,7 +140,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
     <SearchField
       name="username"
       label="Find a Bot by Username"
-      placeholder="Find by Username"
+      placeholder="Find by username"
       maxLength={LIMITS.usernameSearchChars + 1}
       value={query}
       onChange={search.setQuery}

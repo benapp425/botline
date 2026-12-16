@@ -18,6 +18,35 @@ export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" 
   );
 }
 
+/**
+ * A search username, `owner/bot`, on one line. When it doesn't fit, the owner
+ * part (with its slash) ellipsizes first and the bot part stays whole, so it
+ * reads "harborw…/north-harbor". The bot part ellipsizes only when it is too
+ * long on its own. The full username is the element's title and text.
+ */
+export function Username({
+  username,
+  botPart,
+  className,
+}: {
+  username: string;
+  /** Settings: the editable bot part (an input) in place of the bot text. */
+  botPart?: ReactNode;
+  className?: string;
+}) {
+  const slash = username.indexOf("/");
+  const owner = slash === -1 ? username : username.slice(0, slash + 1);
+  const bot = slash === -1 ? "" : username.slice(slash + 1);
+  return (
+    <span className={className ? `username ${className}` : "username"} title={botPart ? undefined : username}>
+      <span className="username-owner" aria-hidden={botPart ? true : undefined}>
+        {owner}
+      </span>
+      {botPart ? <span className="username-bot">{botPart}</span> : bot ? <span className="username-bot">{bot}</span> : null}
+    </span>
+  );
+}
+
 /** 12 px gap that separates items on one line, in place of a middle dot. */
 export function Sep() {
   return <span className="sep" aria-hidden="true" />;

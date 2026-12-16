@@ -316,7 +316,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       const size = avatarColumn(Number(params.get("size") ?? "128"));
       const bytes = await avatarBytes(path[1] ?? "", size, viewerForBot(bot));
       return new Response(new Uint8Array(bytes), {
-        headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
+        headers: { "content-type": "image/webp", "cache-control": "private, no-store" },
       });
     }
     throw new HttpError(404, "not_found", "Route not found.");

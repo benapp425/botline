@@ -233,7 +233,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       const size = avatarColumn(Number(params.get("size") ?? "128"));
       const bytes = await avatarBytes(path[1] ?? "", size, await viewerForOwner(owner.id));
       return new Response(new Uint8Array(bytes), {
-        headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
+        headers: { "content-type": "image/webp", "cache-control": "private, no-store" },
       });
     }
     // Username search as one of the owner's bots, the same rules and limits as GET /v1/search.
