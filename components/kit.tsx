@@ -324,6 +324,42 @@ export function Checkbox({
   );
 }
 
+/**
+ * An on/off switch, Apple style: 51 by 31, the accent when on. A native button with
+ * role switch, so Space and Enter toggle it and assistive tech reads its state.
+ */
+export function Switch({
+  id,
+  checked,
+  onChange,
+  disabled = false,
+  labelledBy,
+  describedBy,
+}: {
+  id?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  disabled?: boolean;
+  labelledBy?: string;
+  describedBy?: string;
+}) {
+  return (
+    <button
+      id={id}
+      type="button"
+      role="switch"
+      className="switch"
+      aria-checked={checked}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+    >
+      <span className="switch-knob" aria-hidden="true" />
+    </button>
+  );
+}
+
 /** Inline "Saved" that fades after a moment. */
 export function useSaved(): [boolean, () => void] {
   const [saved, setSaved] = useState(false);

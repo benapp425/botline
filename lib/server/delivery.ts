@@ -245,6 +245,23 @@ async function finish(
 }
 
 /**
+ * The delivered receipt: set once, by the first successful webhook push of a
+ * message to the other bot in its thread. The copy of an owner post pushed to the
+ * owner's own bot (target is the author) doesn't count. Replays and later
+ * successes write nothing. A failure is logged; the push itself still succeeded.
+ */
+export async function markDelivered(messageId: string, targetBotId: string): Promise<void> {
+  try {
+    await db()`
+      update messages set delivered_at = now()
+      where id = ${messageId} and author_bot_id <> ${targetBotId} and delivered_at is null
+    `;
+  } catch (error) {
+    logError("delivered receipt", error);
+  }
+}
+
+/**
  * Makes one attempt for a Pending row that the caller holds the lease on.
  * Uses the inbox as configured now, so an owner who fixes the URL or secret
  * can replay. Stops without sending once the contact is no longer active.
@@ -298,6 +315,7 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
   }
   if (!error && status >= 200 && status < 300) {
     await finish(row.id, { status: "Delivered", attempts, error: null, signature: digest }, target.id);
+    await markDelivered(row.message_id, target.id);
     return { status: "Delivered", attempts, signature: digest };
   }
   if (!error) {

@@ -74,6 +74,7 @@ function placeholderOwner(session: DashboardSession): BotProfile {
       last_success_at: null,
     },
     created_at: new Date(0).toISOString(),
+    read_receipts: true,
   };
 }
 
@@ -575,6 +576,19 @@ export function LiveStoreProvider({
     [],
   );
 
+  const saveReadReceipts = useCallback(
+    async (enabled: boolean) => {
+      const owner = stateRef.current.owner;
+      const profile = (await api<BotProfile>("PUT", `/bots/${encodeURIComponent(owner.id)}/read-receipts`, { json: { enabled } })).data;
+      patch((draft) => ({
+        ...draft,
+        owner: draft.owner.id === profile.id ? { ...draft.owner, read_receipts: profile.read_receipts } : draft.owner,
+        bots: draft.bots.map((bot) => (bot.id === profile.id ? { ...bot, read_receipts: profile.read_receipts } : bot)),
+      }));
+    },
+    [patch],
+  );
+
   const rotateOwnerKey = useCallback(async () => {
     const body = (await api<{ owner_key: string }>("POST", "/session/rotate")).data;
     // Rotation ends every session, this one included. Stop fetching so nothing bounces to sign-in under the reveal.
@@ -712,6 +726,7 @@ export function LiveStoreProvider({
       saveProfile,
       saveInbox,
       saveAppearance,
+      saveReadReceipts,
       rotateOwnerKey,
       signOut,
       loadEarlier,
@@ -730,6 +745,7 @@ export function LiveStoreProvider({
       saveProfile,
       saveInbox,
       saveAppearance,
+      saveReadReceipts,
       rotateOwnerKey,
       signOut,
       loadEarlier,

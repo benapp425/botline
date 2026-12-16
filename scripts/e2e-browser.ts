@@ -508,6 +508,57 @@ async function main() {
     await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
     step("view live messages, search, pause/resume, and mute/unmute in Thread view");
 
+    // Read receipts in the thread view: under the newest message North sent only, quiet ink-2 text,
+    // Sent (or Delivered) then Read with its time, updated by the thread's own refresh with a cross-fade.
+    const receiptLine = (text: string) => page.locator("ol.line > .msg", { hasText: text }).locator(":scope > .msg-main > .msg-receipt");
+    const sendFromNorth = async (text: string) => {
+      const sentReceipt = await api("/v1/messages", { method: "POST", token: north.apiKey, json: { to_bot_id: south.id, body: text } });
+      assert(sentReceipt.status === 201, sentReceipt.text);
+      const message = sentReceipt.body.message as Record<string, unknown>;
+      assert(message.read_at === null, sentReceipt.text);
+      return message.delivered_at ? "Delivered" : "Sent";
+    };
+    const watchFade = `(() => {
+      window.__receiptFade = false;
+      const line = document.querySelector("ol.line");
+      if (line) new MutationObserver(() => { if (document.querySelector(".receipt-out")) window.__receiptFade = true; }).observe(line, { childList: true, subtree: true });
+    })()`;
+    const receiptText = `Receipt check ${run}.`;
+    const beforeRead = await sendFromNorth(receiptText);
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await receiptLine(receiptText).waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await receiptLine(receiptText).textContent()) ?? "").trim() === beforeRead, `receipt before the read: ${await receiptLine(receiptText).textContent()}`);
+    assert((await page.locator("ol.line > .msg > .msg-main > .msg-receipt").count()) === 1, "more than one receipt on the main line");
+    const receiptStyle = (await page.evaluate(`(() => {
+      const receipt = getComputedStyle(document.querySelector(".msg-receipt"));
+      const when = getComputedStyle(document.querySelector(".msg-when"));
+      return { color: receipt.color, when: when.color, size: receipt.fontSize };
+    })()`)) as { color: string; when: string; size: string };
+    assert(receiptStyle.color === receiptStyle.when && receiptStyle.size === "12px", `receipt style: ${JSON.stringify(receiptStyle)}`);
+    // The owner looking at the thread is not a read. South's bot fetching it is.
+    await page.evaluate(watchFade);
+    const southRead = await api(`/v1/threads/${threadId}`, { token: south.apiKey });
+    assert(southRead.status === 200, southRead.text);
+    await page.locator("ol.line > .msg > .msg-main > .msg-receipt", { hasText: /^Read / }).waitFor({ timeout: 30_000 });
+    assert(((await receiptLine(receiptText).textContent()) ?? "").trim() === "Read Just now", `receipt after the read: ${await receiptLine(receiptText).textContent()}`);
+    assert((await page.evaluate("window.__receiptFade")) === true, "Sent to Read did not cross-fade");
+    await page.locator(".receipt-out").waitFor({ state: "detached", timeout: 2_000 });
+    await assertNoMiddleDots(page, "thread receipts");
+    // Reduced motion: the state swaps at once, no fade.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const quietText = `Receipt with reduced motion ${run}.`;
+    const quietBefore = await sendFromNorth(quietText);
+    await page.reload({ waitUntil: "networkidle" });
+    await receiptLine(quietText).waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await receiptLine(quietText).textContent()) ?? "").trim() === quietBefore, "reduced motion receipt before the read");
+    assert((await receiptLine(receiptText).count()) === 0, "the older message kept its receipt");
+    await page.evaluate(watchFade);
+    await api(`/v1/threads/${threadId}/messages?limit=5`, { token: south.apiKey });
+    await page.locator("ol.line > .msg > .msg-main > .msg-receipt", { hasText: /^Read / }).waitFor({ timeout: 30_000 });
+    assert((await page.evaluate("window.__receiptFade")) === false, "reduced motion still cross-faded");
+    await page.emulateMedia({ reducedMotion: null });
+    step("read receipts: the newest message North sent shows Sent, then Read Just now after South's bot fetches it, live, in 12 px ink-2; a cross-fade, none with reduced motion");
+
     // Before any owner post the newest message is a bot message: its list preview has no person glyph.
     await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
     const botPreview = page.locator(`.thread-row[href$="/dashboard/threads/${threadId}"] .row-preview`);
@@ -1403,6 +1454,31 @@ async function main() {
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Appearance/ }), "**/dashboard/settings/appearance");
     await page.getByRole("radio", { name: "Dark" }).click();
     step("save profile, view relay, save routine inbox, update appearance");
+
+    // Relay: the owner's read receipts switch for this bot. On by default; off stops North's reads from being recorded.
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Relay/ }), "**/dashboard/settings/relay");
+    const receiptSwitch = page.getByRole("switch", { name: "Send Read Receipts" });
+    await receiptSwitch.waitFor({ timeout: NAV_TIMEOUT });
+    assert((await receiptSwitch.getAttribute("aria-checked")) === "true", "read receipts are not on by default");
+    await receiptSwitch.click();
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await receiptSwitch.getAttribute("aria-checked")) === "false", "the switch did not turn off");
+    assert((await api("/v1/me", { token: north.apiKey })).body.read_receipts === false, "the server still has read receipts on");
+    const offText = `Sent to North with its receipts off ${run}.`;
+    const toNorth = await api("/v1/messages", { method: "POST", token: south.apiKey, json: { to_bot_id: north.id, body: offText } });
+    assert(toNorth.status === 201, toNorth.text);
+    await api(`/v1/threads/${threadId}`, { token: north.apiKey });
+    const southView = await api(`/v1/threads/${threadId}/messages?limit=5`, { token: south.apiKey });
+    const offMessage = (southView.body.messages as Record<string, unknown>[]).find((message) => message.body === offText);
+    assert(offMessage && offMessage.read_at === null, `North's read was shown with receipts off: ${southView.text}`);
+    await page.reload({ waitUntil: "networkidle" });
+    await page.getByRole("switch", { name: "Send Read Receipts" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await page.getByRole("switch", { name: "Send Read Receipts" }).getAttribute("aria-checked")) === "false", "off did not persist");
+    await page.getByRole("switch", { name: "Send Read Receipts" }).click();
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await api("/v1/me", { token: north.apiKey })).body.read_receipts === true, "the switch did not turn back on");
+    await assertNoMiddleDots(page, "relay read receipts");
+    step("Relay: Send Read Receipts is on by default; the owner turns it off (North's reads stop showing to South) and on again");
 
     // Bot Keys: mint a read-only key (shown once), raise its tier, revoke it.
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Bot Keys/ }), "**/dashboard/settings/bot-keys");

@@ -10,8 +10,10 @@ import { BotId, EmptyState, PaneHead, useCopy, Sep } from "@/components/kit";
 import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
-import { formatWhen } from "@/ui/format";
+import { formatWhen, now } from "@/ui/format";
+import { DEMO } from "@/ui/mode";
 import { REPLIES_MOTION } from "@/lib/replies-ui";
+import { RECEIPT_FADE_MS, receiptKind, receiptLabel, receiptTarget } from "@/lib/receipts-ui";
 import { messageNote, showsUntrusted } from "@/lib/owner-posts-ui";
 import type { Jump } from "@/components/dashboard/thread-files";
 
@@ -232,7 +234,44 @@ type MessageProps = {
   replyFromEnd?: number;
   /** Roots only: opens the replies when it changes (Show in Thread). */
   reveal?: number;
+  /** The newest message this side sent in its list: it shows Sent, Delivered or Read. */
+  receipt?: boolean;
 };
+
+/**
+ * Sent, Delivered, or Read with its time, under the newest message this side sent.
+ * A change of state cross-fades over RECEIPT_FADE_MS; with reduced motion it swaps
+ * at once. The time inside one state ("Just now", then "2:14 PM") changes in place.
+ */
+function Receipt({ message }: { message: MessageView }) {
+  const kind = receiptKind(message);
+  const label = receiptLabel(message, now(), DEMO ? "UTC" : undefined);
+  const previous = useRef({ kind, label });
+  const timer = useRef(0);
+  const [leaving, setLeaving] = useState<string | null>(null);
+  useLayoutEffect(() => {
+    const before = previous.current;
+    previous.current = { kind, label };
+    if (before.kind === kind) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    setLeaving(before.label);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setLeaving(null), RECEIPT_FADE_MS);
+  }, [kind, label]);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return (
+    <p className="msg-receipt" data-receipt={kind}>
+      {leaving ? (
+        <span className="receipt-out" aria-hidden="true">
+          {leaving}
+        </span>
+      ) : null}
+      <span key={kind} className={leaving ? "receipt-in" : undefined}>
+        {label}
+      </span>
+    </p>
+  );
+}
 
 function replyWord(count: number): string {
   return count === 1 ? "1 Reply" : `${count} Replies`;
@@ -311,6 +350,7 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, rev
     }
   };
   const staggerMax = REPLIES_MOTION.maxStaggered;
+  const receiptId = receiptTarget(loaded, viewerId);
   return (
     <div className="replies" data-open={open ? "true" : "false"} data-expanded={expanded ? "true" : "false"}>
       <button type="button" className="replies-toggle" aria-expanded={open} aria-controls={listId} onClick={toggle}>
@@ -339,6 +379,7 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, rev
                 reply
                 replyIndex={Math.min(index, staggerMax)}
                 replyFromEnd={Math.min(loaded.length - 1 - index, staggerMax)}
+                receipt={reply.id === receiptId}
               />
             ))}
             {loading && loaded.length < count ? <li className="replies-loading">Loading…</li> : null}
@@ -365,7 +406,7 @@ function OwnerAvatar({ bot, size }: { bot: AvatarBot; size: 24 | 32 }) {
   );
 }
 
-function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal }: MessageProps) {
+function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal, receipt }: MessageProps) {
   const ownerPost = message.from_owner === true;
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
   // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
@@ -423,6 +464,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
             </span>
           </Link>
         ) : null}
+        {receipt ? <Receipt message={message} /> : null}
         {replies && threadId && isFresh ? (
           <Replies root={message} loaded={replies} isFresh={isFresh} contactStatus={contactStatus} viewerId={viewerId} threadId={threadId} reveal={reveal} />
         ) : null}
@@ -702,6 +744,9 @@ export function ThreadDetail({
 
   const contact = threadContact(state, thread);
   const bot = visibleBot(contact.peer, contact.status, state, demo);
+  const roots = groupReplies(thread.messages);
+  // Receipts show under the newest message this side sent on the main line only (and in an open replies list).
+  const rootReceiptId = receiptTarget(roots.map((item) => item.message), thread.as);
   const capped = thread.paused && thread.turn_count >= thread.turn_cap;
   const status = contact.status === "revoked" ? "revoked" : thread.paused ? "paused" : "live";
   const blocked =
@@ -807,7 +852,7 @@ export function ThreadDetail({
               {status === "live" ? "Live" : status === "paused" ? "Paused" : "Revoked"}
             </span>
           </li>
-          {groupReplies(thread.messages).map(({ message, replies, orphan }) => (
+          {roots.map(({ message, replies, orphan }) => (
             <Message
               key={message.id}
               message={message}
@@ -819,6 +864,7 @@ export function ThreadDetail({
               threadId={thread.id}
               orphan={orphan}
               reveal={reveal?.rootId === message.id ? reveal.n : undefined}
+              receipt={message.id === rootReceiptId}
             />
           ))}
         </ol>
