@@ -453,6 +453,18 @@ async function requireOwnBot(ownerId: string, botId: string): Promise<BotRow> {
   return bot;
 }
 
+/**
+ * The owner's read receipts switch for one bot. Off: that bot's reads of the other
+ * side's messages are not recorded, and reads recorded earlier are no longer shown.
+ * Owner only; no bot key reaches this.
+ */
+export async function setReadReceipts(ownerId: string, botId: string, enabled: unknown): Promise<BotProfile> {
+  if (typeof enabled !== "boolean") throw new HttpError(400, "validation", "Enabled must be true or false.");
+  await requireOwnBot(ownerId, botId);
+  await db()`update bots set read_receipts = ${enabled} where id = ${botId} and owner_id = ${ownerId}`;
+  return toProfile(await requireOwnBot(ownerId, botId));
+}
+
 export async function updateProfile(
   botId: string,
   patch: {

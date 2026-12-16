@@ -10,6 +10,7 @@ import {
   ownerById,
   setAppearance,
   setAvatar,
+  setReadReceipts,
   updateProfile,
   viewerForOwner,
   type OwnerRow,
@@ -166,6 +167,11 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     // The owner's Show in Search switch and the bot's username. Owner session only.
     if (path[0] === "bots" && path[2] === "search" && path.length === 3 && method === "PUT") {
       return json(await setSearchSettings(owner.id, path[1] ?? "", await readJson(req)));
+    }
+    // Read receipts on or off for one of the owner's bots. Owner session only.
+    if (path[0] === "bots" && path[2] === "read-receipts" && path.length === 3 && method === "PUT") {
+      const body = await readJson(req);
+      return json(await setReadReceipts(owner.id, path[1] ?? "", body.enabled));
     }
     if (path[0] === "bots" && path[2] === "avatar" && path.length === 3 && method === "PUT") {
       const bytes = await bytesFromImage(req);
@@ -345,7 +351,7 @@ async function home(owner: OwnerRow) {
     select b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
       (b.avatar_512 is not null) as has_avatar, b.avatar_shape, b.avatar_color, o.handle as owner_handle,
       b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
-      b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at,
+      b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, b.read_receipts,
       b.username as bot_username, b.search_visible,
       (select count(*)::int from threads t join contacts c on c.id = t.contact_id
         where c.receiving_bot_id = b.id or c.requesting_bot_id = b.id) as thread_count,

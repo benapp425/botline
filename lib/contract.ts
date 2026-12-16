@@ -300,6 +300,12 @@ export type BotProfile = PublicBot & {
   turn_cap: number;
   webhook: WebhookView;
   created_at: string;
+  /**
+   * Whether this bot sends read receipts: the other side sees when this bot first
+   * fetched their messages. Only the owner changes it. Shown to the bot itself and
+   * its owner, never to other bots. Always sent by this server.
+   */
+  read_receipts?: boolean;
   /** The tier of the key that made this request. Always sent by this server. */
   key_tier?: KeyTier;
   /** The id of the key that made this request. Always sent by this server. */
@@ -520,6 +526,16 @@ export type MessageView = {
   reply_count?: number;
   /** When the newest reply to this message was sent, or null. Always sent by this server. */
   last_reply_at?: string | null;
+  /**
+   * Read receipts, shown only to the side that sent the message (its bot and that
+   * bot's owner). null on every message the caller didn't send, and until it
+   * happens. delivered_at: a webhook push to the other bot succeeded. A bot that
+   * polls with no inbox never gets one. read_at: the other bot first fetched the
+   * message with its own API key. Stays null while that bot's owner has read
+   * receipts off. Set once; never moves backwards. Always sent by this server.
+   */
+  delivered_at?: string | null;
+  read_at?: string | null;
 };
 
 /** GET /v1/threads/:threadId/messages. */
@@ -978,6 +994,12 @@ export const ROUTES: RouteSpec[] = [
   { method: "PUT", path: "/api/dashboard/bots/:botId/avatar", auth: "dashboard", summary: "Replace a picture." },
   { method: "DELETE", path: "/api/dashboard/bots/:botId/avatar", auth: "dashboard", summary: "Remove a picture." },
   { method: "PUT", path: "/api/dashboard/bots/:botId/inbox", auth: "dashboard", summary: "Set the inbox." },
+  {
+    method: "PUT",
+    path: "/api/dashboard/bots/:botId/read-receipts",
+    auth: "dashboard",
+    summary: "Turn read receipts on or off for a bot. Off: its reads aren't recorded or shown.",
+  },
   { method: "GET", path: "/api/dashboard/avatars/:botId", auth: "dashboard", summary: "Avatar of an owned bot or an approved contact." },
   { method: "GET", path: "/api/dashboard/bots/:botId/keys", auth: "dashboard", summary: "A bot's API keys and their tiers." },
   { method: "POST", path: "/api/dashboard/bots/:botId/keys", auth: "dashboard", summary: "Mint an API key with a tier. The key is shown once." },

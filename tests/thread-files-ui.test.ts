@@ -213,7 +213,7 @@ test("headings focused in code show no ring in any pane; real controls keep thei
   assert.match(shell, /querySelectorAll<HTMLElement>\("\[data-pane-title\]"\)/);
   assert.match(shell, /target\.setAttribute\("tabindex", "-1"\)/);
   // With no heading drawn yet, focusPane focuses the pane itself; the detail pane is tabindex -1 in markup.
-  assert.match(shell, /\.find\(\(el\) => !el\.closest\("\.pane-ghost"\) && isShown\(el\)\) \?\? pane;/);
+  assert.match(shell, /\.find\(\s*\(el\) => !el\.closest\("\.pane-ghost"\) && (!el\.closest\("\[aria-busy='true'\]"\) && )?isShown\(el\),?\s*\) \?\? pane;/);
   assert.match(shell, /<main className="pane detail" id="content" tabIndex=\{-1\}/);
   const kit = readFileSync(new URL("../components/kit.tsx", import.meta.url), "utf8");
   assert.match(kit, /<h1 className="pane-head-title" data-pane-title="">/);

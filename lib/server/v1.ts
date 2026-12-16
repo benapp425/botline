@@ -246,10 +246,11 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return page(threads, next_cursor);
     }
     if (path.length === 2 && path[0] === "threads" && method === "GET") {
-      return json(await getThread(path[1] ?? "", bot.id, { limit: readLimit(params, LIMITS.threadMessages) }));
+      // A bot reading with its own key: the other side's messages returned count as read.
+      return json(await getThread(path[1] ?? "", bot.id, { limit: readLimit(params, LIMITS.threadMessages), reader: bot }));
     }
     if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "GET") {
-      return listed(await listThreadMessages(path[1] ?? "", bot.id, params));
+      return listed(await listThreadMessages(path[1] ?? "", bot.id, params, { reader: bot }));
     }
     if (path.length === 3 && path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && method === "POST") {
       return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));

@@ -113,6 +113,8 @@ export type Store = {
   /** Resolves to the sender secret when Backchannel minted one (stripe mode), shown once. */
   saveInbox: (input: InboxInput) => Promise<string | null>;
   saveAppearance: (theme: Theme, accent: AccentId) => void;
+  /** Read receipts on or off for the owner's bot (the one Settings edits). Throws `{ message }` on failure. */
+  saveReadReceipts: (enabled: boolean) => Promise<void>;
   /** Replaces the owner key. Resolves to the new key, shown once. Every session ends. */
   rotateOwnerKey: () => Promise<string>;
   /** Ends this session, or every session for the owner. Then goes to sign-in. */

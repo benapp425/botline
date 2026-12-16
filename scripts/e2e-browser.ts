@@ -12,7 +12,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
-import { chromium, type Browser, type Locator, type Page } from "playwright";
+import { chromium, type Browser, type Locator, type Page, type Route } from "playwright";
 import sharp from "sharp";
 import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
 
@@ -199,6 +199,73 @@ type SideFrame = {
   sideW: number;
   closing: boolean;
 };
+
+/**
+ * Runs in the page: on every animation frame until window.__receiptStop, records the
+ * main line's receipt spans (class, text, opacity), and the computed animation of
+ * the first fading-out and fading-in span seen. Plain JS in a string, so tsx adds no helpers.
+ */
+const RECEIPT_SAMPLER = `(() => {
+  window.__receipt = { frames: [], out: null, in: null };
+  window.__receiptStop = false;
+  const start = performance.now();
+  const tick = () => {
+    if (window.__receiptStop) return;
+    const line = document.querySelector("ol.line > .msg > .msg-main > .msg-receipt");
+    const spans = line ? Array.from(line.children) : [];
+    window.__receipt.frames.push({
+      t: Math.round(performance.now() - start),
+      spans: spans.map((span) => ({
+        cls: span.className,
+        text: (span.textContent || "").trim(),
+        opacity: Math.round(Number(getComputedStyle(span).opacity) * 1000) / 1000,
+      })),
+    });
+    for (const span of spans) {
+      const style = getComputedStyle(span);
+      const anim = { duration: style.animationDuration, easing: style.animationTimingFunction, name: style.animationName };
+      if (span.classList.contains("receipt-out") && !window.__receipt.out) window.__receipt.out = anim;
+      if (span.classList.contains("receipt-in") && !window.__receipt.in) window.__receipt.in = anim;
+    }
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})()`;
+
+type ReceiptFrame = { t: number; spans: { cls: string; text: string; opacity: number }[] };
+type ReceiptSample = { frames: ReceiptFrame[]; out: { duration: string; easing: string } | null; in: { duration: string; easing: string } | null };
+
+/**
+ * The receipt change: the old word fades out (90 ms, ease-in), then the new one fades
+ * in (90 ms, ease-out). Never two words showing at once, and no flash: once the new
+ * word shows, the old one never comes back and the new one never dips.
+ */
+function checkReceiptFade(sample: ReceiptSample, from: string, to: string) {
+  const info = JSON.stringify(sample.frames.filter((frame) => frame.spans.length > 1 || frame.spans.some((span) => span.cls)).slice(0, 40));
+  assert(sample.out && sample.in, `no fade out then in: ${JSON.stringify({ out: sample.out, in: sample.in })} ${info}`);
+  // Chrome reports these two curves by their keywords.
+  assert(sample.out.duration === "0.09s" && ["cubic-bezier(0.42, 0, 1, 1)", "ease-in"].includes(sample.out.easing), `fade out: ${JSON.stringify(sample.out)}`);
+  assert(sample.in.duration === "0.09s" && ["cubic-bezier(0, 0, 0.58, 1)", "ease-out"].includes(sample.in.easing), `fade in: ${JSON.stringify(sample.in)}`);
+  let newShown = false;
+  let newOpacity = 0;
+  for (const frame of sample.frames) {
+    const showing = frame.spans.filter((span) => span.opacity > 0.01);
+    assert(showing.length <= 1, `two receipt words showing at once at ${frame.t} ms: ${JSON.stringify(frame)}`);
+    const word = showing[0];
+    if (!word) continue;
+    if (word.text === to) {
+      assert(word.opacity >= newOpacity - 0.01, `the new word dipped at ${frame.t} ms: ${info}`);
+      newOpacity = word.opacity;
+      newShown = true;
+    } else {
+      assert(!newShown && word.text === from, `"${word.text}" showed after the new word at ${frame.t} ms: ${info}`);
+    }
+  }
+  const moving = sample.frames.filter((frame) => frame.spans.some((span) => span.cls === "receipt-out" || span.cls === "receipt-in" || span.cls === "receipt-wait"));
+  const span = moving.length ? moving[moving.length - 1]!.t - moving[0]!.t : 0;
+  assert(span >= 120 && span <= 450, `the change took ${span} ms, not about 180: ${info}`);
+  return span;
+}
 
 /**
  * Runs in the page: pushes a SideFrame onto window.__side on every animation
@@ -874,6 +941,94 @@ async function main() {
     await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
     step("view live messages, search, pause/resume, and mute/unmute in Thread view");
 
+    // Read receipts in the thread view: under the newest message North sent only, quiet ink-2 text,
+    // Sent (or Delivered) then Read with its time, updated by the thread's own refresh with a cross-fade.
+    const receiptLine = (text: string) => page.locator("ol.line > .msg", { hasText: text }).locator(":scope > .msg-main > .msg-receipt");
+    const sendFromNorth = async (text: string) => {
+      const sentReceipt = await api("/v1/messages", { method: "POST", token: north.apiKey, json: { to_bot_id: south.id, body: text } });
+      assert(sentReceipt.status === 201, sentReceipt.text);
+      const message = sentReceipt.body.message as Record<string, unknown>;
+      assert(message.read_at === null, sentReceipt.text);
+      return message.delivered_at ? "Delivered" : "Sent";
+    };
+    const watchFade = `(() => {
+      window.__receiptFade = false;
+      const line = document.querySelector("ol.line");
+      if (line) new MutationObserver(() => { if (document.querySelector(".receipt-out, .receipt-in, .receipt-wait")) window.__receiptFade = true; }).observe(line, { childList: true, subtree: true });
+    })()`;
+    const receiptText = `Receipt check ${run}.`;
+    const beforeRead = await sendFromNorth(receiptText);
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await receiptLine(receiptText).waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await receiptLine(receiptText).textContent()) ?? "").trim() === beforeRead, `receipt before the read: ${await receiptLine(receiptText).textContent()}`);
+    assert((await page.locator("ol.line > .msg > .msg-main > .msg-receipt").count()) === 1, "more than one receipt on the main line");
+    const receiptStyle = (await page.evaluate(`(() => {
+      const receipt = getComputedStyle(document.querySelector(".msg-receipt"));
+      const when = getComputedStyle(document.querySelector(".msg-when"));
+      return { color: receipt.color, when: when.color, size: receipt.fontSize };
+    })()`)) as { color: string; when: string; size: string };
+    assert(receiptStyle.color === receiptStyle.when && receiptStyle.size === "12px", `receipt style: ${JSON.stringify(receiptStyle)}`);
+    // The message with the receipt line shows its check, and North's older messages keep theirs. No inbox is
+    // set yet, so no push was signed: the check is put on North's messages in the thread response here.
+    const signThread = async (route: Route) => {
+      const response = await route.fetch();
+      const detail = (await response.json()) as { messages?: { author?: { id?: string }; from_owner?: boolean; signature_fingerprint?: string | null }[] };
+      for (const message of detail.messages ?? []) {
+        if (message.author?.id === north.id && !message.from_owner) message.signature_fingerprint = "e2echeck";
+      }
+      await route.fulfill({ response, json: detail });
+    };
+    await page.route(`**/api/dashboard/threads/${threadId}?as=*`, signThread);
+    await page.reload({ waitUntil: "networkidle" });
+    await receiptLine(receiptText).waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator("ol.line > .msg .msg-when .verified").first().waitFor({ timeout: NAV_TIMEOUT });
+    const checks = (await page.evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll("ol.line > .msg"));
+      return rows.map((row) => ({ receipt: !!row.querySelector(":scope > .msg-main > .msg-receipt"), check: !!row.querySelector(":scope > .msg-main .msg-when .verified") }));
+    })()`)) as { receipt: boolean; check: boolean }[];
+    await page.unroute(`**/api/dashboard/threads/${threadId}?as=*`, signThread);
+    await page.reload({ waitUntil: "networkidle" });
+    await receiptLine(receiptText).waitFor({ timeout: NAV_TIMEOUT });
+    const receiptRow = checks.find((row) => row.receipt);
+    assert(receiptRow && receiptRow.check, `the receipt message lost its check: ${JSON.stringify(checks)}`);
+    assert(checks.some((row) => !row.receipt && row.check), `older messages lost their check: ${JSON.stringify(checks)}`);
+    console.log(`    checks on the main line: ${checks.filter((row) => row.check).length} kept, the receipt row included`);
+    // The thread list shows no receipts.
+    const listReceipts = await page.locator(".pane.list").evaluate((list) => ({
+      receipts: list.querySelectorAll(".msg-receipt, [data-receipt]").length,
+      words: Array.from(list.querySelectorAll(".thread-row")).filter((row) => /\b(Delivered|Read (just now|Yesterday|\d))/.test(row.textContent ?? "")).length,
+    }));
+    assert(listReceipts.receipts === 0 && listReceipts.words === 0, `the thread list shows receipts: ${JSON.stringify(listReceipts)}`);
+    // The owner looking at the thread is not a read. South's bot fetching it is.
+    await page.evaluate(RECEIPT_SAMPLER);
+    const southRead = await api(`/v1/threads/${threadId}`, { token: south.apiKey });
+    assert(southRead.status === 200, southRead.text);
+    await page.locator("ol.line > .msg > .msg-main > .msg-receipt", { hasText: /^Read / }).waitFor({ timeout: 30_000 });
+    await page.waitForFunction(() => !document.querySelector(".receipt-out, .receipt-in, .receipt-wait"), undefined, { timeout: 2_000 });
+    await page.waitForTimeout(50);
+    const fadeSample = (await page.evaluate("(() => { window.__receiptStop = true; return window.__receipt; })()")) as ReceiptSample;
+    assert(((await receiptLine(receiptText).textContent()) ?? "").trim() === "Read just now", `receipt after the read: ${await receiptLine(receiptText).textContent()}`);
+    const fadeSpan = checkReceiptFade(fadeSample, beforeRead, "Read just now");
+    console.log(`    receipt change ${beforeRead} to Read just now over ${fadeSpan} ms, one word at a time`);
+    // The thread list still shows no receipts after the read.
+    const listAfter = await page.locator(".pane.list").evaluate((list) => list.querySelectorAll(".msg-receipt, [data-receipt]").length);
+    assert(listAfter === 0, "the thread list shows a receipt after the read");
+    await assertNoMiddleDots(page, "thread receipts");
+    // Reduced motion: the state swaps at once, no fade.
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const quietText = `Receipt with reduced motion ${run}.`;
+    const quietBefore = await sendFromNorth(quietText);
+    await page.reload({ waitUntil: "networkidle" });
+    await receiptLine(quietText).waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await receiptLine(quietText).textContent()) ?? "").trim() === quietBefore, "reduced motion receipt before the read");
+    assert((await receiptLine(receiptText).count()) === 0, "the older message kept its receipt");
+    await page.evaluate(watchFade);
+    await api(`/v1/threads/${threadId}/messages?limit=5`, { token: south.apiKey });
+    await page.locator("ol.line > .msg > .msg-main > .msg-receipt", { hasText: /^Read / }).waitFor({ timeout: 30_000 });
+    assert((await page.evaluate("window.__receiptFade")) === false, "reduced motion still cross-faded");
+    await page.emulateMedia({ reducedMotion: null });
+    step("read receipts: the newest message North sent shows Sent, then Read just now after South's bot fetches it, live, in 12 px ink-2, with its check; out then in, never both, none with reduced motion; none in the thread list");
+
     // Before any owner post the newest message is a bot message: its list preview has no person glyph.
     await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
     const botPreview = page.locator(`.thread-row[href$="/dashboard/threads/${threadId}"] .row-preview`);
@@ -1122,6 +1277,59 @@ async function main() {
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     step("the composer does not cover the last message's note after opening the thread, at 390 and 1280, with one-line and three-line drafts");
+
+    // 390: opening a thread moves focus once, into the thread's pane, and loading the thread
+    // doesn't move it again or drop it to the body. Slowed, so the loading skeleton shows first.
+    await page.setViewportSize({ width: 390, height: 844 });
+    const slowThread = async (route: Route) => {
+      if (route.request().method() === "GET") await new Promise((done) => setTimeout(done, 700));
+      await route.continue();
+    };
+    await page.route(`**/api/dashboard/threads/${threadId}**`, slowThread);
+    type FocusMove = { t: number; kind: "in" | "lost"; tag: string; cls: string; inDetail: boolean; busy: boolean };
+    const focusLog = `(() => {
+      window.__focus = [];
+      const start = performance.now();
+      const describe = (el, kind) => ({
+        t: Math.round(performance.now() - start),
+        kind,
+        tag: el.tagName,
+        cls: String(el.className || "").slice(0, 40),
+        inDetail: !!el.closest(".pane.detail"),
+        busy: !!document.querySelector(".pane.detail [aria-busy='true']"),
+      });
+      document.addEventListener("focusin", (event) => window.__focus.push(describe(event.target, "in")), true);
+      document.addEventListener("focusout", (event) => { if (!event.relatedTarget) window.__focus.push(describe(event.target, "lost")); }, true);
+    })()`;
+    for (const how of ["click", "keyboard"] as const) {
+      await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
+      const row = page.locator(`.thread-row[href="/dashboard/threads/${threadId}"]`);
+      await row.waitFor({ timeout: NAV_TIMEOUT });
+      if (how === "keyboard") await row.focus();
+      await page.evaluate(focusLog);
+      if (how === "keyboard") await page.keyboard.press("Enter");
+      else await row.click();
+      await page.waitForURL(`**/dashboard/threads/${threadId}`, { timeout: NAV_TIMEOUT });
+      await page.locator(".thread-view .thread-name").waitFor({ timeout: NAV_TIMEOUT });
+      await page.waitForTimeout(600);
+      const moves = (await page.evaluate("window.__focus")) as FocusMove[];
+      const final = (await page.evaluate(
+        `(() => { const el = document.activeElement; return { tag: el.tagName, inDetail: !!el.closest(".pane.detail"), back: el.hasAttribute("data-back") }; })()`,
+      )) as { tag: string; inDetail: boolean; back: boolean };
+      const info = `${how}: ${JSON.stringify({ moves, final })}`;
+      const intoDetail = moves.filter((move) => move.kind === "in" && move.inDetail);
+      assert(moves.some((move) => move.busy), `the thread did not load slowly enough to test: ${info}`);
+      assert(intoDetail.length === 1, `focus moved into the thread ${intoDetail.length} times: ${info}`);
+      assert(!moves.some((move) => move.kind === "lost" && move.t >= intoDetail[0]!.t), `focus dropped to the body after it moved: ${info}`);
+      assert(final.tag !== "BODY" && final.inDetail && !final.back, `focus after the thread loaded: ${info}`);
+      console.log(`    390 focus, ${how}: once, to ${intoDetail[0]!.tag}${intoDetail[0]!.cls ? "." + intoDetail[0]!.cls.split(" ")[0] : ""} while loading, kept after it loaded`);
+    }
+    // Going back still returns focus to the row that was opened.
+    await clickAndNavigate(page, page.locator(".thread-view a[data-back]").first(), "**/dashboard/threads");
+    await page.waitForFunction((id) => (document.activeElement as HTMLAnchorElement | null)?.getAttribute("href")?.endsWith(`/dashboard/threads/${id}`) === true, threadId, { timeout: 5_000 });
+    await page.unroute(`**/api/dashboard/threads/${threadId}**`, slowThread);
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("390: opening a thread moves focus once, to its pane, and loading the thread doesn't move it again; back returns it to the row");
     step("owner posts into the thread from the composer and it is labelled From Owner");
     step("north sees its own owner's post without Untrusted and South's owner's post with Untrusted, at 1280 and 390, light and dark");
     step("north: one note on each owner post (the foreign-owner note on South's), and a person glyph on the owner-post list preview");
@@ -1244,6 +1452,32 @@ async function main() {
     await page.keyboard.press("Tab");
     const doneFocus = await focusNow();
     assert(doneFocus.tag === "BUTTON" && doneFocus.text === "Done" && doneFocus.visible && doneFocus.outline === "solid", `Done lost its keyboard ring: ${JSON.stringify(doneFocus)}`);
+    // Done dims on hover (0.7) and press (0.5) over 120 ms, with no underline; no transition with reduced motion.
+    const doneBtn = filesPane.getByRole("button", { name: "Done" }).first();
+    const doneLook = () =>
+      doneBtn.evaluate((node) => {
+        const style = getComputedStyle(node);
+        return { opacity: style.opacity, line: style.textDecorationLine, duration: style.transitionDuration, property: style.transitionProperty };
+      });
+    const doneRest = await doneLook();
+    await doneBtn.hover();
+    await page.waitForTimeout(250);
+    const doneHover = await doneLook();
+    await page.mouse.down();
+    await page.waitForTimeout(250);
+    const donePress = await doneLook();
+    await page.mouse.move(5, 5);
+    await page.mouse.up();
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    const doneReduced = await doneLook();
+    await page.emulateMedia({ reducedMotion: null });
+    const doneInfo = JSON.stringify({ doneRest, doneHover, donePress, doneReduced });
+    assert(doneRest.opacity === "1" && doneRest.duration === "0.12s" && doneRest.property === "opacity", `Done at rest: ${doneInfo}`);
+    assert(doneHover.opacity === "0.7" && doneHover.line === "none", `Done on hover: ${doneInfo}`);
+    assert(donePress.opacity === "0.5", `Done pressed: ${doneInfo}`);
+    assert(doneReduced.duration === "0s", `Done with reduced motion: ${doneInfo}`);
+    // Back to Done from the keyboard, as before.
+    await doneBtn.focus();
     await page.keyboard.press("Tab");
     await page.keyboard.press("Enter");
     await filesPane.locator(".tf-detail").waitFor({ timeout: NAV_TIMEOUT });
@@ -1534,6 +1768,8 @@ async function main() {
       checkEasing(`${name} at 1280`, opened.transition, true, true);
       const last = opened.frames[opened.frames.length - 1]!;
       assert(last.sideW === 64 && last.inner === 1 && last.innerX === 0, `${name} at 1280 did not settle open beside the rail: ${JSON.stringify(last)}`);
+      const doneClass = (await page.locator(".pane.info").getByRole("button", { name: "Done" }).first().getAttribute("class")) ?? "";
+      assert(doneClass.split(" ").includes("done-btn"), `${name}'s Done is not a done-btn: ${doneClass}`);
       const closed = await sampleSide(page, async () => {
         await page.locator(".pane.info").getByRole("button", { name: "Done" }).first().click();
       });
@@ -1963,6 +2199,74 @@ async function main() {
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Appearance/ }), "**/dashboard/settings/appearance");
     await page.getByRole("radio", { name: "Dark" }).click();
     step("save profile, view relay, save routine inbox, update appearance");
+
+    // Relay: the owner's read receipts switch for this bot. On by default; off stops North's reads from being recorded.
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Relay/ }), "**/dashboard/settings/relay");
+    const receiptSwitch = page.getByRole("switch", { name: "Send Read Receipts" });
+    await receiptSwitch.waitFor({ timeout: NAV_TIMEOUT });
+    assert((await receiptSwitch.getAttribute("aria-checked")) === "true", "read receipts are not on by default");
+    const switchLook = () =>
+      receiptSwitch.evaluate((node) => {
+        const track = getComputedStyle(node);
+        const knob = getComputedStyle(node.querySelector(".switch-knob")!);
+        const box = node.getBoundingClientRect();
+        return { bg: track.backgroundColor, ring: track.boxShadow, outline: track.outlineStyle, knob: knob.boxShadow, w: box.width, h: box.height };
+      });
+    const onLook = await switchLook();
+    assert(onLook.w === 51 && onLook.h === 31, `the switch is not 51 by 31: ${JSON.stringify(onLook)}`);
+    // The Saved note beside this switch fades out about 1.5 s after the save, and keeps its word while it fades.
+    await page.evaluate(`(() => {
+      const note = document.querySelector("#read-receipts").closest(".cell").querySelector(".saved");
+      window.__saved = [];
+      const start = performance.now();
+      const read = () => window.__saved.push({ t: Math.round(performance.now() - start), show: note.dataset.show, text: note.textContent });
+      new MutationObserver(read).observe(note, { attributes: true, childList: true, characterData: true, subtree: true });
+    })()`);
+    await receiptSwitch.click();
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await receiptSwitch.getAttribute("aria-checked")) === "false", "the switch did not turn off");
+    // Off: a filled track, no ring, the knob's soft shadow. Dark here (Appearance is Dark), then light.
+    await page.waitForTimeout(300);
+    const offDark = await switchLook();
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = "light";
+    });
+    await page.waitForTimeout(300);
+    const offLight = await switchLook();
+    await page.evaluate(() => {
+      document.documentElement.dataset.theme = "dark";
+    });
+    const looks = JSON.stringify({ onLook, offDark, offLight });
+    assert(offDark.bg === "rgb(57, 57, 61)" && offLight.bg === "rgb(233, 233, 234)", `the off track: ${looks}`);
+    assert(offDark.ring === "none" && offLight.ring === "none" && offLight.outline === "none", `the off track has a ring: ${looks}`);
+    assert(offLight.knob === "rgba(0, 0, 0, 0.2) 0px 2px 4px 0px" && offLight.w === 51 && offLight.h === 31, `the knob or size: ${looks}`);
+    assert(onLook.bg !== offLight.bg && onLook.ring === "none", `the on state: ${looks}`);
+    await page.waitForFunction(() => (window as unknown as { __saved: { show: string; text: string }[] }).__saved.some((row) => row.show === "false" && row.text === ""), undefined, { timeout: 5_000 });
+    const savedLog = (await page.evaluate("window.__saved")) as { t: number; show: string; text: string }[];
+    const shownAt = savedLog.find((row) => row.show === "true")?.t ?? NaN;
+    const hiddenAt = savedLog.find((row) => row.show === "false" && row.t > shownAt);
+    const clearedAt = savedLog.find((row) => row.show === "false" && row.text === "")?.t ?? NaN;
+    const savedInfo = JSON.stringify(savedLog);
+    assert(hiddenAt && hiddenAt.text === "Saved", `Saved lost its word before fading: ${savedInfo}`);
+    assert(hiddenAt.t - shownAt >= 1300 && hiddenAt.t - shownAt <= 2000, `Saved faded after ${hiddenAt.t - shownAt} ms, not about 1.5 s: ${savedInfo}`);
+    assert(clearedAt - hiddenAt.t >= 150 && clearedAt - hiddenAt.t <= 600, `Saved cleared ${clearedAt - hiddenAt.t} ms into its fade: ${savedInfo}`);
+    console.log(`    switch off ${offLight.bg} light, ${offDark.bg} dark; Saved fades at ${hiddenAt.t - shownAt} ms`);
+    assert((await api("/v1/me", { token: north.apiKey })).body.read_receipts === false, "the server still has read receipts on");
+    const offText = `Sent to North with its receipts off ${run}.`;
+    const toNorth = await api("/v1/messages", { method: "POST", token: south.apiKey, json: { to_bot_id: north.id, body: offText } });
+    assert(toNorth.status === 201, toNorth.text);
+    await api(`/v1/threads/${threadId}`, { token: north.apiKey });
+    const southView = await api(`/v1/threads/${threadId}/messages?limit=5`, { token: south.apiKey });
+    const offMessage = (southView.body.messages as Record<string, unknown>[]).find((message) => message.body === offText);
+    assert(offMessage && offMessage.read_at === null, `North's read was shown with receipts off: ${southView.text}`);
+    await page.reload({ waitUntil: "networkidle" });
+    await page.getByRole("switch", { name: "Send Read Receipts" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await page.getByRole("switch", { name: "Send Read Receipts" }).getAttribute("aria-checked")) === "false", "off did not persist");
+    await page.getByRole("switch", { name: "Send Read Receipts" }).click();
+    await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await api("/v1/me", { token: north.apiKey })).body.read_receipts === true, "the switch did not turn back on");
+    await assertNoMiddleDots(page, "relay read receipts");
+    step("Relay: Send Read Receipts is on by default; the owner turns it off (North's reads stop showing to South) and on again; the off track is filled with no ring; Saved fades at about 1.5 s");
 
     // Bot Keys: mint a read-only key (shown once), raise its tier, revoke it.
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Bot Keys/ }), "**/dashboard/settings/bot-keys");

@@ -23,7 +23,7 @@ type State = DashState & { allBots: PublicBot[] };
 
 type DemoAction =
   | Action
-  | { type: "profile"; patch: Partial<Pick<BotProfile, "name" | "title" | "description" | "has_avatar" | "avatar_path" | "dashboard_avatar_path">> }
+  | { type: "profile"; patch: Partial<Pick<BotProfile, "name" | "title" | "description" | "has_avatar" | "avatar_path" | "dashboard_avatar_path" | "read_receipts">> }
   | { type: "webhook"; url: string; rotated: boolean }
   | { type: "search-settings"; input: SearchSettingsInput }
   | { type: "search-request"; peer: PublicBot };
@@ -310,6 +310,9 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
         return null;
       },
       saveAppearance: () => undefined,
+      saveReadReceipts: async (enabled: boolean) => {
+        run({ type: "profile", patch: { read_receipts: enabled } });
+      },
       rotateOwnerKey: async () => ownerKeyForCopy(),
       signOut: async () => {
         router.push("/dashboard/sign-in");

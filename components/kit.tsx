@@ -435,7 +435,7 @@ export function SearchField({
 }
 
 /** Inline "Saved" that fades after a moment. */
-export function useSaved(): [boolean, () => void] {
+export function useSaved(ms = 2400): [boolean, () => void] {
   const [saved, setSaved] = useState(false);
   const timer = useRef<number | null>(null);
   useEffect(() => () => {
@@ -446,15 +446,33 @@ export function useSaved(): [boolean, () => void] {
     () => {
       setSaved(true);
       if (timer.current) window.clearTimeout(timer.current);
-      timer.current = window.setTimeout(() => setSaved(false), 2400);
+      timer.current = window.setTimeout(() => setSaved(false), ms);
     },
   ];
 }
 
-export function SavedNote({ show }: { show: boolean }) {
+/** How long the note takes to fade, matching the .saved opacity transition. */
+const SAVED_FADE_MS = 200;
+
+/**
+ * The "Saved" note. By default the word goes as the note hides. With `fade`, the word
+ * stays while the note fades out, then goes, so the fade is seen.
+ */
+export function SavedNote({ show, fade = false }: { show: boolean; fade?: boolean }) {
+  const [lingering, setLingering] = useState(false);
+  const [wasShown, setWasShown] = useState(show);
+  if (wasShown !== show) {
+    setWasShown(show);
+    setLingering(fade && !show);
+  }
+  useEffect(() => {
+    if (!lingering) return;
+    const timer = window.setTimeout(() => setLingering(false), SAVED_FADE_MS);
+    return () => window.clearTimeout(timer);
+  }, [lingering]);
   return (
     <span className="saved" data-show={show ? "true" : "false"} role="status" aria-live="polite">
-      {show ? "Saved" : ""}
+      {show || lingering ? "Saved" : ""}
     </span>
   );
 }

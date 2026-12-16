@@ -303,11 +303,14 @@ type MessageRow = {
   parent_message_id?: string | null;
   reply_count?: number | null;
   last_reply_at?: Date | string | null;
+  delivered_at?: Date | string | null;
+  read_at?: Date | string | null;
 };
 
 /** Columns every message read selects, with reply stats. Needs messages m and versions av. */
 const MESSAGE_COLUMNS = `m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
            m.attachment_version_id, m.attachment_path, m.created_at, m.parent_message_id, m.from_owner,
+           m.delivered_at, m.read_at,
            av.version_number as attachment_version_number, av.size as attachment_size,
            (select count(*)::int from messages r where r.parent_message_id = m.id) as reply_count,
            (select max(r.created_at) from messages r where r.parent_message_id = m.id) as last_reply_at`;
@@ -326,11 +329,30 @@ function attachmentView(row: MessageRow): AttachmentView | null {
   };
 }
 
+/**
+ * Receipts as `viewerId` may see them. Only the side that sent a message sees its
+ * receipts; everyone else gets null, so the receiving side learns nothing new.
+ * read_at also stays null while the receiving bot's owner has read receipts off,
+ * including reads recorded before the switch was turned off.
+ */
+export function receiptsFor(
+  row: Pick<MessageRow, "author_bot_id" | "delivered_at" | "read_at">,
+  viewerId: string,
+  recipientSharesReads: boolean,
+): { delivered_at: string | null; read_at: string | null } {
+  if (row.author_bot_id !== viewerId) return { delivered_at: null, read_at: null };
+  return {
+    delivered_at: iso(row.delivered_at ?? null),
+    read_at: recipientSharesReads ? iso(row.read_at ?? null) : null,
+  };
+}
+
 function toMessage(
   row: MessageRow,
   author: PublicBot,
-  _viewerId: string,
+  viewerId: string,
   delivery: { status: string; signature: string | null } | undefined,
+  recipientSharesReads = false,
 ): MessageView {
   // Every bot payload is untrusted content, including the caller's own messages.
   return {
@@ -356,7 +378,53 @@ function toMessage(
     parent_id: row.parent_message_id ?? null,
     reply_count: row.reply_count ?? 0,
     last_reply_at: iso(row.last_reply_at ?? null),
+    ...receiptsFor(row, viewerId, recipientSharesReads),
   };
+}
+
+/**
+ * For each thread, whether the bot on the other side from `viewerId` sends read
+ * receipts. Looked up only for threads where the viewer sent something.
+ */
+async function recipientsShareReads(rows: MessageRow[], viewerId: string): Promise<Map<string, boolean>> {
+  const threadIds = [...new Set(rows.filter((row) => row.author_bot_id === viewerId).map((row) => row.thread_id))];
+  if (!threadIds.length) return new Map();
+  const found = await query<{ id: string; shares: boolean }>`
+    select t.id, b.read_receipts as shares
+    from threads t join bots b on b.id = (case when t.bot_low = ${viewerId} then t.bot_high else t.bot_low end)
+    where t.id in ${inList(threadIds)}
+  `;
+  return new Map(found.map((row) => [row.id, row.shares === true]));
+}
+
+/**
+ * Records that `reader` read the other side's messages it just fetched. Only the
+ * reader's own fetches with its own key call this (the bot API's thread detail
+ * and messages page), never an owner's dashboard. One conditional UPDATE, and
+ * only when a fetched message from the other side is still unread: the first
+ * read wins, a repeat fetch writes nothing, and read_at never moves. Nothing is
+ * recorded while the reader's owner has read receipts off; the bots row is
+ * checked in the same statement, so a switch turned off mid-request holds.
+ * A failure is logged and never fails the read.
+ */
+export async function markRead(reader: Pick<BotRow, "id" | "read_receipts">, rows: MessageRow[]): Promise<number> {
+  if (reader.read_receipts === false) return 0;
+  const ids = rows.filter((row) => row.author_bot_id !== reader.id && !row.read_at).map((row) => row.id);
+  if (!ids.length) return 0;
+  try {
+    const marked = await query<{ id: string }>`
+      update messages set read_at = now()
+      where id in ${inList(ids)}
+        and author_bot_id <> ${reader.id}
+        and read_at is null
+        and exists (select 1 from bots b where b.id = ${reader.id} and b.read_receipts)
+      returning id
+    `;
+    return marked.length;
+  } catch (error) {
+    logError("read receipts", error);
+    return 0;
+  }
 }
 
 type MessageListRow = MessageRow & { sort_at: string };
@@ -379,10 +447,11 @@ async function viewMessages(rows: MessageRow[], viewerId: string): Promise<Messa
     }
     byMessage.set(row.message_id, row);
   }
+  const shares = await recipientsShareReads(rows, viewerId);
   return rows.map((row) => {
     const author = authors.get(row.author_bot_id);
     if (!author) throw new HttpError(500, "internal", "Something went wrong.");
-    return toMessage(row, toPublic(author), viewerId, byMessage.get(row.id));
+    return toMessage(row, toPublic(author), viewerId, byMessage.get(row.id), shares.get(row.thread_id) === true);
   });
 }
 
@@ -417,6 +486,12 @@ function messageCursor(order: MessageOrder, row: MessageListRow): string {
   return encodeCursor("messages", [order, row.sort_at, row.id]);
 }
 
+/**
+ * `reader` is set only by the bot API, for a bot reading with its own key. The
+ * messages that read returns count as read by that bot (see markRead).
+ */
+type ReadOptions = { reader?: Pick<BotRow, "id" | "read_receipts"> };
+
 async function threadForViewer(threadId: string, viewerId: string): Promise<ThreadRow> {
   const thread = await threadById(threadId);
   if (!thread || (thread.bot_low !== viewerId && thread.bot_high !== viewerId)) {
@@ -430,7 +505,12 @@ async function threadForViewer(threadId: string, viewerId: string): Promise<Thre
  * a message id: the page starts just after it, oldest first, which suits a
  * bot catching up. A cursor carries its own order.
  */
-export async function listThreadMessages(threadId: string, viewerId: string, params: URLSearchParams): Promise<MessagePage> {
+export async function listThreadMessages(
+  threadId: string,
+  viewerId: string,
+  params: URLSearchParams,
+  options: ReadOptions = {},
+): Promise<MessagePage> {
   await threadForViewer(threadId, viewerId);
   const limit = readLimit(params);
   const cursor = params.get("cursor");
@@ -464,6 +544,7 @@ export async function listThreadMessages(threadId: string, viewerId: string, par
   }
   const rows = await messageRows(threadId, order, limit, after, parentId);
   const { items, next } = pageOf(rows, limit, "messages", (row) => [order, row.sort_at, row.id]);
+  if (options.reader) await markRead(options.reader, items);
   return { messages: await viewMessages(items, viewerId), next_cursor: next };
 }
 
@@ -560,7 +641,7 @@ export async function listThreads(
 export async function getThread(
   threadId: string,
   viewerId: string,
-  options: { limit?: number } = {},
+  options: { limit?: number } & ReadOptions = {},
 ): Promise<ThreadDetail> {
   const thread = await threadForViewer(threadId, viewerId);
   const peerId = thread.bot_low === viewerId ? thread.bot_high : thread.bot_low;
@@ -572,6 +653,7 @@ export async function getThread(
   const oldest = items[items.length - 1];
   const nextCursor = rows.length > limit && oldest ? messageCursor("desc", oldest) : null;
   items.reverse();
+  if (options.reader) await markRead(options.reader, items);
   return {
     ...threadSummary(thread, toPublic(peer), await isMuted(db(), viewerId, peerId)),
     messages: await viewMessages(items, viewerId),
@@ -587,7 +669,8 @@ export async function getThreadForOwner(
 ): Promise<ThreadDetail> {
   const bot = await loadBot("b.id = $1", asBotId);
   if (!bot || bot.owner_id !== ownerId) throw new HttpError(404, "not_found", "Bot not found.");
-  return getThread(threadId, asBotId, options);
+  // An owner viewing a thread in the dashboard never marks anything read.
+  return getThread(threadId, asBotId, { limit: options.limit });
 }
 
 /** Mutes or unmutes the other bot in a thread, for `botId` only. */
@@ -778,7 +861,7 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
   const peerId = row.bot_low === sender.id ? row.bot_high : row.bot_low;
   const peer = await loadBot("b.id = $1", peerId);
   if (!peer) throw new HttpError(404, "not_found", "Bot not found.");
-  const message = toMessage(row, toPublic(sender), sender.id, delivery);
+  const message = toMessage(row, toPublic(sender), sender.id, delivery, peer.read_receipts !== false);
   const thread = threadSummary(
     {
       id: row.thread_id,
@@ -938,6 +1021,14 @@ export async function sendMessage(
       return { status: "Pending" as const, attempts: 0, signature: null };
     });
   }
+  // The recipient's webhook can fetch the thread before it answers the push, so
+  // read the receipts back rather than assume them.
+  const [receipts] =
+    delivery.status === "Delivered"
+      ? await db()<{ delivered_at: Date | null; read_at: Date | null }[]>`
+          select delivered_at, read_at from messages where id = ${saved.messageId}
+        `
+      : [];
   const author = toPublic(sender);
   const message = toMessage(
     {
@@ -955,10 +1046,13 @@ export async function sendMessage(
       parent_message_id: saved.parentId,
       reply_count: 0,
       last_reply_at: null,
+      delivered_at: receipts?.delivered_at ?? null,
+      read_at: receipts?.read_at ?? null,
     },
     author,
     sender.id,
     { status: delivery.status, signature: delivery.signature },
+    target.read_receipts !== false,
   );
   const thread = threadSummary(
     {
