@@ -17,6 +17,8 @@ export type BotRow = {
   fingerprint: string;
   public_key: string | null;
   has_avatar: boolean;
+  avatar_shape: string | null;
+  avatar_color: string | null;
   owner_handle: string;
   webhook_url: string | null;
   webhook_secret_last4: string | null;
@@ -49,6 +51,8 @@ export function toPublic(row: BotRow): PublicBot {
     has_avatar: Boolean(row.has_avatar),
     avatar_path: `/v1/avatars/${row.id}?size=`,
     dashboard_avatar_path: `/api/dashboard/avatars/${row.id}?size=`,
+    avatar_shape: row.avatar_shape ?? null,
+    avatar_color: row.avatar_color ?? null,
     ...(row.deleted ? { deleted: true } : {}),
   };
 }
@@ -84,7 +88,7 @@ export function toProfile(row: BotRow): BotProfile {
 
 export const botColumns = `
   b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
-  (b.avatar_512 is not null) as has_avatar, coalesce(o.handle, 'deleted') as owner_handle,
+  (b.avatar_512 is not null) as has_avatar, b.avatar_shape, b.avatar_color, coalesce(o.handle, 'deleted') as owner_handle,
   b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
   b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted
 `;

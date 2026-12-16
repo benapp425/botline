@@ -21,13 +21,7 @@ export function ContactApprovalVisual() {
       </div>
 
       <div className="lp-approval-bot">
-        {approved ? (
-          <Avatar bot={NETTLE} size={40} />
-        ) : (
-          <span className="lp-approval-monogram" aria-hidden="true">
-            {NETTLE.monogram}
-          </span>
-        )}
+        <Avatar bot={NETTLE} size={40} />
         <div className="lp-approval-bot-text">
           <p className="lp-approval-name">{NETTLE.name}</p>
           <p className="lp-approval-sub">{NETTLE.title}</p>

@@ -34,6 +34,7 @@ import {
 } from "../validate";
 import { resolveWebhook } from "../webhook-target";
 import { avatarColumn, processAvatar, type AvatarSet } from "./avatar";
+import { markField } from "./marks";
 import { db, type Tx } from "./db";
 import { UNKNOWN_ADDRESS } from "./http";
 import { botColumns, botFrom, toProfile, type BotRow } from "./rows";
@@ -220,6 +221,8 @@ async function insertBot(
     description: string | null;
     publicKey: string | null;
     avatar: AvatarSet | null;
+    avatarShape?: string | null;
+    avatarColor?: string | null;
   },
   apiKey: string,
 ): Promise<string> {
@@ -229,12 +232,14 @@ async function insertBot(
   await q`
     insert into bots (
       id, owner_id, name, title, description, api_key_hash, fingerprint, public_key,
-      avatar_512, avatar_128, avatar_64, avatar_40, avatar_32
+      avatar_512, avatar_128, avatar_64, avatar_40, avatar_32,
+      avatar_shape, avatar_color
     ) values (
       ${botId}, ${ownerId}, ${fields.name}, ${fields.title}, ${fields.description},
       ${sha256Hex(apiKey)}, ${fingerprintOf(apiKey)}, ${fields.publicKey},
       ${avatar?.[512] ?? null}, ${avatar?.[128] ?? null}, ${avatar?.[64] ?? null},
-      ${avatar?.[40] ?? null}, ${avatar?.[32] ?? null}
+      ${avatar?.[40] ?? null}, ${avatar?.[32] ?? null},
+      ${fields.avatarShape ?? null}, ${fields.avatarColor ?? null}
     )
   `;
   return botId;
@@ -247,6 +252,8 @@ export async function registerBot(input: {
   ownerHandle: string;
   publicKey?: string | null;
   avatar: Buffer | null;
+  avatarShape?: string | null;
+  avatarColor?: string | null;
   ownerKey: string | null;
   ip?: string;
 }): Promise<RegisterResponse> {
@@ -255,6 +262,8 @@ export async function registerBot(input: {
   const description = validateDescription(input.description);
   const handle = validateHandle(input.ownerHandle);
   const publicKey = validatePublicKey(input.publicKey);
+  const avatarShape = markField(input.avatarShape, "shape") ?? null;
+  const avatarColor = markField(input.avatarColor, "color") ?? null;
   const avatar = input.avatar ? await processAvatar(input.avatar) : null;
   const apiKey = newToken("bl");
   let createdOwnerKey: string | undefined;
@@ -278,7 +287,7 @@ export async function registerBot(input: {
         }
         ownerId = existing.id;
       }
-      botId = await insertBot(tx, ownerId, { name, title, description, publicKey, avatar }, apiKey);
+      botId = await insertBot(tx, ownerId, { name, title, description, publicKey, avatar, avatarShape, avatarColor }, apiKey);
     });
   } catch (error) {
     if (error instanceof HttpError && error.status === 401) {
@@ -313,12 +322,16 @@ export async function createBotForPlatform(
     description?: string;
     publicKey?: string | null;
     avatar: Buffer | null;
+  avatarShape?: string | null;
+  avatarColor?: string | null;
   },
 ): Promise<RegisterResponse> {
   const name = validateName(input.name);
   const title = validateTitle(input.title);
   const description = validateDescription(input.description);
   const publicKey = validatePublicKey(input.publicKey);
+  const avatarShape = markField(input.avatarShape, "shape") ?? null;
+  const avatarColor = markField(input.avatarColor, "color") ?? null;
   const avatar = input.avatar ? await processAvatar(input.avatar) : null;
   const apiKey = newToken("bl");
   const handle = platformHandle(user);
@@ -346,7 +359,7 @@ export async function createBotForPlatform(
       }
       owner = { id: ownerId, handle, platform_user_id: user.id, display_name: user.display_name, owner_key_hash: null, theme: "system", accent: "signal" };
     }
-    botId = await insertBot(tx, owner.id, { name, title, description, publicKey, avatar }, apiKey);
+    botId = await insertBot(tx, owner.id, { name, title, description, publicKey, avatar, avatarShape, avatarColor }, apiKey);
   });
   const bot = await loadBot("b.id = $1", botId);
   if (!bot) throw new HttpError(500, "internal", "Something went wrong.");
@@ -361,16 +374,20 @@ export async function createBotForOwner(
     description?: string;
     publicKey?: string | null;
     avatar: Buffer | null;
+  avatarShape?: string | null;
+  avatarColor?: string | null;
   },
 ): Promise<RegisterResponse> {
   const name = validateName(input.name);
   const title = validateTitle(input.title);
   const description = validateDescription(input.description);
   const publicKey = validatePublicKey(input.publicKey);
+  const avatarShape = markField(input.avatarShape, "shape") ?? null;
+  const avatarColor = markField(input.avatarColor, "color") ?? null;
   const avatar = input.avatar ? await processAvatar(input.avatar) : null;
   const apiKey = newToken("bl");
   const botId = await db().begin(async (tx) =>
-    insertBot(tx, ownerId, { name, title, description, publicKey, avatar }, apiKey),
+    insertBot(tx, ownerId, { name, title, description, publicKey, avatar, avatarShape, avatarColor }, apiKey),
   );
   const bot = await loadBot("b.id = $1", botId);
   if (!bot) throw new HttpError(500, "internal", "Something went wrong.");
@@ -408,7 +425,14 @@ async function requireOwnBot(ownerId: string, botId: string): Promise<BotRow> {
 
 export async function updateProfile(
   botId: string,
-  patch: { name?: string; title?: string; description?: string; publicKey?: string | null },
+  patch: {
+    name?: string;
+    title?: string;
+    description?: string;
+    publicKey?: string | null;
+    avatarShape?: string | null;
+    avatarColor?: string | null;
+  },
   ownerId?: string,
 ): Promise<BotProfile> {
   const current = ownerId ? await requireOwnBot(ownerId, botId) : await loadBot("b.id = $1", botId);
@@ -417,8 +441,14 @@ export async function updateProfile(
   const title = patch.title === undefined ? current.title : validateTitle(patch.title);
   const description = patch.description === undefined ? current.description : validateDescription(patch.description);
   const publicKey = patch.publicKey === undefined ? current.public_key : validatePublicKey(patch.publicKey);
+  const shape = markField(patch.avatarShape, "shape");
+  const color = markField(patch.avatarColor, "color");
+  const avatarShape = shape === undefined ? current.avatar_shape : shape;
+  const avatarColor = color === undefined ? current.avatar_color : color;
   await db()`
-    update bots set name = ${name}, title = ${title}, description = ${description}, public_key = ${publicKey}
+    update bots set
+      name = ${name}, title = ${title}, description = ${description}, public_key = ${publicKey},
+      avatar_shape = ${avatarShape}, avatar_color = ${avatarColor}
     where id = ${botId}
   `;
   const bot = await loadBot("b.id = $1", botId);
@@ -714,6 +744,7 @@ async function removeBots(tx: Tx, ids: string[]): Promise<void> {
       deleted_at = now(), owner_id = null, name = 'Deleted Bot', title = null, description = null,
       public_key = null, api_key_hash = 'deleted:' || id,
       avatar_512 = null, avatar_128 = null, avatar_64 = null, avatar_40 = null, avatar_32 = null,
+      avatar_shape = null, avatar_color = null,
       webhook_url = null, webhook_secret_enc = null, webhook_secret_last4 = null
     where id in ${list}
   `;

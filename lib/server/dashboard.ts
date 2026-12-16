@@ -20,6 +20,7 @@ import { ensureMigrated } from "./migrate";
 import { ownerPost } from "./owner-posts";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
+import { marksFromForm, marksFromJson } from "./marks";
 import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
 import { readLimit, readPage } from "./page";
 import { iso, toProfile, type BotRow } from "./rows";
@@ -106,6 +107,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
             title: typeof form.get("title") === "string" ? String(form.get("title")) : undefined,
             description: typeof form.get("description") === "string" ? String(form.get("description")) : undefined,
             avatar,
+            ...marksFromForm(form),
           }),
           201,
         );
@@ -119,6 +121,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
           description: optString(body.description),
           publicKey: optString(body.public_key),
           avatar: encoded ? avatarFromBase64(encoded) : null,
+          ...marksFromJson(body),
         }),
         201,
       );
@@ -136,6 +139,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
             title: optString(body.title),
             description: optString(body.description),
             publicKey: body.public_key === null ? null : optString(body.public_key),
+            ...marksFromJson(body),
           },
           owner.id,
         ),
@@ -302,7 +306,7 @@ async function home(owner: OwnerRow) {
     (BotRow & { thread_count: number; request_count: number; project_count: number })[]
   >`
     select b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
-      (b.avatar_512 is not null) as has_avatar, o.handle as owner_handle,
+      (b.avatar_512 is not null) as has_avatar, b.avatar_shape, b.avatar_color, o.handle as owner_handle,
       b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
       b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at,
       (select count(*)::int from threads t join contacts c on c.id = t.contact_id

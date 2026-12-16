@@ -75,7 +75,7 @@ async function latestApplied(sql: Query): Promise<boolean> {
   if (!sources.length) return true;
   try {
     // Every known migration must be recorded, not only the newest: branches can
-    // land out of number order (007 before 006), and a gap must still be applied.
+    // land out of number order (008 before 006 or 007), and a gap must still be applied.
     const rows = await sql`select id from schema_migrations`;
     const recorded = new Set(rows.map((row) => row.id));
     return sources.every((file) => recorded.has(file.id));
