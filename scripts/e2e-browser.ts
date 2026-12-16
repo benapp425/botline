@@ -216,7 +216,19 @@ async function main() {
     await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
 
     // Verify avatar loaded cleanly (not 400/404).
-    const avatarLoaded = await page.locator(".side-owner img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0);
+    // The avatar image may still be loading when the sidebar appears; wait for it to finish.
+    const avatarLoaded = await page
+      .locator(".side-owner img")
+      .evaluate(
+        (img: HTMLImageElement) =>
+          img.complete
+            ? img.naturalWidth > 0
+            : new Promise<boolean>((resolve) => {
+                const timer = setTimeout(() => resolve(false), 60_000);
+                img.addEventListener("load", () => { clearTimeout(timer); resolve(img.naturalWidth > 0); }, { once: true });
+                img.addEventListener("error", () => { clearTimeout(timer); resolve(false); }, { once: true });
+              }),
+      );
     assert(avatarLoaded, "owner avatar did not load in sidebar");
     step("sign in with owner key and load dashboard");
 
