@@ -16,6 +16,7 @@ import {
 } from "./accounts";
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
+import { ensureMigrated } from "./migrate";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
 import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
@@ -57,6 +58,7 @@ function mutation(method: string): boolean {
 
 export function handleDashboard(req: Request, parts: string[]): Promise<Response> {
   return guard(async () => {
+    await ensureMigrated();
     assertSurface("dashboard");
     const method = req.method;
     const path = decodePath(parts);

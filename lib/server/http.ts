@@ -4,6 +4,7 @@ import { COPY, NEXT_CURSOR_HEADER, REQUEST_ID_HEADER, type ErrorBody, type Error
 import { HttpError } from "../http-error";
 import { readPlatformUser, surface } from "../platform-auth";
 import { BODY_LIMITS, readBytes, readForm, readJson as readJsonCapped } from "./body";
+import { redactSecrets, startupErrorMessage } from "./errors";
 
 export function json(data: unknown, status = 200, extra?: Record<string, string>): Response {
   return new Response(JSON.stringify(data), {
@@ -26,17 +27,45 @@ export function readJson(req: Request, limit: number = BODY_LIMITS.json): Promis
 /** The address used when the caller's address is not known. Every such caller shares its rate-limit buckets. */
 export const UNKNOWN_ADDRESS = "local";
 
+/** Public origin of the published app. Applied when the host cannot store a literal env value. */
+export const HOSTED_PUBLIC_ORIGIN = "https://botline.apps.grok.bot";
+
+export function hostedApp(): boolean {
+  return (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
+}
+
 /**
- * The caller's address for rate limits. Without BOTLINE_TRUST_PROXY=1 the
- * forwarded header is ignored (a client could set it) and every caller is
- * UNKNOWN_ADDRESS. Shared buckets use short windows; see accounts.limitsFor.
+ * Grok Build sets CURSOR_APP_ID and does not take a literal for BOTLINE_PUBLIC_ORIGIN.
+ * Pin the published origin so dashboard writes must send that Origin.
+ */
+export function applyHostedOrigin(): void {
+  if (!hostedApp()) return;
+  if (process.env.BOTLINE_PUBLIC_ORIGIN?.trim()) return;
+  process.env.BOTLINE_PUBLIC_ORIGIN = HOSTED_PUBLIC_ORIGIN;
+}
+
+function firstIp(header: string | null): string | null {
+  const hop = header?.split(",")[0]?.trim() ?? "";
+  return isIP(hop) !== 0 ? hop : null;
+}
+
+/**
+ * The caller's address for rate limits.
+ * On Grok Build (CURSOR_APP_ID) and when BOTLINE_TRUST_PROXY=1, use the
+ * platform's client address: x-real-ip, then x-vercel-forwarded-for, then
+ * the first X-Forwarded-For hop. Otherwise the forwarded header is ignored
+ * and every caller is UNKNOWN_ADDRESS. Shared buckets use short windows;
+ * see accounts.limitsFor.
  */
 export function clientIp(req: Request): string {
-  if (process.env.BOTLINE_TRUST_PROXY === "1") {
-    const hop = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "";
-    if (isIP(hop) !== 0) return hop;
-  }
-  return UNKNOWN_ADDRESS;
+  applyHostedOrigin();
+  if (process.env.BOTLINE_TRUST_PROXY !== "1" && !hostedApp()) return UNKNOWN_ADDRESS;
+  return (
+    firstIp(req.headers.get("x-real-ip")) ??
+    firstIp(req.headers.get("x-vercel-forwarded-for")) ??
+    firstIp(req.headers.get("x-forwarded-for")) ??
+    UNKNOWN_ADDRESS
+  );
 }
 
 /** Path segments from the router. A malformed escape is a 400, not a 500. */
@@ -51,17 +80,25 @@ export function decodePath(parts: string[]): string[] {
 /**
  * Logs an unexpected error without request data. Postgres errors carry the
  * query, the parameters, and the conflicting key in other fields; only the
- * class, code, and message are printed.
+ * class, code, and message are printed. Connection strings are redacted.
  */
 export function logError(scope: string, error: unknown, requestId?: string): void {
   const tag = requestId ? ` ${requestId}` : "";
   if (error instanceof Error) {
     const code = (error as { code?: unknown }).code;
-    const frames = (error.stack ?? "").split("\n").slice(1, 6).join("\n");
-    console.error(`[botline] ${scope}${tag}: ${error.name}${typeof code === "string" ? ` ${code}` : ""}: ${error.message}\n${frames}`);
+    const frames = redactSecrets((error.stack ?? "").split("\n").slice(1, 6).join("\n"));
+    console.error(
+      `[botline] ${scope}${tag}: ${error.name}${typeof code === "string" ? ` ${code}` : ""}: ${redactSecrets(error.message)}\n${frames}`,
+    );
     return;
   }
   console.error(`[botline] ${scope}${tag}: non-error thrown`);
+}
+
+/** A thrown import or a handler that escaped `guard`. Always JSON, never the static HTML 500. */
+export function internalFailure(scope: string, error: unknown): Response {
+  logError(scope, error);
+  return errorResponse("internal", startupErrorMessage(error), 500);
 }
 
 export function newRequestId(): string {

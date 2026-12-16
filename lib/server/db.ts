@@ -2,12 +2,24 @@ import postgres from "postgres";
 
 let client: ReturnType<typeof postgres> | null = null;
 
+function databaseUrl(): string {
+  // Bracket access so the bundler does not inline a build-time empty value.
+  const url = process.env["DATABASE_URL"]?.trim() ?? "";
+  if (!url) throw new Error("DATABASE_URL is required.");
+  return url;
+}
+
 export function db() {
-  if (!process.env.DATABASE_URL) {
-    throw new Error("DATABASE_URL is required.");
-  }
   if (!client) {
-    client = postgres(process.env.DATABASE_URL, { max: 10, idle_timeout: 20, onnotice: () => undefined });
+    const url = databaseUrl();
+    const pooled = /pooler|pgbouncer/i.test(url);
+    client = postgres(url, {
+      max: 10,
+      idle_timeout: 20,
+      // Transaction poolers reject prepared statements.
+      prepare: !pooled,
+      onnotice: () => undefined,
+    });
   }
   return client;
 }

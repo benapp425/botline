@@ -88,11 +88,10 @@ export const SIGN_IN_LIMITS = { minute: 60, day: 600 } as const;
 export const REGISTER_LIMITS = { minute: 30, day: 200 } as const;
 
 /**
- * Limits for an address bucket. When the address is unknown (no
- * BOTLINE_TRUST_PROXY), every caller shares one bucket, so only the
- * per-minute limit applies: a flood locks that bucket for the rest of the
- * minute, never for the day. Brute force stays capped at `minute` guesses a
- * minute across all callers.
+ * Limits for an address bucket. An unknown address shares one bucket, so
+ * only the per-minute limit applies: a flood locks that bucket for the rest
+ * of the minute, never for the day. A real client address, from the hosted
+ * proxy or BOTLINE_TRUST_PROXY, gets the minute and day limits.
  */
 export function limitsFor(ip: string, limits: Limits): Limits {
   return ip === UNKNOWN_ADDRESS ? { minute: limits.minute } : limits;
@@ -185,6 +184,26 @@ export async function ownerByPlatform(platformUserId: string): Promise<OwnerRow 
   return row ?? null;
 }
 
+/** Non-deleted bots one owner may register. Invalid values fall back to 25. */
+export function maxBotsPerOwner(): number {
+  const raw = process.env.BOTLINE_MAX_BOTS_PER_OWNER?.trim() ?? "";
+  if (!raw) return 25;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) return 25;
+  return parsed;
+}
+
+async function assertOwnerBotCap(q: Q, ownerId: string) {
+  await q`select id from owners where id = ${ownerId} for update`;
+  const [row] = await q<{ n: number }[]>`
+    select count(*)::int as n from bots where owner_id = ${ownerId} and deleted_at is null
+  `;
+  const cap = maxBotsPerOwner();
+  if (Number(row?.n ?? 0) >= cap) {
+    throw new HttpError(409, "conflict", `An owner can have at most ${cap} bots.`);
+  }
+}
+
 async function insertBot(
   q: Q,
   ownerId: string,
@@ -197,6 +216,7 @@ async function insertBot(
   },
   apiKey: string,
 ): Promise<string> {
+  await assertOwnerBotCap(q, ownerId);
   const botId = newId("bot");
   const avatar = fields.avatar;
   await q`
@@ -342,7 +362,9 @@ export async function createBotForOwner(
   const publicKey = validatePublicKey(input.publicKey);
   const avatar = input.avatar ? await processAvatar(input.avatar) : null;
   const apiKey = newToken("bl");
-  const botId = await insertBot(db(), ownerId, { name, title, description, publicKey, avatar }, apiKey);
+  const botId = await db().begin(async (tx) =>
+    insertBot(tx, ownerId, { name, title, description, publicKey, avatar }, apiKey),
+  );
   const bot = await loadBot("b.id = $1", botId);
   if (!bot) throw new HttpError(500, "internal", "Something went wrong.");
   return { bot: toProfile(bot), api_key: apiKey };

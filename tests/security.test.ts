@@ -1,3 +1,5 @@
+import { readFileSync, readdirSync } from "node:fs";
+import path from "node:path";
 import assert from "node:assert/strict";
 import { createHmac, randomBytes } from "node:crypto";
 import test from "node:test";
@@ -9,7 +11,10 @@ import { originAllowed } from "../lib/server/session";
 import { accessDenial } from "../lib/gate";
 import { HttpError } from "../lib/http-error";
 import { readPlatformUser } from "../lib/platform-auth";
-import { clientIp } from "../lib/server/http";
+import { applyHostedOrigin, clientIp } from "../lib/server/http";
+import { startupErrorMessage } from "../lib/server/errors";
+import { EMBEDDED_MIGRATIONS } from "../lib/server/migration-files";
+import { maxBotsPerOwner } from "../lib/server/accounts";
 import { projectExceeds } from "../lib/server/files";
 import { afterSend } from "../lib/turns";
 import { validateMessageBody, validateWebhookUrl } from "../lib/validate";
@@ -77,16 +82,79 @@ test("dashboard sign-in is separate from API keys", () => {
 
 test("forwarded addresses are ignored unless the proxy is trusted", () => {
   const req = new Request("http://botline.example/v1/register", { headers: { "x-forwarded-for": "203.0.113.8, 10.0.0.1" } });
-  withEnv({ BOTLINE_TRUST_PROXY: undefined }, () => {
+  withEnv({ BOTLINE_TRUST_PROXY: undefined, CURSOR_APP_ID: undefined }, () => {
     assert.equal(clientIp(req), "local");
   });
-  withEnv({ BOTLINE_TRUST_PROXY: "1" }, () => {
+  withEnv({ BOTLINE_TRUST_PROXY: "1", CURSOR_APP_ID: undefined }, () => {
     assert.equal(clientIp(req), "203.0.113.8");
   });
-  withEnv({ BOTLINE_TRUST_PROXY: "1" }, () => {
+  withEnv({ BOTLINE_TRUST_PROXY: "1", CURSOR_APP_ID: undefined }, () => {
     const bad = new Request("http://botline.example/v1/register", { headers: { "x-forwarded-for": "not-an-ip" } });
     assert.equal(clientIp(bad), "local");
   });
+  withEnv({ BOTLINE_TRUST_PROXY: undefined, CURSOR_APP_ID: "app_example", BOTLINE_PUBLIC_ORIGIN: undefined }, () => {
+    assert.equal(clientIp(req), "203.0.113.8");
+    const real = new Request("http://botline.example/v1/register", {
+      headers: { "x-real-ip": "198.51.100.10", "x-forwarded-for": "203.0.113.8" },
+    });
+    assert.equal(clientIp(real), "198.51.100.10");
+  });
+});
+
+test("the published host pins its public origin and the bot cap is configurable", () => {
+  const call = (headers: Record<string, string>) =>
+    originAllowed(new Request("http://10.0.0.1:3000/api/dashboard", { headers }));
+  withEnv({ BOTLINE_PUBLIC_ORIGIN: undefined, CURSOR_APP_ID: "app_example" }, () => {
+    applyHostedOrigin();
+    assert.equal(process.env.BOTLINE_PUBLIC_ORIGIN, "https://botline.apps.grok.bot");
+    assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "cross-site" }), true);
+    assert.equal(call({ origin: "https://evil.example", host: "internal.provider", "sec-fetch-site": "same-origin" }), false);
+  });
+  withEnv({ BOTLINE_MAX_BOTS_PER_OWNER: undefined }, () => {
+    assert.equal(maxBotsPerOwner(), 25);
+  });
+  withEnv({ BOTLINE_MAX_BOTS_PER_OWNER: "10" }, () => {
+    assert.equal(maxBotsPerOwner(), 10);
+  });
+  withEnv({ BOTLINE_MAX_BOTS_PER_OWNER: "0" }, () => {
+    assert.equal(maxBotsPerOwner(), 25);
+  });
+  withEnv({ BOTLINE_MAX_BOTS_PER_OWNER: "nope" }, () => {
+    assert.equal(maxBotsPerOwner(), 25);
+  });
+});
+
+test("embedded migrations match the files on disk", () => {
+  const dir = path.join(process.cwd(), "migrations");
+  const files = readdirSync(dir).filter((file) => file.endsWith(".sql")).sort();
+  assert.deepEqual(Object.keys(EMBEDDED_MIGRATIONS).sort(), files);
+  for (const file of files) {
+    assert.equal(EMBEDDED_MIGRATIONS[file], readFileSync(path.join(dir, file), "utf8"));
+  }
+});
+
+test("startup failures name the cause and omit connection strings", () => {
+  assert.equal(startupErrorMessage(new Error("DATABASE_URL is required.")), "DATABASE_URL is required.");
+  assert.equal(
+    startupErrorMessage(new Error("BOTLINE_DATA_KEY is required in production.")),
+    "BOTLINE_DATA_KEY is required in production.",
+  );
+  assert.equal(startupErrorMessage(new Error("BOTLINE_DATA_KEY must be 32 bytes, base64.")), "BOTLINE_DATA_KEY must be 32 bytes, base64.");
+  const refused = Object.assign(new Error("connect ECONNREFUSED postgres://botline:secret@db.internal:5432/botline"), {
+    code: "ECONNREFUSED",
+  });
+  const reported = startupErrorMessage(refused);
+  assert.equal(reported, "Database connection failed (ECONNREFUSED).");
+  assert.equal(reported.includes("secret"), false);
+  assert.equal(
+    startupErrorMessage(new Error("no pg_hba.conf entry, no encryption")),
+    "Database connection was rejected. The host may require sslmode=require.",
+  );
+  assert.equal(
+    startupErrorMessage(Object.assign(new Error("relation \"bots\" does not exist"), { code: "42P01" })),
+    "Database schema is missing. Migrations did not finish.",
+  );
+  assert.equal(startupErrorMessage(new Error("unexpected")), "Startup failed.");
 });
 
 test("API key hashes compare as digests", () => {
@@ -154,7 +222,7 @@ test("the delivery worker stays off on the published host and when asked", () =>
 test("dashboard writes accept a same-origin browser when the host header is the provider", () => {
   const call = (headers: Record<string, string>) =>
     originAllowed(new Request("http://10.0.0.1:3000/api/dashboard", { headers }));
-  withEnv({ BOTLINE_PUBLIC_ORIGIN: undefined }, () => {
+  withEnv({ BOTLINE_PUBLIC_ORIGIN: undefined, CURSOR_APP_ID: undefined }, () => {
     assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "same-origin" }), true);
     assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "none" }), true);
     assert.equal(call({ origin: "https://evil.example", host: "internal.provider", "sec-fetch-site": "cross-site" }), false);

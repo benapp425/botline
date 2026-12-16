@@ -18,7 +18,8 @@ import {
   viewerForBot,
 } from "./accounts";
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
-import { db } from "./db";
+import { assertReady } from "./boot";
+import { ensureMigrated } from "./migrate";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import {
   diffVersions,
@@ -95,9 +96,10 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     const path = decodePath(parts);
     const params = new URL(req.url).searchParams;
     if (method === "GET" && path.length === 1 && path[0] === "health") {
-      await db()`select 1 as ok`;
+      await assertReady();
       return json({ ok: true });
     }
+    await ensureMigrated();
     if (method === "POST" && path.length === 1 && path[0] === "register") {
       await rateLimit(`register:${clientIp(req)}`, limitsFor(clientIp(req), REGISTER_LIMITS));
       const type = req.headers.get("content-type") ?? "";

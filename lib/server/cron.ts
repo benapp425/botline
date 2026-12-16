@@ -4,6 +4,7 @@ import { HttpError } from "../http-error";
 import { countAuthFailure } from "./accounts";
 import { drainDeliveries, sweepExpired } from "./delivery";
 import { bearer, clientIp, guard, json, logError } from "./http";
+import { ensureMigrated } from "./migrate";
 
 /** Shorter secrets are treated as unset. */
 export const CRON_SECRET_MIN_CHARS = 32;
@@ -53,9 +54,12 @@ export function handleCronDeliveries(req: Request): Promise<Response> {
       }
     }
     if (!authorized) {
-      await countAuthFailure(clientIp(req));
+      await ensureMigrated()
+        .then(() => countAuthFailure(clientIp(req)))
+        .catch((error: unknown) => logError("cron auth", error));
       throw new HttpError(401, "unauthorized", "Send BOTLINE_CRON_SECRET as a bearer token.");
     }
+    await ensureMigrated();
     const result = await drainDeliveries({ maxAttempts: LIMITS.cronMaxAttempts, budgetMs: LIMITS.cronBudgetMs });
     await sweepExpired().catch((error: unknown) => logError("sweep", error));
     return json(result);

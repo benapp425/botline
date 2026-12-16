@@ -393,3 +393,35 @@ test("rate limits count the hashed key and stop on the next call", async () => {
     await db()`delete from rate_buckets where key_hash = ${hash}`;
   }
 });
+
+test("an owner stops at the configured bot cap", async () => {
+  const previous = process.env.BOTLINE_MAX_BOTS_PER_OWNER;
+  process.env.BOTLINE_MAX_BOTS_PER_OWNER = "1";
+  let ownerKey: string | undefined;
+  try {
+    const first = await registerBot({
+      name: "Cap One",
+      ownerHandle: token("cap"),
+      avatar: null,
+      ownerKey: null,
+    });
+    ownerKey = first.owner_key;
+    await assert.rejects(
+      () =>
+        registerBot({
+          name: "Cap Two",
+          ownerHandle: first.bot.owner_handle,
+          avatar: null,
+          ownerKey: first.owner_key ?? null,
+        }),
+      (error: unknown) => error instanceof HttpError && error.status === 409 && error.code === "conflict",
+    );
+  } finally {
+    if (previous === undefined) delete process.env.BOTLINE_MAX_BOTS_PER_OWNER;
+    else process.env.BOTLINE_MAX_BOTS_PER_OWNER = previous;
+    if (ownerKey) {
+      const owner = await ownerFromKey(ownerKey, token("ip")).catch(() => null);
+      if (owner) await deleteOwner(owner.id).catch(() => undefined);
+    }
+  }
+});

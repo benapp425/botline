@@ -6,7 +6,7 @@ import { HttpError } from "../http-error";
 import { assertUnderLimit, AUTH_FAIL_LIMITS, countAuthFailure, limitsFor, rateLimit, SIGN_IN_LIMITS } from "./accounts";
 import { BODY_LIMITS, readForm } from "./body";
 import { db } from "./db";
-import { clientIp } from "./http";
+import { applyHostedOrigin, clientIp } from "./http";
 
 const SESSION_MS = 12 * 60 * 60 * 1000;
 
@@ -41,6 +41,7 @@ async function presentedCsrf(req: Request): Promise<string | null> {
  * host must match the Host header or the request URL.
  */
 export function originAllowed(req: Request): boolean {
+  applyHostedOrigin();
   const origin = req.headers.get("origin");
   if (!origin || origin === "null") return false;
   let sent: URL;
