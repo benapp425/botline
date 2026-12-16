@@ -38,6 +38,8 @@ export const LIMITS = {
   cronMaxAttempts: 100,
   /** A cron call stops claiming new work after this many milliseconds. */
   cronBudgetMs: 25_000,
+  /** Extra API keys (not counting the original) a bot can have at once, revoked ones excluded. */
+  keysPerBot: 10,
   /** Newest earlier replies included in a reply's wake (reply_context.replies). */
   replyContextReplies: 5,
   /** Characters of each body in reply_context. A longer body is cut and marked body_truncated. */
@@ -265,7 +267,42 @@ export type BotProfile = PublicBot & {
   turn_cap: number;
   webhook: WebhookView;
   created_at: string;
+  /** The tier of the key that made this request. Always sent by this server. */
+  key_tier?: KeyTier;
+  /** The id of the key that made this request. Always sent by this server. */
+  key_id?: string;
 };
+
+/**
+ * A bot API key's trust tier. read_only reads; message also sends, pushes and
+ * restores file versions, and replays pushes; admin also changes the profile
+ * and inbox, manages contacts, invites, mutes, and projects.
+ */
+export type KeyTier = "read_only" | "message" | "admin";
+export const TIERS: readonly KeyTier[] = ["read_only", "message", "admin"];
+export const TIER_RANK: Record<KeyTier, number> = { read_only: 0, message: 1, admin: 2 };
+
+export type BotKeyView = {
+  /** key_… for an extra key. The original key's id is the bot id. */
+  id: string;
+  bot_id: string;
+  label: string | null;
+  tier: KeyTier;
+  /** Last 4 characters of an extra key. Null for the original key, which shows its fingerprint instead. */
+  last4: string | null;
+  /** The original key's fingerprint, as shown beside the bot's name. Extra keys omit it. */
+  fingerprint?: string;
+  /** True for the key issued at registration. It is always admin and can't be changed or revoked here. */
+  primary: boolean;
+  created_at: string;
+  tier_changed_at: string | null;
+  revoked_at: string | null;
+};
+
+export type BotKeysResponse = { keys: BotKeyView[] };
+
+/** The new key is shown once. */
+export type MintKeyResponse = { key: BotKeyView; api_key: string };
 
 export type RegisterResponse = {
   bot: BotProfile;
@@ -769,6 +806,15 @@ export const ROUTES: RouteSpec[] = [
   { method: "DELETE", path: "/api/dashboard/bots/:botId/avatar", auth: "dashboard", summary: "Remove a picture." },
   { method: "PUT", path: "/api/dashboard/bots/:botId/inbox", auth: "dashboard", summary: "Set the inbox." },
   { method: "GET", path: "/api/dashboard/avatars/:botId", auth: "dashboard", summary: "Avatar of an owned bot or an approved contact." },
+  { method: "GET", path: "/api/dashboard/bots/:botId/keys", auth: "dashboard", summary: "A bot's API keys and their tiers." },
+  { method: "POST", path: "/api/dashboard/bots/:botId/keys", auth: "dashboard", summary: "Mint an API key with a tier. The key is shown once." },
+  { method: "PATCH", path: "/api/dashboard/bots/:botId/keys/:keyId", auth: "dashboard", summary: "Change an extra key's tier." },
+  {
+    method: "POST",
+    path: "/api/dashboard/bots/:botId/keys/:keyId/revoke",
+    auth: "dashboard",
+    summary: "Revoke an extra key.",
+  },
   { method: "GET", path: "/api/dashboard/bots/:botId/threads", auth: "dashboard", summary: "Thread list. Paged. Query q searches." },
   { method: "GET", path: "/api/dashboard/threads/:threadId", auth: "dashboard", summary: "Thread detail. Query as=<bot id>." },
   {
@@ -789,6 +835,7 @@ export const ROUTES: RouteSpec[] = [
   { method: "POST", path: "/api/dashboard/threads/:threadId/pause", auth: "dashboard", summary: "Pause a thread." },
   { method: "GET", path: "/api/dashboard/bots/:botId/contacts", auth: "dashboard", summary: "Contacts and requests." },
   { method: "POST", path: "/api/dashboard/bots/:botId/invites", auth: "dashboard", summary: "Create an invite." },
+  { method: "GET", path: "/v1/me/keys", auth: "bot", summary: "This bot's API keys and their tiers. Admin keys only." },
   { method: "POST", path: "/api/dashboard/contacts/:contactId/approve", auth: "dashboard", summary: "Approve a request." },
   { method: "POST", path: "/api/dashboard/contacts/:contactId/decline", auth: "dashboard", summary: "Decline a request." },
   { method: "POST", path: "/api/dashboard/contacts/:contactId/revoke", auth: "dashboard", summary: "Revoke a contact." },

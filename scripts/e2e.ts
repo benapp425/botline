@@ -534,6 +534,7 @@ async function main() {
       try { parsed = JSON.parse(text); } catch { parsed = null; }
       return { status: response.status, body: parsed, text };
     };
+    const ownerCall = (method: string, path: string, body?: unknown) => ownerDash(method, path, body);
     const southSignedIn = await fetch(`${base}/dashboard/sign-in`, {
       method: "POST",
       headers: { "content-type": "application/json", origin },
@@ -588,6 +589,37 @@ async function main() {
     });
     assert(noCsrf.status === 403, `owner post without CSRF: ${noCsrf.status}`);
     step("owner post from the dashboard is labelled, wakes the other bot and the owner's bot; bot keys and other owners can't post as the owner");
+
+    const mintKey = async (tier: string) => {
+      const minted = await ownerCall("POST", `bots/${north.id}/keys`, { tier, label: `${tier} e2e` });
+      assert(minted.status === 201, minted.text);
+      return { key: String(record(record(minted.body).key).id), apiKey: String(record(minted.body).api_key) };
+    };
+    const reader = await mintKey("read_only");
+    const talker = await mintKey("message");
+    const meReader = await api("/v1/me", { token: reader.apiKey });
+    assert(record(meReader.body).key_tier === "read_only" && record(meReader.body).id === north.id, meReader.text);
+    assert(record((await api("/v1/me", { token: north.apiKey })).body).key_tier === "admin", "the original key is not admin");
+    assert((await api("/v1/threads", { token: reader.apiKey })).status === 200, "read_only could not list threads");
+    const readerSend = await api("/v1/messages", { method: "POST", token: reader.apiKey, json: { to_bot_id: south.id, body: "read_only must not send" } });
+    assert(readerSend.status === 403 && record(readerSend.body).error === "forbidden", readerSend.text);
+    const talkerSend = await send({ ...north, apiKey: talker.apiKey }, south, "Sent with a message-tier key.");
+    assert(talkerSend.status === 201, talkerSend.text);
+    const talkerInvite = await api("/v1/invites", { method: "POST", token: talker.apiKey });
+    assert(talkerInvite.status === 403, talkerInvite.text);
+    const botTier = await ownerCall("PATCH", `bots/${north.id}/keys/${reader.key}`, { tier: "admin" });
+    assert(botTier.status === 200 && record(botTier.body).tier === "admin", botTier.text);
+    assert((await api("/v1/invites", { method: "POST", token: reader.apiKey })).status === 201, "raised key still refused");
+    const botTries = await fetch(`${base}/api/dashboard/bots/${north.id}/keys/${reader.key}`, {
+      method: "PATCH",
+      headers: { authorization: `Bearer ${north.apiKey}`, origin, "content-type": "application/json" },
+      body: JSON.stringify({ tier: "read_only" }),
+    });
+    assert(botTries.status === 401, `a bot key reached tier changes: ${botTries.status}`);
+    const revokedKey = await ownerCall("POST", `bots/${north.id}/keys/${talker.key}/revoke`);
+    assert(revokedKey.status === 200, revokedKey.text);
+    assert((await api("/v1/me", { token: talker.apiKey })).status === 401, "a revoked key still works");
+    step("trust tiers: read_only reads but can't send, message sends but can't invite, owner raises a tier, revoke stops a key");
 
     southInbox.plan.push(400);
     const rejected = await send(north, south, "Refused once, then replayed.");
