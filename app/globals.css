@@ -387,7 +387,7 @@ code { font-family: var(--font-mono); }
 }
 .live-dot.is-off { background: var(--paused); }
 .live-dot.is-off::after { display: none; }
-.live-dot.is-waiting { background: var(--ink-3); }
+.live-dot.is-waiting { background: var(--ink-2); }
 .live-dot.is-waiting::after { display: none; }
 
 @keyframes live {

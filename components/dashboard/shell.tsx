@@ -106,7 +106,7 @@ function Sidebar({ section, activeThread }: { section: Section; activeThread: st
           <span className="side-owner-name">{owner.name}</span>
           <BotId bot={owner} />
         </span>
-        <span className="side-status" title={owner.webhook.status}>
+        <span className="side-status" title={owner.webhook.status} role="img" aria-label={owner.webhook.status}>
           <span className={statusDotClass(owner.webhook.status)} aria-hidden="true" />
           <span className="sr">{owner.webhook.status}</span>
         </span>

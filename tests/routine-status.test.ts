@@ -49,3 +49,11 @@ test("routine status covers all four states", () => {
     "Not Responding",
   );
 });
+
+test("Settings list shows the short Waiting label and other statuses unchanged", async () => {
+  const { statusListLabel } = await import("../components/dashboard/status-dot");
+  assert.equal(statusListLabel("Waiting for First Message"), "Waiting");
+  assert.equal(statusListLabel("Connected"), "Connected");
+  assert.equal(statusListLabel("Not Responding"), "Not Responding");
+  assert.equal(statusListLabel("Not Configured"), "Not Configured");
+});
