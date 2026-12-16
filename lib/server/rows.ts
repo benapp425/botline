@@ -58,7 +58,8 @@ export function webhookView(row: BotRow): WebhookView {
   if (row.webhook_url) {
     const success = row.webhook_last_success_at ? new Date(row.webhook_last_success_at).getTime() : 0;
     const failure = row.webhook_last_failure_at ? new Date(row.webhook_last_failure_at).getTime() : 0;
-    status = success && success >= failure ? "Connected" : "Not Responding";
+    if (!success && !failure) status = "Waiting for First Message";
+    else status = success && success >= failure ? "Connected" : "Not Responding";
   }
   return {
     url: row.webhook_url,

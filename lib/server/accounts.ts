@@ -492,13 +492,30 @@ export async function avatarBytes(botId: string, size: AvatarSize, viewer: Avata
 
 export { avatarColumn };
 
+/** Message for a webhook target that failed to resolve. */
+function webhookResolutionMessage(error: unknown): string {
+  const code = error instanceof Error ? String((error as { code?: unknown }).code ?? "") : "";
+  const message = error instanceof Error ? error.message : "";
+  if (message === "Webhook DNS lookup failed." || code === "ENOTFOUND" || code === "EAI_AGAIN") {
+    return "Webhook URL host could not be found. Check the host name and try again.";
+  }
+  return "Webhook URL could not be checked. Check the URL and try again.";
+}
+
 export async function setInbox(
   botId: string,
   input: { url: string; senderSecret: string; authMode?: string; signatureHeader?: string },
   ownerId?: string,
 ): Promise<BotProfile & { sender_secret?: string; backlog_queued?: number }> {
   if (ownerId) await requireOwnBot(ownerId, botId);
-  const url = (await resolveWebhook(input.url)).href;
+  let url: string;
+  try {
+    url = (await resolveWebhook(input.url)).href;
+  } catch (error) {
+    // A target that can't be resolved is the caller's input, not a server fault.
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(400, "validation", webhookResolutionMessage(error));
+  }
   const authMode: WebhookAuthMode = validateAuthMode(input.authMode);
   let senderSecret = input.senderSecret;
   let generated = false;

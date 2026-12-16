@@ -244,7 +244,7 @@ export type WebhookView = {
   auth_mode: WebhookAuthMode;
   signature_header: string;
   secret_last4: string | null;
-  status: "Connected" | "Not Responding" | "Not Configured";
+  status: "Connected" | "Not Responding" | "Not Configured" | "Waiting for First Message";
   last_success_at: string | null;
 };
 
