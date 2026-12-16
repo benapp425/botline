@@ -1857,7 +1857,10 @@ code.inline.anywhere { overflow-wrap: anywhere; }
     grid-template-columns: var(--side-w) var(--list-w) minmax(0, 1fr) var(--info-w);
     transition: grid-template-columns var(--motion) var(--ease);
   }
-  .shell[data-info="open"][data-route="thread"] { --side-w: 64px; --info-w: 320px; }
+  .shell { --side-pane-w: 320px; }
+  /* Files needs room for a preview: 360 at 1100, 400 from 1440. The width eases with the column. */
+  .shell[data-side="files"] { --side-pane-w: 360px; }
+  .shell[data-info="open"][data-route="thread"] { --side-w: 64px; --info-w: var(--side-pane-w); }
   /* A file or diff takes the list column too: content 1fr, history 280. Back returns to the project. */
   .shell[data-route="file"], .shell[data-route="diff"] { --list-w: 0px; }
   .shell[data-route="file"] .list, .shell[data-route="diff"] .list { visibility: hidden; box-shadow: none; }
@@ -1866,8 +1869,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   [data-theme="dark"] .sidebar { background: #0e0e0d; }
   .list { box-shadow: inset -1px 0 0 var(--hair); }
   .info { box-shadow: inset 1px 0 0 var(--hair); overflow-x: hidden; }
-  .info-inner { width: 320px; transform: translateX(24px); opacity: 0; transition: transform var(--motion) var(--ease), opacity var(--motion) var(--ease); }
-  .shell[data-info="open"] .info-inner { transform: none; opacity: 1; }
+  .info-inner { width: var(--side-pane-w); }
   .row[data-default="true"] { background: var(--selected); }
   .row[data-default="true"]::after, .rows > li:has(+ li > .row[data-default="true"]) > .row::after { opacity: 0; }
   .back { display: none; }
@@ -2066,7 +2068,6 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .msg-new, .avatar img, .avatar-fallback, .sheet-backdrop, .sheet, .sheet.alert, .reveal, .menu, .verified .sig { animation: fade-only 100ms linear both !important; }
   .btn:active:not(:disabled), .send:not(:disabled):active { transform: none; }
   .shell { transition: none !important; }
-  .info-inner { transform: none !important; transition: opacity 100ms linear !important; }
   .head-name .icon { transition: none; }
   .pane-inner[data-step] { animation: fade-only 100ms linear !important; }
   ::view-transition-group(*) { animation: none !important; }
@@ -2427,3 +2428,204 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 /* The auth screens draw a centre line; the lockup sits on paper with its clear space so the line stops at it. */
 .auth-form > .wordmark-link { background: var(--paper); padding: 10px; margin: -10px; }
+
+/* ==========================================================================
+   Thread Files: the side pane's second view, beside Info. Files shared in the
+   thread, newest first; a file opens in place with preview, history, changes,
+   and the messages that shared it.
+   ========================================================================== */
+
+@media (min-width: 1440px) {
+  .shell[data-side="files"] { --side-pane-w: 400px; }
+}
+
+/*
+ * Opening and closing the side pane, Files and Info alike. The pane is opaque
+ * on every frame; only its content moves, 24 px in from the right with a fade,
+ * 240 ms ease-out in and 180 ms ease-in out. The shell carries data-closing
+ * while it closes, with the content still in the pane. At 1280 the column
+ * eases with it and the content is pinned to the column's right edge, so it
+ * moves 24 px rather than riding the column's edge across the screen. At 390
+ * the pane covers the thread from the first frame and the thread stays put.
+ */
+:root { --side-in: 240ms; --side-out: 180ms; --ease-in: cubic-bezier(0.4, 0, 1, 1); }
+.info-inner { transform: translateX(24px); opacity: 0; transition: transform var(--side-out) var(--ease-in), opacity var(--side-out) var(--ease-in); }
+.shell[data-info="open"] .info-inner { transform: none; opacity: 1; transition-duration: var(--side-in); transition-timing-function: var(--ease); }
+@media (min-width: 1100px) {
+  .info { display: flex; justify-content: flex-end; align-items: flex-start; }
+  .info-inner { flex: none; }
+  .shell[data-closing="true"] { transition-duration: var(--side-out); transition-timing-function: var(--ease-in); }
+}
+@media (max-width: 1099px) {
+  .shell[data-pane] .pane.info { transition: none; }
+  .shell[data-pane="info"] .detail { transform: none; filter: none; }
+  /* Closing, the pane stays over the thread, opaque, while its content fades out. */
+  .shell[data-closing="true"]:not([data-pane="info"]) .pane.info { animation: side-hold var(--side-out) linear; }
+}
+@keyframes side-hold { from, to { visibility: visible; transform: none; } }
+.side-view { min-height: 100%; display: flex; flex-direction: column; }
+.side-view > * { flex: 1 0 auto; }
+.side-view[data-swap="true"] { animation: side-swap var(--motion) var(--ease); }
+@keyframes side-swap { from { opacity: 0; transform: translateX(12px); } to { opacity: 1; transform: none; } }
+
+.tf { display: flex; flex-direction: column; min-height: 100%; overflow-x: clip; }
+.tf-view { flex: 1 0 auto; display: flex; flex-direction: column; min-width: 0; }
+.tf-view[data-dir="forward"] { animation: tf-forward var(--motion) var(--ease); }
+.tf-view[data-dir="back"] { animation: tf-back var(--motion) var(--ease); }
+@keyframes tf-forward { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
+@keyframes tf-back { from { opacity: 0; transform: translateX(-24px); } to { opacity: 1; transform: none; } }
+.tf-detail { display: flex; flex-direction: column; min-width: 0; padding-bottom: 32px; }
+
+/* Paths, labels and file names may hold hyphens; body's tabular-nums draws Inter's hyphen wide. */
+.tf .row-name, .tf-path, .tf .pane-title, .tf-intro, .tf-project, .tf-share-sub, .tf-binary-title, .tf .empty h2, .tf .empty p { font-variant-numeric: normal; }
+
+.tf-intro { padding: 2px 18px 2px; color: var(--ink-2); font-size: 13px; line-height: 18px; }
+/* A 36 px tile by file type, centred on the two text lines. */
+/* Every row is 67 px at least, whatever its tile or trail; the content sits centred in it. */
+.tf-rows .row { grid-template-columns: 36px minmax(0, 1fr); min-height: 67px; align-content: center; }
+.tf-rows .row-name { font-weight: 500; font-size: 14px; }
+.tf-rows .row::after { left: 58px; }
+.tf-tile { position: relative; align-self: center; width: 36px; height: 36px; border-radius: 9px; color: var(--ink-2); overflow: hidden; }
+.tf-tile[data-kind="pdf"] > .icon { transform: translateY(-3px); }
+.tf-tile-tag {
+  position: absolute;
+  left: 50%;
+  bottom: 4px;
+  transform: translateX(-50%);
+  padding: 0 3px;
+  border-radius: 3px;
+  background: var(--ink-2);
+  color: var(--paper);
+  font-size: 8px;
+  font-weight: 700;
+  line-height: 11px;
+  letter-spacing: 0.02em;
+}
+.tf-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; border-radius: inherit; }
+.tf-thumb::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inset 0 0 0 1px var(--hair); pointer-events: none; }
+.tf-meta { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
+.tf-meta .tf-by { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tf-version { font-size: 12.5px; color: var(--ink-2); }
+.tf-gone, .tf-count { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+.tf-rows .row-trail .untrusted { font-size: 12px; }
+/* The trails keep their lines' heights (20 and 19 px), so Untrusted or a count never makes a row taller or shifts a line. */
+.tf-rows .row-trail { line-height: 19px; }
+.tf-rows .tf-when { line-height: 20px; }
+/* Beside the time, the count takes the time's size, so the two share a baseline. */
+.tf-rows .tf-when .tf-count { font-size: 13px; }
+
+.tf-head { display: grid; gap: 2px; padding: 6px 20px 14px; }
+.tf-path { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+/* The side pane's headings take focus in code (tabindex -1) to name the view; they are not controls, so no ring. */
+.pane.info [data-pane-title]:focus, .pane.info [data-pane-title]:focus-visible { outline: none; }
+.tf-project { color: var(--ink-2); font-size: 13px; line-height: 18px; }
+.tf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 12px; }
+.tf-content { padding: 0 12px; min-width: 0; }
+.tf-content .diff { padding: 0; }
+.tf-content .state-view, .tf-content .empty { min-height: 0; }
+.tf-content .empty { padding: 32px 12px 40px; }
+.tf-content .skel-doc { padding: 0; grid-template-columns: minmax(0, 1fr); }
+.tf-content .skel-history { display: none; }
+.tf-gone-state .empty { padding: 24px 20px 8px; }
+
+.tf-doc-head { flex-wrap: wrap; row-gap: 2px; min-height: 44px; padding: 8px 12px; }
+.tf-doc-head .byline { min-width: 0; }
+.tf-doc-author { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-doc-when { display: inline-flex; gap: 12px; color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+.tf-code { max-height: none; }
+.tf-code .doc-line { grid-template-columns: 40px minmax(0, 1fr); }
+.tf-code .doc-num { padding-right: 12px; }
+.tf-code:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
+.tf-image-wrap { display: grid; place-items: center; min-height: 120px; padding: 12px; background: var(--well); }
+.tf-image { display: block; max-width: 100%; max-height: 60vh; height: auto; border-radius: 6px; image-rendering: auto; }
+.tf-pdf-wrap { display: grid; }
+.tf-pdf { display: block; width: 100%; height: 60vh; min-height: 360px; border: 0; background: var(--well); }
+.tf-note { display: flex; justify-content: space-between; gap: 12px; padding: 8px 12px 10px; color: var(--ink-2); font-size: 12.5px; line-height: 18px; border-top: 1px solid var(--hair); }
+.tf-binary { display: grid; justify-items: center; gap: 4px; padding: 28px 16px 32px; text-align: center; }
+.tf-binary .empty-icon { margin-bottom: 8px; }
+.tf-binary-title { font-size: 15px; font-weight: 600; line-height: 20px; }
+.tf-binary-body { display: grid; gap: 2px; color: var(--ink-2); font-size: 13px; line-height: 18px; }
+.tf-size { color: var(--ink); }
+
+.tf-history { padding: 18px 8px 0; }
+.tf-history .list-label, .tf-label { padding: 4px 10px 8px; }
+/* Line 1: label, avatar, the full author name (it wraps, never cuts), time. Line 2: the note, then the chips. */
+.tf-version-line { align-items: flex-start; }
+.tf-version-line > .mono, .tf-version-line > .avatar, .tf-version-line > .version-time { flex: none; }
+.tf-version-author { min-width: 0; overflow-wrap: anywhere; }
+.tf-version-sub { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tf-version-note { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-tags { display: inline-flex; flex: none; gap: 6px; }
+.tf-tags .version-tag { white-space: nowrap; }
+.tf-section { padding: 18px 8px 0; }
+/*
+ * Under History the first row is the current version, so its tint starts 24 px (the label's 8 px padding and
+ * 16 px margin) under the label. Share rows have no tint and their text starts 10 px into the row, so the label
+ * here keeps 6 px of margin: the first share's text lands where History's first row starts, about 25 px down.
+ */
+.tf-section > .tf-label { margin-bottom: 6px; }
+.tf-shares { display: grid; gap: 2px; }
+.tf-share {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 14px;
+  align-items: center;
+  column-gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border-radius: 10px;
+  color: var(--ink);
+  text-align: left;
+  transition: background-color 140ms var(--ease);
+}
+.tf-share:hover { background: var(--hover); }
+.tf-share > .icon { color: var(--ink-3); }
+.tf-share-text { display: grid; gap: 1px; min-width: 0; }
+.tf-share-line { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 14px; line-height: 20px; }
+.tf-share-who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+/* Line 2: the sharing message's first line (cut with an ellipsis), then the time. */
+.tf-share-sub { display: flex; align-items: baseline; gap: 8px; min-width: 0; color: var(--ink-2); font-size: 12.5px; line-height: 17px; }
+.tf-share-msg { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tf-share-time { flex: none; white-space: nowrap; }
+
+/* Show in Thread: the message that shared the file glows for a moment. */
+.msg[data-jumped="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: 12px;
+  background: var(--selected);
+  pointer-events: none;
+  animation: jump-glow 1600ms var(--ease) both;
+}
+.msg[data-jumped="true"] > .msg-main { position: relative; z-index: 1; }
+.msg[data-jumped="true"] > .msg-avatar { z-index: 2; }
+.msg[tabindex="-1"]:focus { outline: none; }
+@keyframes jump-glow { 0% { opacity: 0; } 12%, 65% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (max-width: 1099px) {
+  /* At 390 Files is a pushed full-screen view like Info; a file inside it pushes again. */
+  .tf-view[data-dir="forward"] { animation: step-forward var(--motion) var(--ease); }
+  .tf-view[data-dir="back"] { animation: step-back var(--motion) var(--ease); }
+  .tf-pdf { height: 70vh; }
+}
+@media (max-width: 560px) {
+  /* Three controls don't fit beside a centred name at 390; the turn count stays in Info. */
+  .thread-view .pane-head .meter { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .side-view[data-swap], .tf-view[data-dir] { animation: fade-only 100ms linear !important; }
+  /* The side pane opens and closes with its content's fade alone: 240 ms ease-out in, 180 ms ease-in out, no slide. */
+  .info-inner { transform: none !important; transition: opacity var(--side-out) var(--ease-in) !important; }
+  .shell[data-info="open"] .info-inner { transition: opacity var(--side-in) var(--ease) !important; }
+  @media (min-width: 1100px) {
+    /* The column doesn't ease here, so it holds while the content fades out, then closes. */
+    .shell[data-closing="true"][data-route="thread"] { --side-w: 64px; --info-w: var(--side-pane-w); }
+  }
+  @media (max-width: 1099px) {
+    /* The pane itself never fades: it is opaque from its first frame to its last. */
+    .shell[data-pane] .pane.info { opacity: 1 !important; transition: none !important; }
+  }
+  .msg[data-jumped="true"]::after { animation: jump-glow 1600ms linear both; }
+  .tf-share { transition: none; }
+}

@@ -18,6 +18,7 @@ import {
   type MessageView,
   type ProjectSummary,
   type ThreadDetail,
+  type ThreadFilesResponse,
   type ThreadSummary,
   type VersionContent,
   type VersionRecord,
@@ -654,6 +655,31 @@ export function LiveStoreProvider({
     [fail, patch],
   );
 
+  /* The Files panel: the thread's bot reads its files, so a project shared with another of the owner's bots doesn't matter. */
+  const threadAs = useCallback((threadId: string): string => {
+    const thread = stateRef.current.threads.find((item) => item.id === threadId);
+    if (!thread) throw new ApiError(404, "not_found", "Thread not found.", null);
+    return encodeURIComponent(thread.as);
+  }, []);
+
+  const threadFiles = useCallback(
+    async (threadId: string) =>
+      (await api<ThreadFilesResponse>("GET", `/threads/${encodeURIComponent(threadId)}/files?as=${threadAs(threadId)}`)).data,
+    [threadAs],
+  );
+
+  const threadFileHistory = useCallback(
+    (threadId: string, fileId: string) =>
+      allPages<HistoryResponse, VersionRecord>(`/files/${encodeURIComponent(fileId)}/history?as=${threadAs(threadId)}`, (body) => body.versions),
+    [threadAs],
+  );
+
+  const threadVersion = useCallback(
+    async (threadId: string, versionId: string) =>
+      (await api<VersionContent>("GET", `/versions/${encodeURIComponent(versionId)}?as=${threadAs(threadId)}`)).data,
+    [threadAs],
+  );
+
   const search = useCallback(async (q: string): Promise<SearchHit[]> => {
     const bots = stateRef.current.bots;
     const results = await Promise.all(
@@ -690,11 +716,31 @@ export function LiveStoreProvider({
       signOut,
       loadEarlier,
       loadReplies,
+      threadFiles,
+      threadFileHistory,
+      threadVersion,
       search,
       resources,
       ensure,
     }),
-    [state, dispatch, error, saveProfile, saveInbox, saveAppearance, rotateOwnerKey, signOut, loadEarlier, loadReplies, search, resources, ensure],
+    [
+      state,
+      dispatch,
+      error,
+      saveProfile,
+      saveInbox,
+      saveAppearance,
+      rotateOwnerKey,
+      signOut,
+      loadEarlier,
+      loadReplies,
+      threadFiles,
+      threadFileHistory,
+      threadVersion,
+      search,
+      resources,
+      ensure,
+    ],
   );
   const load = useMemo(() => ({ status, retry, retried }), [status, retry, retried]);
 

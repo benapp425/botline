@@ -9,6 +9,8 @@ import type {
   ProjectSummary,
   PublicBot,
   ThreadDetail,
+  ThreadFilesResponse,
+  VersionContent,
   VersionRecord,
 } from "@/lib/contract";
 import type { DashRoute } from "@/components/dashboard/route";
@@ -113,6 +115,12 @@ export type Store = {
   loadEarlier: (threadId: string) => Promise<void>;
   /** Every reply under one root, merged into the thread's messages. Demo: no-op (replies are loaded). */
   loadReplies: (threadId: string, rootId: string) => Promise<void>;
+  /** Files attached in one thread, replies included, newest share first, seen as the thread's bot. */
+  threadFiles: (threadId: string) => Promise<ThreadFilesResponse>;
+  /** Every version of a file shared in a thread, version 1 first, seen as the thread's bot. */
+  threadFileHistory: (threadId: string, fileId: string) => Promise<VersionRecord[]>;
+  /** One version's bytes, seen as the thread's bot. Not UTF-8 means `binary` and only `content_base64`. */
+  threadVersion: (threadId: string, versionId: string) => Promise<VersionContent>;
   /** Thread search across the owner's bots (core's `q`). */
   search: (q: string) => Promise<SearchHit[]>;
   /** Load state of what a route needs beyond the lists, by key (thread:, project:, file:, version:). Demo: empty. */

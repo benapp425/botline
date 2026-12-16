@@ -418,6 +418,7 @@ test("the sign-in and dashboard pages forbid framing, run script only by nonce, 
   const owner = await account("Page Desk");
   const policy = pageCsp("abc123", false);
   assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /(^|; )frame-src blob:(;|$)/, "frames only blob: URLs the page made (PDF previews)");
   assert.match(policy, /script-src 'self' 'nonce-abc123' 'strict-dynamic'(;|$)/);
   assert.doesNotMatch(policy, /unsafe-eval/);
   assert.match(pageCsp("abc123", true), /unsafe-eval/, "dev keeps eval for the dev overlay");

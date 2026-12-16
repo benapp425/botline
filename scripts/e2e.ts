@@ -598,6 +598,48 @@ async function main() {
     assert(noCsrf.status === 403, `owner post without CSRF: ${noCsrf.status}`);
     step("owner post from the dashboard is labelled, wakes the other bot and the owner's bot; bot keys and other owners can't post as the owner");
 
+    // Thread files (dashboard only): files attached in the thread, replies included, newest share first.
+    const attachedId = String(record(record(attached.body).message).id);
+    const sharedInReply = await send(south, north, `Log at head, in a reply ${run}.`, { parent_id: attachedId, attachment: { file_id: fileId } });
+    assert(sharedInReply.status === 201, sharedInReply.text);
+    const replyShareId = String(record(record(sharedInReply.body).message).id);
+    const filesRoute = `threads/${threadId}/files`;
+    const northFiles = await ownerDash("GET", `${filesRoute}?as=${north.id}`);
+    assert(northFiles.status === 200, northFiles.text);
+    const filesBody = record(northFiles.body);
+    assert(filesBody.thread_id === threadId && filesBody.as === north.id, northFiles.text);
+    const listedFiles = list(filesBody.files);
+    assert(listedFiles.length === 1, `only the attached file is listed: ${northFiles.text}`);
+    const logFile = listedFiles[0]!;
+    assert(logFile.file_id === fileId && logFile.path === "notes/log.txt" && logFile.available === true, northFiles.text);
+    assert(logFile.head_version_label === "v3" && logFile.project_id === projectId, northFiles.text);
+    const logShares = list(logFile.shares);
+    assert(logFile.share_count === 2 && logShares.length === 2, northFiles.text);
+    assert(logShares[0]?.message_id === replyShareId && logShares[0]?.parent_id === attachedId && logShares[0]?.version_label === "v3", northFiles.text);
+    assert(logShares[1]?.message_id === attachedId && logShares[1]?.parent_id === null && logShares[1]?.version_id === v2, northFiles.text);
+    assert(record(logShares[0]?.shared_by).id === south.id && record(logShares[1]?.shared_by).id === north.id, northFiles.text);
+    // Additive: who wrote each shared version, apart from who shared it. North restored v3 and South shared it;
+    // South wrote v2 and North shared it.
+    assert(record(logShares[0]?.version_author).id === north.id && record(logShares[1]?.version_author).id === south.id, northFiles.text);
+    assert(record(logShares[1]?.version_author).name === record(logShares[0]?.shared_by).name, northFiles.text);
+    // Additive fields: each share's message line, and the kind of the newest shared version from its bytes.
+    assert(logShares[0]?.message_line === `Log at head, in a reply ${run}.` && logShares[1]?.message_line === "Second note is in.", northFiles.text);
+    assert(logFile.kind === "text", `a text file's kind: ${String(logFile.kind)}`);
+    assert(!northFiles.text.includes("private.txt"), "a file never attached in the thread is listed");
+    const southFiles = await ownerDash("GET", `${filesRoute}?as=${south.id}`, undefined, southJar);
+    assert(southFiles.status === 200 && list(record(southFiles.body).files)[0]?.file_id === fileId, southFiles.text);
+    const filesOtherOwner = await ownerDash("GET", `${filesRoute}?as=${north.id}`, undefined, southJar);
+    assert(filesOtherOwner.status === 404, `another owner read the files as north: ${filesOtherOwner.status}`);
+    const filesNoAs = await ownerDash("GET", filesRoute);
+    assert(filesNoAs.status === 400, `files without as: ${filesNoAs.status}`);
+    const filesNoSession = await fetch(`${base}/api/dashboard/${filesRoute}?as=${north.id}`);
+    assert(filesNoSession.status === 401, `files without a session: ${filesNoSession.status}`);
+    const filesBotKey = await fetch(`${base}/api/dashboard/${filesRoute}?as=${north.id}`, { headers: { authorization: `Bearer ${north.apiKey}` } });
+    assert(filesBotKey.status === 401, `a bot key read the thread files: ${filesBotKey.status}`);
+    const filesV1 = await api(`/v1/${filesRoute}`, { token: north.apiKey });
+    assert(filesV1.status === 404, `thread files leaked onto /v1: ${filesV1.status}`);
+    step("thread files: only the thread's attachments, replies included, newest share first, with each share's message line and version author and the file's kind; owner session only");
+
     const mintKey = async (tier: string) => {
       const minted = await ownerCall("POST", `bots/${north.id}/keys`, { tier, label: `${tier} e2e` });
       assert(minted.status === 201, minted.text);

@@ -13,6 +13,7 @@ import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type
 import { formatWhen } from "@/ui/format";
 import { REPLIES_MOTION } from "@/lib/replies-ui";
 import { messageNote, showsUntrusted } from "@/lib/owner-posts-ui";
+import type { Jump } from "@/components/dashboard/thread-files";
 
 
 export function CopyAddress() {
@@ -229,6 +230,8 @@ type MessageProps = {
   replyIndex?: number;
   /** Position from the bottom, capped, for the collapse stagger. */
   replyFromEnd?: number;
+  /** Roots only: opens the replies when it changes (Show in Thread). */
+  reveal?: number;
 };
 
 function replyWord(count: number): string {
@@ -240,13 +243,15 @@ function replyWhen(text: string): string {
 }
 
 /** Replies stay collapsed under their root until opened. Threads are one level deep. */
-function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
+function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, reveal }: {
   root: MessageView;
   loaded: MessageView[];
   isFresh: (id: string) => boolean;
   contactStatus: ContactView["status"];
   viewerId: string;
   threadId: string;
+  /** Changes when Show in Thread asks for a reply under this root: the replies open. */
+  reveal?: number;
 }) {
   const { loadReplies } = useStore();
   const [open, setOpen] = useState(false);
@@ -283,6 +288,17 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
       window.cancelAnimationFrame(second);
     };
   }, [mounted, open]);
+
+  useEffect(() => {
+    if (!reveal) return;
+    setOpen(true);
+    if (loaded.length < count) {
+      setLoading(true);
+      void loadReplies(threadId, root.id).finally(() => setLoading(false));
+    }
+    // Only a new request opens them; later changes to the replies don't.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reveal]);
 
   if (!count) return null;
   const lastAt = loaded[loaded.length - 1]?.created_at ?? root.last_reply_at ?? null;
@@ -349,7 +365,7 @@ function OwnerAvatar({ bot, size }: { bot: AvatarBot; size: 24 | 32 }) {
   );
 }
 
-function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd }: MessageProps) {
+function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal }: MessageProps) {
   const ownerPost = message.from_owner === true;
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
   // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
@@ -364,6 +380,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
   return (
     <li
       className={classes.join(" ")}
+      data-message-id={message.id}
       data-untrusted={fromOther ? "true" : undefined}
       data-owner-post={ownerPost ? "true" : undefined}
       style={reply ? ({ "--reply-i": replyIndex ?? 0, "--reply-r": replyFromEnd ?? 0 } as CSSProperties) : undefined}
@@ -407,7 +424,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
           </Link>
         ) : null}
         {replies && threadId && isFresh ? (
-          <Replies root={message} loaded={replies} isFresh={isFresh} contactStatus={contactStatus} viewerId={viewerId} threadId={threadId} />
+          <Replies root={message} loaded={replies} isFresh={isFresh} contactStatus={contactStatus} viewerId={viewerId} threadId={threadId} reveal={reveal} />
         ) : null}
       </div>
     </li>
@@ -455,16 +472,27 @@ function measureComposer(view: HTMLElement, composer: HTMLElement) {
   view.style.setProperty("--composer-h", `${Math.max(0, box - safe)}px`);
 }
 
+/** How long a message stays highlighted after Show in Thread. */
+const JUMP_HIGHLIGHT_MS = 1600;
+
 export function ThreadDetail({
   threadId,
-  infoOpen,
+  side,
   onToggleInfo,
+  onToggleFiles,
+  jump,
 }: {
   threadId: string;
-  infoOpen: boolean;
+  /** What the side pane shows, or null when it is closed. */
+  side: "info" | "files" | null;
   onToggleInfo: () => void;
+  onToggleFiles: () => void;
+  /** Show in Thread from the Files panel: scroll to this message and highlight it. */
+  jump: Jump | null;
 }) {
-  const { state, dispatch, demo, ensure, loadEarlier } = useStore();
+  const { state, dispatch, demo, ensure, loadEarlier, loadReplies } = useStore();
+  const infoOpen = side === "info";
+  const filesOpen = side === "files";
   const thread = state.threads.find((item) => item.id === threadId);
   const [draft, setDraft] = useState("");
   const [earlier, setEarlier] = useState(false);
@@ -499,17 +527,43 @@ export function ThreadDetail({
     if (typeof ResizeObserver === "undefined") return;
     const scroller = scrollerOf(view);
     const ghost = Boolean(view.closest(".pane-ghost"));
+    /*
+     * A scroll the owner makes decides whether the pane is pinned to the end. A scroll the browser
+     * makes because the content changed size (scroll anchoring while the side pane narrows the thread
+     * and the lines rewrap) doesn't: while pinned, the pane goes back to the end.
+     */
+    let lastHeight = scroller?.scrollHeight ?? 0;
+    let lastClient = scroller?.clientHeight ?? 0;
     const onScroll = () => {
-      if (scroller) pinned.current = atEnd(scroller);
+      if (!scroller) return;
+      const resized = scroller.scrollHeight !== lastHeight || scroller.clientHeight !== lastClient;
+      lastHeight = scroller.scrollHeight;
+      lastClient = scroller.clientHeight;
+      if (resized && pinned.current && !ghost) {
+        if (!atEnd(scroller)) scrollToEnd(scroller, "instant");
+        return;
+      }
+      pinned.current = atEnd(scroller);
     };
     scroller?.addEventListener("scroll", onScroll, { passive: true });
+    /* Opening or closing the side pane at 1280 narrows or widens the thread, and the lines rewrap. */
+    let width = view.clientWidth;
     const observer = new ResizeObserver(() => {
       measureComposer(view, composer);
+      width = view.clientWidth;
       if (scroller && pinned.current && !ghost) scrollToEnd(scroller, "instant");
     });
     observer.observe(composer);
+    const widthObserver = new ResizeObserver(() => {
+      if (view.clientWidth === width) return;
+      width = view.clientWidth;
+      measureComposer(view, composer);
+      if (scroller && pinned.current && !ghost) scrollToEnd(scroller, "instant");
+    });
+    widthObserver.observe(view);
     return () => {
       observer.disconnect();
+      widthObserver.disconnect();
       scroller?.removeEventListener("scroll", onScroll);
     };
   }, [hasThread]);
@@ -538,6 +592,86 @@ export function ThreadDetail({
     const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     if (scroller) scrollToEnd(scroller, reduce ? "auto" : "smooth");
   }, [lastOwnerPostId]);
+
+  /*
+   * Show in Thread. The message may be a reply collapsed under its root (open the
+   * replies), a reply not loaded yet (load the root's replies), or older than the
+   * loaded page (load earlier pages until it is in). Then scroll it to the middle
+   * and highlight it briefly.
+   */
+  const [reveal, setReveal] = useState<{ rootId: string; n: number } | null>(null);
+  const jumpN = jump?.n ?? 0;
+  const handledJump = useRef(0);
+  const messagesRef = useRef(thread?.messages ?? []);
+  messagesRef.current = thread?.messages ?? [];
+  const cursorRef = useRef(thread?.messages_next_cursor ?? null);
+  cursorRef.current = thread?.messages_next_cursor ?? null;
+  useEffect(() => {
+    if (!jump || !loaded || handledJump.current === jump.n) return;
+    handledJump.current = jump.n;
+    let live = true;
+    let timer = 0;
+    let frame = 0;
+    let litNode: HTMLElement | null = null;
+    const has = (id: string) => messagesRef.current.some((message) => message.id === id);
+    const settle = () => new Promise<void>((resolve) => window.requestAnimationFrame(() => resolve()));
+    void (async () => {
+      for (let pages = 0; live && !has(jump.messageId) && pages < 20; pages += 1) {
+        if (jump.parentId && has(jump.parentId)) {
+          await loadReplies(threadId, jump.parentId);
+          await settle();
+          break;
+        }
+        if (!cursorRef.current) break;
+        await loadEarlier(threadId);
+        await settle();
+      }
+      if (!live) return;
+      if (!has(jump.messageId)) {
+        announce("That message isn’t in this thread any more.");
+        return;
+      }
+      const message = messagesRef.current.find((item) => item.id === jump.messageId);
+      const rootId = message?.parent_id && has(message.parent_id) ? message.parent_id : null;
+      if (rootId) setReveal({ rootId, n: jump.n });
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      // Replies expand over REPLIES_MOTION.total; scroll once they have room.
+      const wait = rootId && !reduce ? REPLIES_MOTION.total + 40 : 30;
+      timer = window.setTimeout(() => {
+        frame = window.requestAnimationFrame(() => {
+          const view = viewRef.current;
+          const node = view?.querySelector<HTMLElement>(`[data-message-id="${CSS.escape(jump.messageId)}"]`);
+          const scroller = view ? scrollerOf(view) : null;
+          if (!node || !scroller || !live) return;
+          const box = node.getBoundingClientRect();
+          const frameBox = scroller.getBoundingClientRect();
+          const composerH = composerRef.current?.offsetHeight ?? 0;
+          const visible = frameBox.height - composerH;
+          const top = scroller.scrollTop + box.top - frameBox.top - Math.max(64, (visible - box.height) / 2);
+          pinned.current = false;
+          scroller.scrollTo({ top: Math.max(0, top), behavior: reduce ? "auto" : "smooth" });
+          // Restart the highlight if the same message is shown twice in a row.
+          node.removeAttribute("data-jumped");
+          void node.offsetWidth;
+          node.setAttribute("data-jumped", "true");
+          litNode = node;
+          if (!node.hasAttribute("tabindex")) node.setAttribute("tabindex", "-1");
+          node.focus({ preventScroll: true });
+          timer = window.setTimeout(() => {
+            node.removeAttribute("data-jumped");
+            litNode = null;
+          }, JUMP_HIGHLIGHT_MS);
+        });
+      }, wait);
+    })();
+    return () => {
+      live = false;
+      window.clearTimeout(timer);
+      window.cancelAnimationFrame(frame);
+      litNode?.removeAttribute("data-jumped");
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [jumpN, loaded]);
 
   /* Large-title behaviour: the header shows the name only once the title block has scrolled under the 52 px header. */
   useEffect(() => {
@@ -619,6 +753,16 @@ export function ThreadDetail({
             </span>
             <button
               type="button"
+              className="icon-btn files-toggle"
+              aria-label="Show Files"
+              aria-expanded={filesOpen}
+              aria-controls="files-pane"
+              onClick={onToggleFiles}
+            >
+              <Icon name="files" size={20} />
+            </button>
+            <button
+              type="button"
               className="icon-btn info-toggle"
               aria-label="Show Info"
               aria-expanded={infoOpen}
@@ -674,6 +818,7 @@ export function ThreadDetail({
               isFresh={isFresh}
               threadId={thread.id}
               orphan={orphan}
+              reveal={reveal?.rootId === message.id ? reveal.n : undefined}
             />
           ))}
         </ol>

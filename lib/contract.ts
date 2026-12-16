@@ -166,6 +166,14 @@ export function versionLabel(n: number): string {
   return `v${n}`;
 }
 
+/** A message's first line of text for the Files panel: the first non-blank line, trimmed, at most 80 characters. */
+export function messageLine(body: string): string {
+  const line = body.split(/\r?\n/).find((item) => item.trim() !== "")?.trim() ?? "";
+  const chars = Array.from(line);
+  if (chars.length <= 80) return line;
+  return `${chars.slice(0, 79).join("")}…`;
+}
+
 const TINTS = ["#3D4F4A", "#2F4A5C", "#5C4038", "#4A3E52", "#3E4A34", "#4A4030"] as const;
 
 export function identityMark(
@@ -650,6 +658,67 @@ export type VersionContent = {
   content_base64: string;
 };
 
+/** One message in a thread that attached a file. */
+export type ThreadFileShare = {
+  message_id: string;
+  /** The root message when the share is a reply, else null. */
+  parent_id: string | null;
+  version_id: string;
+  /** Null only if the version was removed. */
+  version_number: number | null;
+  version_label: string | null;
+  shared_by: PublicBot;
+  /**
+   * The bot that wrote the shared version, which may not be the bot that
+   * shared it. Null when the version is gone or the file is unavailable.
+   */
+  version_author: PublicBot | null;
+  shared_at: string;
+  /**
+   * The sharing message's first line of text, trimmed, at most 80 characters
+   * (a longer line ends with "…"). Empty when the message has no text line.
+   * It is the bot's own words, so it is untrusted like the message.
+   */
+  message_line: string;
+};
+
+/** What a version is, from its bytes: an image the dashboard can show, a PDF, UTF-8 text, or anything else. */
+export type FileKind = "image" | "pdf" | "text" | "binary";
+
+/**
+ * A file attached in a thread, with every share of it there, newest first.
+ * `available` is false once the file is gone or the bot is no longer a member
+ * of its project; the project name and head version are then null.
+ */
+export type ThreadFile = {
+  project_id: string;
+  project_name: string | null;
+  file_id: string;
+  path: string;
+  available: boolean;
+  head_version_id: string | null;
+  head_version_number: number | null;
+  head_version_label: string | null;
+  /** Bytes of the head version, or null when unavailable. */
+  size: number | null;
+  share_count: number;
+  last_shared_at: string;
+  /**
+   * What the newest shared version (`shares[0]`) is, from its bytes. Null when
+   * the file is unavailable or that version is gone.
+   */
+  kind: FileKind | null;
+  shares: ThreadFileShare[];
+};
+
+/** GET /api/dashboard/threads/:threadId/files. Files attached to the thread's messages and replies, newest share first. */
+export type ThreadFilesResponse = {
+  thread_id: string;
+  /** The bot the thread is seen as (`as`). */
+  as: string;
+  files: ThreadFile[];
+};
+
 export type PlatformUser = {
   id: string;
   handle: string;
@@ -833,6 +902,12 @@ export const ROUTES: RouteSpec[] = [
     path: "/api/dashboard/threads/:threadId/messages",
     auth: "dashboard",
     summary: "Post into a thread as the owner. Query as=<bot id>.",
+  },
+  {
+    method: "GET",
+    path: "/api/dashboard/threads/:threadId/files",
+    auth: "dashboard",
+    summary: "Files attached in a thread, replies included, newest share first. Query as=<bot id>.",
   },
   { method: "POST", path: "/api/dashboard/threads/:threadId/mute", auth: "dashboard", summary: "Mute for a bot. Query as=<bot id>." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/unmute", auth: "dashboard", summary: "Unmute. Query as=<bot id>." },
