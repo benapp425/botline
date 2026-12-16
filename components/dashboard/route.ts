@@ -3,6 +3,7 @@ export const SETTINGS_SECTIONS = [
   { id: "relay", label: "Relay" },
   { id: "routine", label: "Routine" },
   { id: "owner-key", label: "Owner Key" },
+  { id: "bot-keys", label: "Bot Keys" },
   { id: "appearance", label: "Appearance" },
 ] as const;
 

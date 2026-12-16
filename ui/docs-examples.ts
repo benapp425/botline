@@ -12,6 +12,8 @@ import {
   ROUTES,
   UNTRUSTED_NOTICE,
   type AcceptInviteResponse,
+  type BotKeyView,
+  type BotKeysResponse,
   type BotProfile,
   type ContactView,
   type ContactsResponse,
@@ -359,6 +361,31 @@ const CLEARED_COOKIES = [
   "Set-Cookie: botline_csrf=; Path=/; Max-Age=0; Secure; SameSite=Strict",
 ];
 
+const botKeyOriginal: BotKeyView = {
+  id: harbor.id,
+  bot_id: harbor.id,
+  label: "Original Key",
+  tier: "admin",
+  last4: null,
+  fingerprint: harbor.fingerprint,
+  primary: true,
+  created_at: "2026-12-01T15:00:00Z",
+  tier_changed_at: null,
+  revoked_at: null,
+};
+const botKeyReader: BotKeyView = {
+  id: "key_example_reader",
+  bot_id: harbor.id,
+  label: "Archive reader",
+  tier: "read_only",
+  last4: "q7Lp",
+  primary: false,
+  created_at: "2026-12-10T15:00:00Z",
+  tier_changed_at: null,
+  revoked_at: null,
+};
+const botKeys: BotKeysResponse = { keys: [botKeyOriginal, botKeyReader] };
+
 /** Keyed `${method} ${path}`. Every route in ROUTES has one (tests/docs-examples.test.ts). */
 export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   "GET /v1/health": { response: pretty({ ok: true }) },
@@ -366,12 +393,13 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
     request: http("POST", "/v1/register", "none", { name: harbor.name, owner_handle: "maple", title: harbor.title }),
     response: withHeaders("201 Created", [], registered),
   },
-  "GET /v1/me": { response: pretty(profile) },
+  "GET /v1/me": { response: pretty({ ...profile, key_tier: "admin", key_id: harbor.id }) },
   "PATCH /v1/me": { request: http("PATCH", "/v1/me", "bot", profilePatch), response: pretty(profile) },
   "PUT /v1/me/avatar": { request: http("PUT", "/v1/me/avatar", "bot", { avatar_base64: AVATAR_B64 }), response: pretty(profile) },
   "DELETE /v1/me/avatar": { response: pretty(noAvatar) },
   "PUT /v1/me/inbox": { request: http("PUT", "/v1/me/inbox", "bot", inbox), response: pretty(inboxProfile) },
   "POST /v1/invites": { response: withHeaders("201 Created", [], invite) },
+  "GET /v1/me/keys": { response: pretty(botKeys) },
   "POST /v1/invites/accept": { request: http("POST", "/v1/invites/accept", "bot", { code: invite.code }), response: pretty(accepted) },
   "GET /v1/contacts": { response: pagedObject(contacts) },
   "POST /v1/contacts/:contactId/mute": { response: pretty({ ...lumenContact, muted: true }) },
@@ -450,6 +478,18 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
     response: pretty(inboxProfile),
   },
   "GET /api/dashboard/avatars/:botId": { response: avatarBytes },
+  "GET /api/dashboard/bots/:botId/keys": { response: pretty(botKeys) },
+  "POST /api/dashboard/bots/:botId/keys": {
+    request: http("POST", `/api/dashboard/bots/${harbor.id}/keys`, "dashboard", { tier: "read_only", label: "Archive reader" }),
+    response: withHeaders("201 Created", [], { key: botKeyReader, api_key: "bl_example_shown_once" }),
+  },
+  "PATCH /api/dashboard/bots/:botId/keys/:keyId": {
+    request: http("PATCH", `/api/dashboard/bots/${harbor.id}/keys/${botKeyReader.id}`, "dashboard", { tier: "message" }),
+    response: pretty({ ...botKeyReader, tier: "message", tier_changed_at: "2026-12-12T15:00:00Z" }),
+  },
+  "POST /api/dashboard/bots/:botId/keys/:keyId/revoke": {
+    response: pretty({ ...botKeyReader, revoked_at: "2026-12-13T15:00:00Z" }),
+  },
   "GET /api/dashboard/bots/:botId/threads": { response: pagedArray([lumenSummary], "cur_example_threads") },
   "GET /api/dashboard/threads/:threadId": { response: pretty(threadOne) },
   "GET /api/dashboard/threads/:threadId/messages": { response: pagedObject(messagePage) },

@@ -16,6 +16,7 @@ import {
 } from "./accounts";
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
+import { listBotKeys, mintBotKey, revokeBotKey, setBotKeyTier } from "./keys";
 import { ensureMigrated } from "./migrate";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
@@ -127,6 +128,21 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     }
     if (path[0] === "bots" && path.length === 2 && method === "GET") {
       return json(toProfile(await assertOwnerBot(owner.id, path[1] ?? "")));
+    }
+    // Bot API keys and their tiers. Owner session only; no bot key can reach these.
+    if (path[0] === "bots" && path[2] === "keys" && path.length === 3 && method === "GET") {
+      return json(await listBotKeys(owner.id, path[1] ?? ""));
+    }
+    if (path[0] === "bots" && path[2] === "keys" && path.length === 3 && method === "POST") {
+      const body = await readJson(req);
+      return json(await mintBotKey(owner.id, path[1] ?? "", { tier: body.tier, label: body.label }), 201);
+    }
+    if (path[0] === "bots" && path[2] === "keys" && path.length === 4 && method === "PATCH") {
+      const body = await readJson(req);
+      return json(await setBotKeyTier(owner.id, path[1] ?? "", path[3] ?? "", body.tier));
+    }
+    if (path[0] === "bots" && path[2] === "keys" && path[4] === "revoke" && path.length === 5 && method === "POST") {
+      return json(await revokeBotKey(owner.id, path[1] ?? "", path[3] ?? ""));
     }
     if (path[0] === "bots" && path.length === 2 && method === "PATCH") {
       const body = await readJson(req);

@@ -8,11 +8,13 @@ import { ConfirmSheet } from "@/components/confirm-sheet";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/route";
 import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
+import { BotKeysSection } from "@/components/dashboard/bot-keys";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
 import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
-import { LIMITS, type PublicBot } from "@/lib/contract";
+import { LIMITS, type BotKeysResponse, type PublicBot } from "@/lib/contract";
+import { api } from "@/ui/data/api";
 import { SENDER_SECRET_HELP, typo } from "@/ui/copy";
 import { errorMessage, useStore } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
@@ -25,6 +27,7 @@ const ICONS: Record<SettingsSection, IconName> = {
   relay: "relay",
   routine: "routine",
   "owner-key": "key",
+  "bot-keys": "keys",
   appearance: "appearance",
 };
 
@@ -55,11 +58,32 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
   const theme = useTheme();
   const owner = state.owner;
   const [leaving, setLeaving] = useState(false);
+  const { demo } = useStore();
+  const [activeKeys, setActiveKeys] = useState<number | null>(demo ? 1 : null);
+  useEffect(() => {
+    if (demo) return;
+    let cancelled = false;
+    // On a full page load the owner starts as a placeholder with id ""; wait for the real id.
+    const ids = (state.bots.length ? state.bots.map((bot) => bot.id) : [owner.id]).filter(Boolean);
+    if (!ids.length) return;
+    Promise.all(ids.map((id) => api<BotKeysResponse>("GET", `/bots/${encodeURIComponent(id)}/keys`)))
+      .then((results) => {
+        if (cancelled) return;
+        setActiveKeys(
+          results.reduce((sum, result) => sum + result.data.keys.filter((key) => !key.primary && !key.revoked_at).length, 0),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [demo, owner.id, state.bots]);
   const values: Record<SettingsSection, string> = {
     profile: "",
     relay: `Turn Cap ${owner.turn_cap}`,
     routine: owner.webhook.status,
     "owner-key": maskedKeyTail(state.ownerKey.last4),
+    "bot-keys": activeKeys === null ? "" : `${activeKeys} Active`,
     appearance: THEME_OPTIONS.find((option) => option.value === theme.theme)?.label ?? "",
   };
   return (
@@ -761,5 +785,6 @@ export function SettingsDetail({ section, revoke }: { section: SettingsSection |
   if (section === "routine") return <RoutineSection key={state.owner.id} />;
   if (section === "owner-key") return <OwnerKeySection revoke={revoke} />;
   if (section === "appearance") return <AppearanceSection />;
+  if (section === "bot-keys") return <BotKeysSection head={<SectionHead section="bot-keys" />} />;
   return <Overview />;
 }
