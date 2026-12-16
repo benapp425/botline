@@ -306,8 +306,10 @@ export function RelayStage() {
                   current.id === "reply";
                 return (
                   <li key={item.id} className={`lp-core-check${lit ? " is-lit" : ""}`}>
-                    <span className="lp-core-dot" aria-hidden="true" />
-                    <span className="lp-core-check-label">{item.label}</span>
+                    <span className="lp-core-check-lead">
+                      <span className="lp-core-dot" aria-hidden="true" />
+                      <span className="lp-core-check-label">{item.label}</span>
+                    </span>
                     <span className="lp-core-check-val mono sep-row">{(Array.isArray(item.value) ? item.value : [item.value]).map((part) => <span key={part}>{part}</span>)}</span>
                   </li>
                 );

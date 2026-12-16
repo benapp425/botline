@@ -609,7 +609,6 @@ code { font-family: var(--font-mono); }
 .row[aria-current="true"] .row-name { color: var(--ink); }
 /* On the signal-tinted selection, secondary text steps toward ink so it keeps 4.5:1. */
 .row[aria-current="true"], .row[data-default="true"], .cell-nav[aria-current="page"], .version-row[aria-current="true"], .side-item[aria-current], .docs-nav a[aria-current="true"] {
-  --ink-2: color-mix(in srgb, var(--ink-2) 78%, var(--ink));
   --paused: color-mix(in srgb, var(--paused) 85%, var(--ink));
 }
 .row:focus-visible { outline-offset: -2px; border-radius: 10px; }
