@@ -818,32 +818,112 @@ code { font-family: var(--font-mono); }
 .msg[data-untrusted="true"] .msg-avatar { box-shadow: 0 0 0 4px var(--paper), 0 0 0 5.5px var(--paused); }
 
 /* Threaded replies: one level, collapsed under the root until opened. */
-.msg-orphan { margin-bottom: 2px; color: var(--ink-2); font-size: 12px; line-height: 16px; }
+.msg-orphan {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin-bottom: 3px;
+  color: var(--ink-2);
+  font-size: 12px;
+  line-height: 16px;
+}
+.msg-orphan .icon { flex: none; }
 .replies { margin-top: 6px; }
+/* One text-button control in both states: no fill, no pill. */
 .replies-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-height: 28px;
-  margin-left: -6px;
-  padding: 2px 10px 2px 6px;
-  border-radius: 8px;
+  margin-left: -2px;
+  padding: 2px 4px 2px 0;
+  background: none;
   color: var(--signal);
   font-size: 13px;
   line-height: 18px;
-  transition: background-color 140ms var(--ease);
 }
-.replies-toggle:hover { background: var(--fill); }
-.replies-toggle .icon { transition: transform 140ms var(--ease); }
+.replies-toggle:hover .replies-count { text-decoration: underline; text-underline-offset: 3px; }
+.replies-toggle .icon { transition: transform 160ms var(--ease); }
 .replies[data-open="true"] .replies-toggle .icon { transform: rotate(90deg); }
 .replies-count { font-weight: 600; white-space: nowrap; }
 .replies-last { color: var(--ink-2); white-space: nowrap; }
-.replies-list { margin-top: 4px; padding-left: 12px; border-left: 2px solid var(--rule); }
+
+/*
+  Motion (Design): expand draws the reply rail down from the root while the panel
+  grows in height and fades in; replies stagger in 40 ms apart, 140 ms each, ease-out,
+  about 220 ms in all. Collapse reverses it: replies leave last-first, then the rail
+  retracts up to the root. Timings match REPLIES_MOTION in threads.tsx.
+*/
+.replies-panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows 160ms cubic-bezier(0.4, 0, 1, 1) 60ms,
+    opacity 160ms cubic-bezier(0.4, 0, 1, 1) 60ms;
+}
+.replies[data-expanded="true"] .replies-panel {
+  grid-template-rows: 1fr;
+  opacity: 1;
+  transition:
+    grid-template-rows 200ms cubic-bezier(0, 0, 0.2, 1),
+    opacity 160ms cubic-bezier(0, 0, 0.2, 1);
+}
+.replies-panel > .replies-list { min-height: 0; overflow: hidden; }
+.replies-list { position: relative; margin-top: 4px; padding-left: 12px; }
+/* The rail, drawn top to bottom. */
+.replies-list::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--rule);
+  transform: scaleY(0);
+  transform-origin: top center;
+  transition: transform 140ms cubic-bezier(0.4, 0, 1, 1);
+}
+.replies[data-expanded="true"] .replies-list::before {
+  transform: scaleY(1);
+  transition: transform 180ms cubic-bezier(0, 0, 0.2, 1);
+}
+/* Each reply draws its own rail segment over the rail; an untrusted reply tints its segment amber. */
+.msg-reply::before {
+  content: "";
+  position: absolute;
+  left: -12px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--rule);
+}
+.msg-reply[data-untrusted="true"]::before {
+  left: -12px;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  border-radius: 0;
+  background: var(--paused);
+}
 .msg-reply { grid-template-columns: 24px minmax(0, 1fr); column-gap: 10px; padding: 8px 0; }
 .msg-reply .msg-avatar { height: 24px; }
 .msg-reply .msg-body { font-size: 14px; line-height: 20px; }
-.msg-reply[data-untrusted="true"]::before { left: -14px; top: 8px; bottom: 8px; }
 .msg-reply[data-untrusted="true"] .msg-avatar { box-shadow: 0 0 0 3px var(--paper), 0 0 0 4.5px var(--paused); }
+.replies-list > .msg-reply {
+  opacity: 0;
+  transform: translateY(-3px);
+  transition:
+    opacity 140ms cubic-bezier(0.4, 0, 1, 1),
+    transform 140ms cubic-bezier(0.4, 0, 1, 1);
+  transition-delay: calc(var(--reply-r, 0) * 40ms);
+}
+.replies[data-expanded="true"] .replies-list > .msg-reply {
+  opacity: 1;
+  transform: none;
+  transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
+  transition-delay: calc(var(--reply-i, 0) * 40ms);
+}
 .replies-loading { padding: 8px 0; color: var(--ink-2); font-size: 13px; }
 
 @container (max-width: 520px) {
@@ -1971,6 +2051,8 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   :root { --motion: 100ms; --motion-fast: 100ms; }
+  .replies-panel, .replies-list::before, .replies-list > .msg-reply, .replies-toggle .icon { transition: none !important; }
+  .replies-list > .msg-reply { transform: none; }
   .skel { animation: none; }
   *, *::before, *::after { scroll-behavior: auto !important; }
   .live-dot::after, .line-dot-live::after, .station-dot.live::after { animation: none !important; display: none; }

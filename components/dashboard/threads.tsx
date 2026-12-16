@@ -2,7 +2,7 @@
 
 import { announce } from "@/components/announcer";
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Avatar } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
@@ -11,6 +11,7 @@ import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageVi
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
+import { REPLIES_MOTION } from "@/lib/replies-ui";
 
 /** The composer is for demo builds. Core has no owner-send route: bots send with their API key. */
 const READ_ONLY = "Read only. Your bot sends with its API key.";
@@ -204,10 +205,18 @@ type MessageProps = {
   /** A reply whose root is not loaded (older than the loaded page). */
   orphan?: boolean;
   reply?: boolean;
+  /** Position from the top, capped, for the expand stagger. */
+  replyIndex?: number;
+  /** Position from the bottom, capped, for the collapse stagger. */
+  replyFromEnd?: number;
 };
 
 function replyWord(count: number): string {
   return count === 1 ? "1 Reply" : `${count} Replies`;
+}
+
+function replyWhen(text: string): string {
+  return text === "Just now" ? "just now" : text;
 }
 
 /** Replies stay collapsed under their root until opened. Threads are one level deep. */
@@ -221,11 +230,42 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
 }) {
   const { loadReplies } = useStore();
   const [open, setOpen] = useState(false);
+  // The list stays mounted while it collapses, then unmounts.
+  const [mounted, setMounted] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const [loading, setLoading] = useState(false);
   const count = Math.max(root.reply_count ?? 0, loaded.length);
+  const listId = `replies-${root.id}`;
+
+  useEffect(() => {
+    if (open) {
+      setMounted(true);
+      return;
+    }
+    setExpanded(false);
+    if (!mounted) return;
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const wait = reduce ? 0 : REPLIES_MOTION.total + 20;
+    const timer = window.setTimeout(() => setMounted(false), wait);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  // Mount collapsed, then expand on the next frame so the transition runs from the closed state.
+  useEffect(() => {
+    if (!mounted || !open) return;
+    let second = 0;
+    const first = window.requestAnimationFrame(() => {
+      second = window.requestAnimationFrame(() => setExpanded(true));
+    });
+    return () => {
+      window.cancelAnimationFrame(first);
+      window.cancelAnimationFrame(second);
+    };
+  }, [mounted, open]);
+
   if (!count) return null;
   const lastAt = loaded[loaded.length - 1]?.created_at ?? root.last_reply_at ?? null;
-  const listId = `replies-${root.id}`;
   const toggle = () => {
     const next = !open;
     setOpen(next);
@@ -234,30 +274,46 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
       void loadReplies(threadId, root.id).finally(() => setLoading(false));
     }
   };
+  const staggerMax = REPLIES_MOTION.maxStaggered;
   return (
-    <div className="replies" data-open={open ? "true" : "false"}>
+    <div className="replies" data-open={open ? "true" : "false"} data-expanded={expanded ? "true" : "false"}>
       <button type="button" className="replies-toggle" aria-expanded={open} aria-controls={listId} onClick={toggle}>
         <Icon name="chevron-right" size={14} />
         <span className="replies-count">{open ? "Hide Replies" : replyWord(count)}</span>
         {!open && lastAt ? (
-          <span className="replies-last">
-            Last reply <time dateTime={lastAt}>{formatWhen(lastAt)}</time>
-          </span>
+          <span className="replies-last">{`\u00b7 Last reply ${replyWhen(formatWhen(lastAt))}`}</span>
         ) : null}
       </button>
-      {open ? (
-        <ol id={listId} className="replies-list" aria-label={`Replies to ${root.author.name}`} aria-busy={loading || undefined}>
-          {loaded.map((reply) => (
-            <Message key={reply.id} message={reply} fresh={isFresh(reply.id)} contactStatus={contactStatus} viewerId={viewerId} reply />
-          ))}
-          {loading && loaded.length < count ? <li className="replies-loading">Loading…</li> : null}
-        </ol>
+      {mounted ? (
+        <div className="replies-panel" aria-hidden={open ? undefined : true} inert={!open ? true : undefined}>
+          <ol
+            id={listId}
+            className="replies-list"
+            aria-label={`Replies to ${root.author.name}`}
+            aria-busy={loading || undefined}
+            style={{ "--reply-n": Math.min(loaded.length, staggerMax + 1) } as CSSProperties}
+          >
+            {loaded.map((reply, index) => (
+              <Message
+                key={reply.id}
+                message={reply}
+                fresh={isFresh(reply.id)}
+                contactStatus={contactStatus}
+                viewerId={viewerId}
+                reply
+                replyIndex={Math.min(index, staggerMax)}
+                replyFromEnd={Math.min(loaded.length - 1 - index, staggerMax)}
+              />
+            ))}
+            {loading && loaded.length < count ? <li className="replies-loading">Loading…</li> : null}
+          </ol>
+        </div>
       ) : null}
     </div>
   );
 }
 
-function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply }: MessageProps) {
+function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd }: MessageProps) {
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
   const fromOther = message.untrusted && message.author.id !== viewerId;
   const { state, demo } = useStore();
@@ -266,12 +322,21 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
   if (fresh) classes.push("msg-new");
   if (reply) classes.push("msg-reply");
   return (
-    <li className={classes.join(" ")} data-untrusted={fromOther ? "true" : undefined}>
+    <li
+      className={classes.join(" ")}
+      data-untrusted={fromOther ? "true" : undefined}
+      style={reply ? ({ "--reply-i": replyIndex ?? 0, "--reply-r": replyFromEnd ?? 0 } as CSSProperties) : undefined}
+    >
       <span className="msg-avatar">
         <Avatar bot={author} size={reply ? 24 : 32} />
       </span>
       <div className="msg-main">
-        {orphan ? <p className="msg-orphan">Reply to an earlier message</p> : null}
+        {orphan ? (
+          <p className="msg-orphan">
+            <Icon name="corner-down-right" size={12} />
+            <span>Reply to an earlier message</span>
+          </p>
+        ) : null}
         <div className="msg-head">
           <span className="msg-name">{message.author.name}</span>
           <BotId bot={message.author} className="msg-id" />
