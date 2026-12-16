@@ -148,6 +148,10 @@ code { font-family: var(--font-mono); }
   outline-offset: 2px;
   border-radius: 6px;
 }
+/* Headings that take focus in code (tabindex -1: pane titles, the thread name, a file's path, dialog and error
+   titles) name the view for screen readers; they are not controls, so no ring in any pane. A pane focused in code
+   when its heading isn't drawn yet is the same. Controls keep theirs. */
+:is(h1, h2, h3, h4, h5, h6, [data-pane-title], .pane)[tabindex="-1"]:is(:focus, :focus-visible) { outline: none; }
 
 ::selection { background: color-mix(in srgb, var(--signal) 26%, transparent); }
 
@@ -272,8 +276,9 @@ img.brand-dark { display: none; }
 }
 .text-btn:hover { text-decoration: underline; text-underline-offset: 3px; }
 .text-btn-strong { font-weight: 600; }
-/* Done in the Files and Info panels: dims on hover and press, no underline. */
+/* The side pane's Done (Info and Files alike) is a bar button: no underline in any state, and it dims on hover and press. */
 .done-btn { transition: opacity 120ms var(--ease); }
+.done-btn, .done-btn:hover, .done-btn:focus-visible { text-decoration: none; }
 .done-btn:hover { opacity: 0.7; text-decoration: none; }
 .done-btn:active { opacity: 0.5; }
 @media (prefers-reduced-motion: reduce) {
@@ -2576,7 +2581,9 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf-meta { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; }
 .tf-meta .tf-by { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tf-version { font-size: 12.5px; color: var(--ink-2); }
-.tf-gone, .tf-count { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+.tf-count { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
+/* An unavailable file's line 2 reads "v1 Unavailable": the word takes the author's place and size, in ink-2. */
+.tf-meta .tf-gone { flex: none; color: var(--ink-2); white-space: nowrap; }
 .tf-rows .row-trail .untrusted { font-size: 12px; }
 /* The trails keep their lines' heights (20 and 19 px), so Untrusted or a count never makes a row taller or shifts a line. */
 .tf-rows .row-trail { line-height: 19px; }
@@ -2586,10 +2593,6 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 .tf-head { display: grid; gap: 2px; padding: 6px 20px 14px; }
 .tf-path { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
-/* The side pane's headings take focus in code (tabindex -1) to name the view; they are not controls, so no ring. */
-.pane.info [data-pane-title]:focus, .pane.info [data-pane-title]:focus-visible { outline: none; }
-/* The detail pane takes focus in code while a pushed view loads; it is a region, not a control, so no ring. */
-.pane.detail:focus, .pane.detail:focus-visible { outline: none; }
 .tf-project { color: var(--ink-2); font-size: 13px; line-height: 18px; }
 .tf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 12px; }
 .tf-content { padding: 0 12px; min-width: 0; }

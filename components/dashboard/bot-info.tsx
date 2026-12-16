@@ -6,7 +6,7 @@ import { useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { Icon } from "@/components/icons";
-import { BotId, PaneHead, SavedNote, Stepper, useSaved } from "@/components/kit";
+import { BotId, DoneButton, PaneHead, SavedNote, Stepper, useSaved } from "@/components/kit";
 import { COPY, type ContactView, type ThreadDetail } from "@/lib/contract";
 import { displayFingerprint, displayHandle, typo } from "@/ui/copy";
 import { isRequest, useStore, visibleBot } from "@/ui/data/store";
@@ -56,13 +56,7 @@ export function BotInfo({
         center
         back={back}
         title={<span className="pane-title">{heading}</span>}
-        trailing={
-          onDone ? (
-            <button type="button" className="text-btn text-btn-strong done-btn" onClick={onDone}>
-              Done
-            </button>
-          ) : null
-        }
+        trailing={onDone ? <DoneButton onClick={onDone} /> : null}
       />
       <div className="info-body">
         <div className="profile-head">

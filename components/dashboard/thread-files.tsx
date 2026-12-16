@@ -6,11 +6,11 @@ import { Avatar } from "@/components/avatar";
 import { PaneError, PaneLoading } from "@/components/dashboard/states";
 import { DiffView } from "@/components/diff-view";
 import { Icon } from "@/components/icons";
-import { EmptyState, PaneHead, Segmented } from "@/components/kit";
+import { DoneButton, EmptyState, PaneHead, Segmented } from "@/components/kit";
 import type { PublicBot, ThreadFile, ThreadFileShare, VersionContent, VersionRecord } from "@/lib/contract";
 import { errorMessage, threadContact, useStore, visibleBot } from "@/ui/data/store";
 import { signatureOf } from "@/lib/file-kind";
-import { base64Bytes, PREVIEW_LINES, previewOf, shareCount } from "@/ui/data/thread-files";
+import { base64Bytes, PREVIEW_LINES, previewOf, rowDetail, shareCount } from "@/ui/data/thread-files";
 import { formatBytes, formatWhen } from "@/ui/format";
 
 /** A request to show one message in the thread: a share's message, under its root when it is a reply. */
@@ -274,11 +274,7 @@ export function ThreadFiles({
     setStep((n) => n + 1);
   };
 
-  const done = (
-    <button type="button" className="text-btn text-btn-strong done-btn" onClick={onClose}>
-      Done
-    </button>
-  );
+  const done = <DoneButton onClick={onClose} />;
   const file = selected ? (files?.find((item) => item.file_id === selected) ?? null) : null;
 
   let body;
@@ -317,9 +313,8 @@ export function ThreadFiles({
             <p className="tf-intro">Shared in this thread, newest first.</p>
             <ul className="rows tf-rows" aria-label="Shared Files">
               {list.map((item) => {
-                const latest = item.shares[0];
-                /* Line 2 names who wrote the newest shared version, not who shared it last. */
-                const author = latest?.version_author ?? null;
+                /* Line 2 names who wrote the newest shared version, not who shared it last; an unavailable file says so there instead. */
+                const { version: shown, author, unavailable, spoken } = rowDetail(item);
                 const untrusted = author !== null && author.id !== viewer.as;
                 const count = item.share_count > 1 ? shareCount(item.share_count) : null;
                 /* Untrusted always holds line 2; the share count then moves up beside the time. */
@@ -328,10 +323,9 @@ export function ThreadFiles({
                   item.path,
                   formatWhen(item.last_shared_at),
                   countUp ? count.toLowerCase() : null,
-                  latest?.version_label && author ? `${latest.version_label} by ${author.name}` : (latest?.version_label ?? author?.name ?? null),
+                  spoken,
                   untrusted ? "untrusted" : null,
                   count && !countUp ? count.toLowerCase() : null,
-                  item.available ? null : "unavailable",
                 ]
                   .filter(Boolean)
                   .join(", ");
@@ -353,12 +347,12 @@ export function ThreadFiles({
                         </span>
                         <span className="row-line">
                           <span className="row-preview tf-meta">
-                            {latest?.version_label ? <span className="mono tf-version">{latest.version_label}</span> : null}
+                            {shown ? <span className="mono tf-version">{shown}</span> : null}
                             {author ? <span className="tf-by">{author.name}</span> : null}
+                            {unavailable ? <span className="tf-gone">Unavailable</span> : null}
                           </span>
                           <span className="row-trail">
                             {untrusted ? <span className="untrusted">Untrusted</span> : null}
-                            {!item.available ? <span className="tf-gone">Unavailable</span> : null}
                             {count && !countUp ? <span className="tf-count">{count}</span> : null}
                           </span>
                         </span>

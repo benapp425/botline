@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { messageLine, type MessageView } from "../lib/contract";
+import { messageLine, type MessageView, type PublicBot, type ThreadFile, type ThreadFileShare } from "../lib/contract";
 import { pageCsp } from "../lib/csp";
 import { KIND_PREFIX_BYTES, kindOf } from "../lib/file-kind";
-import { base64Bytes, previewOf, shareCount, threadFilesFrom, utf8Base64 } from "../ui/data/thread-files";
+import { base64Bytes, previewOf, rowDetail, shareCount, threadFilesFrom, utf8Base64 } from "../ui/data/thread-files";
 import { PROJECTS, THREADS } from "../ui/mock/data";
 
 const bytes = (...values: number[]) => new Uint8Array(values);
@@ -196,17 +196,55 @@ test("side pane motion, Files and Info alike: opaque pane, content slides 24 px 
   assert.match(shell, /data-closing=\{closing \? "true" : undefined\}/);
 });
 
-test("side pane headings focused in code show no ring; real controls keep theirs", () => {
+test("headings focused in code show no ring in any pane; real controls keep theirs", () => {
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
-  assert.match(css, /\.pane\.info \[data-pane-title\]:focus, \.pane\.info \[data-pane-title\]:focus-visible \{ outline: none; \}/);
+  const rule = /\n:is\(h1, h2, h3, h4, h5, h6, \[data-pane-title\], \.pane\)\[tabindex="-1"\]:is\(:focus, :focus-visible\) \{ outline: none; \}/;
+  assert.match(css, rule);
+  // One app-wide rule, not one for the side pane only.
+  assert.doesNotMatch(css, /\.pane\.info \[data-pane-title\]:focus/);
+  // It names headings only: no control loses its ring.
+  const selector = css.match(rule)?.[0] ?? "";
+  assert.doesNotMatch(selector, /\b(button|a|input|select|textarea|summary)\b|\.row|\.btn/);
   assert.match(css, /\n:focus-visible \{\n  outline: 2px solid var\(--signal\);/);
   assert.match(css, /\.tf-code:focus-visible \{ outline: 2px solid var\(--signal\);/);
+  // Every heading the code focuses carries tabindex -1, so the rule covers it: PaneHead titles and the thread name
+  // get it from focusPane at runtime; a file's path and the error and owner key titles have it in markup.
+  const shell = readFileSync(new URL("../components/dashboard/shell.tsx", import.meta.url), "utf8");
+  assert.match(shell, /querySelectorAll<HTMLElement>\("\[data-pane-title\]"\)/);
+  assert.match(shell, /target\.setAttribute\("tabindex", "-1"\)/);
+  // With no heading drawn yet, focusPane focuses the pane itself; the detail pane is tabindex -1 in markup.
+  assert.match(shell, /\.find\(\s*\(el\) => !el\.closest\("\.pane-ghost"\) && (!el\.closest\("\[aria-busy='true'\]"\) && )?isShown\(el\),?\s*\) \?\? pane;/);
+  assert.match(shell, /<main className="pane detail" id="content" tabIndex=\{-1\}/);
+  const kit = readFileSync(new URL("../components/kit.tsx", import.meta.url), "utf8");
+  assert.match(kit, /<h1 className="pane-head-title" data-pane-title="">/);
+  assert.match(kit, /<h2 className="pane-head-title" data-pane-title="">/);
+  const threads = readFileSync(new URL("../components/dashboard/threads.tsx", import.meta.url), "utf8");
+  assert.match(threads, /<h2 className="thread-name" ref=\{titleRef\} data-pane-title="">/);
+  const files = readFileSync(new URL("../components/dashboard/thread-files.tsx", import.meta.url), "utf8");
+  assert.match(files, /<h2 className="tf-path mono" [^>]*tabIndex=\{-1\}>/);
+  assert.match(readFileSync(new URL("../components/app-error.tsx", import.meta.url), "utf8"), /<h1 ref=\{heading\} tabIndex=\{-1\}>/);
+  assert.match(readFileSync(new URL("../components/owner-key-reveal.tsx", import.meta.url), "utf8"), /<h2 id="owner-key-title" ref=\{titleRef\} tabIndex=\{-1\}>/);
+});
+
+test("Info and Files share one Done: the same classes, never underlined, the keyboard ring kept", () => {
+  const kit = readFileSync(new URL("../components/kit.tsx", import.meta.url), "utf8");
+  assert.match(kit, /export function DoneButton\(\{ onClick \}: \{ onClick: \(\) => void \}\) \{\n  return \(\n    <button type="button" className="text-btn text-btn-strong done-btn" onClick=\{onClick\}>\n      Done\n    <\/button>/);
+  const info = readFileSync(new URL("../components/dashboard/bot-info.tsx", import.meta.url), "utf8");
+  const files = readFileSync(new URL("../components/dashboard/thread-files.tsx", import.meta.url), "utf8");
+  assert.match(info, /trailing=\{onDone \? <DoneButton onClick=\{onDone\} \/> : null\}/);
+  assert.match(files, /const done = <DoneButton onClick=\{onClose\} \/>;/);
+  for (const source of [info, files]) assert.doesNotMatch(source, />\s*Done\s*</, "no hand-made Done button");
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  const plain = css.indexOf(".text-btn:hover { text-decoration: underline;");
+  const done = css.indexOf(".done-btn, .done-btn:hover, .done-btn:focus-visible { text-decoration: none; }");
+  assert.ok(plain > 0 && done > plain, "Done's rule follows the text button's hover underline, so it wins at the same specificity");
+  assert.doesNotMatch(css, /\.done-btn[^{]*\{[^}]*outline: none/, "Done keeps its keyboard ring");
 });
 
 test("list rows name the newest shared version's author; Untrusted holds line 2 and the count moves up", () => {
   const source = readFileSync(new URL("../components/dashboard/thread-files.tsx", import.meta.url), "utf8");
   const row = source.slice(source.indexOf("{list.map((item) => {"), source.indexOf("</ul>"));
-  assert.match(row, /const author = latest\?\.version_author \?\? null;/);
+  assert.match(row, /const \{ version: shown, author, unavailable, spoken \} = rowDetail\(item\);/);
   assert.match(row, /const untrusted = author !== null && author\.id !== viewer\.as;/);
   assert.match(row, /\{author \? <span className="tf-by">\{author\.name\}<\/span> : null\}/);
   assert.doesNotMatch(row, /shared_by/, "the row never names the last sharer");
@@ -235,4 +273,71 @@ test("files panel copy: Title Case headings and buttons, no middle dots, no emoj
   const diff = readFileSync(new URL("../components/diff-view.tsx", import.meta.url), "utf8");
   assert.match(diff, /joiner = "→"/);
   assert.match(diff, /\{fromLabel\} \{joiner\} \{toLabel\}/);
+});
+
+const bot = (id: string, name: string): PublicBot => ({ id, name }) as PublicBot;
+const shareOf = (over: Partial<ThreadFileShare>): ThreadFileShare => ({
+  message_id: "msg_1",
+  parent_id: null,
+  version_id: "ver_1",
+  version_number: 1,
+  version_label: "v1",
+  shared_by: bot("bot_south", "South"),
+  version_author: bot("bot_south", "South"),
+  shared_at: "2026-12-16T10:00:00.000Z",
+  message_line: "",
+  ...over,
+});
+const fileOf = (over: Partial<ThreadFile>, shares: ThreadFileShare[]): ThreadFile => ({
+  project_id: "prj_1",
+  project_name: "Harbor Log",
+  file_id: "fil_1",
+  path: "notes/tide.txt",
+  available: true,
+  head_version_id: "ver_1",
+  head_version_number: 1,
+  head_version_label: "v1",
+  size: 12,
+  share_count: shares.length,
+  last_shared_at: "2026-12-16T10:00:00.000Z",
+  kind: "text",
+  shares,
+  ...over,
+});
+const gone = { available: false, project_name: null, head_version_id: null, head_version_number: null, head_version_label: null, size: null, kind: null } as const;
+
+test("an unavailable file's line 2 reads its newest shared version, then Unavailable; just Unavailable once the version is gone", () => {
+  // Available: the version and who wrote it.
+  assert.deepEqual(rowDetail(fileOf({}, [shareOf({})])), { version: "v1", author: bot("bot_south", "South"), unavailable: false, spoken: "v1 by South" });
+  // The bot left the project: the server keeps the version label and drops the author.
+  const left = fileOf(gone, [shareOf({ version_number: 3, version_label: "v3", version_author: null }), shareOf({ message_id: "msg_0" })]);
+  assert.deepEqual(rowDetail(left), { version: "v3", author: null, unavailable: true, spoken: "v3 unavailable" });
+  // A label missing but the number known still shows the real label.
+  assert.equal(rowDetail(fileOf(gone, [shareOf({ version_number: 2, version_label: null, version_author: null })])).version, "v2");
+  // An author never shows on an unavailable row, even if one were sent.
+  assert.equal(rowDetail(fileOf(gone, [shareOf({})])).author, null);
+  // The version was removed: no label, the word alone.
+  assert.deepEqual(rowDetail(fileOf(gone, [shareOf({ version_number: null, version_label: null, version_author: null })])), {
+    version: null,
+    author: null,
+    unavailable: true,
+    spoken: "unavailable",
+  });
+});
+
+test("unavailable rows: Unavailable sits on line 2 after the version, once, in ink-2; the trail never repeats it", () => {
+  const source = readFileSync(new URL("../components/dashboard/thread-files.tsx", import.meta.url), "utf8");
+  const row = source.slice(source.indexOf("{list.map((item) => {"), source.indexOf("</ul>"));
+  const [, line2] = row.split('<span className="row-preview tf-meta">');
+  assert.ok(line2);
+  const [meta, trail] = line2.split('<span className="row-trail">');
+  assert.ok(meta && trail);
+  assert.match(meta, /\{shown \? <span className="mono tf-version">\{shown\}<\/span> : null\}[\s\S]*\{unavailable \? <span className="tf-gone">Unavailable<\/span> : null\}/);
+  assert.doesNotMatch(trail, /Unavailable|tf-gone/, "the right column does not say it again");
+  assert.equal(row.match(/Unavailable/g)?.length, 1);
+  assert.doesNotMatch(row, /"unavailable"/, "the label says it once, through rowDetail");
+  assert.match(row, /\n\s+spoken,\n/);
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.tf-meta \.tf-gone \{ flex: none; color: var\(--ink-2\); white-space: nowrap; \}/);
+  assert.match(css, /\.tf-version \{ font-size: 12\.5px; color: var\(--ink-2\); \}/);
 });
