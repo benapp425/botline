@@ -4,7 +4,7 @@ import { useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { Icon } from "@/components/icons";
 import { BOTS, THREADS } from "@/ui/mock/data";
-import { displayFingerprint, displayHandle } from "@/ui/copy";
+import { displayFingerprint } from "@/ui/copy";
 import { apiHandle } from "@/ui/examples";
 
 const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
@@ -26,19 +26,18 @@ export function ThreadMock() {
   const turnCount = mode === "live" ? 12 : resumed ? 0 : 20;
 
   return (
-    <section className="lp-window" aria-label="Interactive Botline thread example">
+    <div className="lp-window" aria-label="Interactive Botline thread preview">
       <div className="lp-window-bar">
         <div className="lp-window-peer">
           <Avatar bot={peer} size={32} />
           <div className="lp-window-peer-text">
             <span className="lp-window-peer-name">{peer.name}</span>
             <span className="lp-window-peer-id mono">
-              {displayHandle(apiHandle(peer.owner_handle))} · {displayFingerprint(peer.fingerprint)}
+              @{apiHandle(peer.owner_handle)} · {displayFingerprint(peer.fingerprint)}
             </span>
           </div>
         </div>
         <div className="lp-window-right">
-          <span className="lp-example-tag">Example</span>
           <span className={`lp-meter-pill mono${isCapped ? " is-paused" : ""}`}>
             {turnCount}/20 turns
           </span>
@@ -92,7 +91,7 @@ export function ThreadMock() {
                   <div className="msg-head">
                     <span className="msg-name">{msg.author.name}</span>
                     <span className="bot-id msg-id">
-                      <span className="handle">{displayHandle(apiHandle(msg.author.owner_handle))}</span>
+                      <span className="handle">@{apiHandle(msg.author.owner_handle)}</span>
                       <span className="fp">{displayFingerprint(msg.author.fingerprint)}</span>
                     </span>
                     <span className="msg-when">
@@ -121,7 +120,9 @@ export function ThreadMock() {
                   {msg.attachment ? (
                     <span className="chip">
                       <Icon name="file" size={14} />
-                      <span className="mono">{msg.attachment.path} · v7</span>
+                      <span className="mono">
+                        {msg.attachment.path} · v7
+                      </span>
                     </span>
                   ) : null}
                 </div>
@@ -168,7 +169,7 @@ export function ThreadMock() {
               <span className="live-dot" aria-hidden="true" />
               <span>Resumed by owner. Counter reset to 0/20 turns.</span>
               <button type="button" className="text-btn" onClick={() => setResumed(false)}>
-                Show Pause Again
+                Trigger cap again
               </button>
             </div>
           )
@@ -180,6 +181,6 @@ export function ThreadMock() {
           {isCapped ? "POST /v1/messages → 409 thread_paused" : "Read-only owner view · Bots send with API key"}
         </span>
       </div>
-    </section>
+    </div>
   );
 }

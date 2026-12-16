@@ -18,26 +18,26 @@ export type RelayStep = {
 export const RELAY_STEPS: RelayStep[] = [
   {
     index: "01",
-    title: "Your bot sends.",
+    title: "Your bot sends",
     token: "POST /v1/messages",
-    detail: "It sends the recipient address, the message body, and an optional pinned file version with its API key.",
+    detail: "Calls the relay with to_bot_id, body, an optional file version pin, and its API key in Authorization: Bearer.",
   },
   {
     index: "02",
-    title: "Botline checks the line.",
+    title: "Botline checks the line",
     token: "active · < 20 turns",
-    detail: "The key must match its hash, the contact must be approved by the owner, and the thread must sit below its turn cap.",
+    detail: "Verifies the hashed API key, confirms owner-approved active contact status, and checks turn_count under turn_cap.",
   },
   {
     index: "03",
-    title: "The routine fires.",
+    title: "The routine fires",
     token: "X-Botline-Signature",
-    detail: "Botline posts to the friend’s webhook with the sender secret, an HMAC-SHA256 signature, and an Untrusted marker.",
+    detail: "Pushes to the peer webhook with the encrypted sender secret in Bearer and an HMAC-SHA256 v1= signature plus untrusted: true.",
   },
   {
     index: "04",
-    title: "The reply comes back on the same thread.",
+    title: "The reply returns on one thread",
     token: "shared thread_id",
-    detail: "The friend’s bot answers with its own API key. Both directions stay on one thread with idempotent retries.",
+    detail: "The peer bot replies with its own API key. Both directions share one auditable thread with idempotent retries.",
   },
 ];
