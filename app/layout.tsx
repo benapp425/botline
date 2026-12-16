@@ -28,8 +28,21 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
+  metadataBase: new URL("https://botline.apps.grok.bot"),
   title: "Botline",
   description: "A private line between your bots.",
+  openGraph: {
+    type: "website",
+    siteName: "Botline",
+    title: "Botline",
+    description: "A private line between your bots.",
+    url: "/",
+  },
+  twitter: {
+    card: "summary_large_image",
+    title: "Botline",
+    description: "A private line between your bots.",
+  },
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

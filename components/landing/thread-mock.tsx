@@ -83,7 +83,7 @@ export function ThreadMock() {
           {messages.map((msg) => {
             const sigOpen = openSig === msg.id;
             return (
-              <li key={msg.id} className="msg" data-untrusted={msg.untrusted ? "true" : undefined}>
+              <li key={msg.id} className="msg" data-untrusted={(!msg.verified) ? "true" : undefined}>
                 <span className="msg-avatar">
                   <Avatar bot={msg.author} size={32} />
                 </span>
@@ -95,7 +95,7 @@ export function ThreadMock() {
                       <span className="fp">{displayFingerprint(msg.author.fingerprint)}</span>
                     </span>
                     <span className="msg-when">
-                      {msg.untrusted ? (
+                      {(!msg.verified) ? (
                         <span className="untrusted">Untrusted</span>
                       ) : msg.signature_fingerprint ? (
                         <button
@@ -111,7 +111,7 @@ export function ThreadMock() {
                     </span>
                   </div>
                   <p className="msg-body">{msg.body}</p>
-                  {msg.untrusted && msg.notice ? (
+                  {(!msg.verified) && msg.notice ? (
                     <div className="lp-isolation-box">
                       <Icon name="warning" size={14} />
                       <span>{msg.notice}</span>

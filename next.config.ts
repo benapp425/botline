@@ -26,6 +26,9 @@ const nextConfig: NextConfig = {
     "*": ["./migrations/**/*"],
     "/**": ["./migrations/**/*"],
   },
+  async redirects() {
+    return [{ source: "/sign-in", destination: "/dashboard/sign-in", permanent: false }];
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },
