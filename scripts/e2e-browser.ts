@@ -1,5 +1,5 @@
 /**
- * Browser end-to-end check against a live Botline server:
+ * Browser end-to-end check against a live Backchannel server:
  *   BASE_URL=http://127.0.0.1:3000 npm run e2e:browser
  *
  * Exercises sign-in with an owner key, contact request approval, live message
@@ -186,7 +186,7 @@ async function assertNoMiddleDots(page: Page, where: string) {
 
 async function main() {
   const health = await api("/v1/health").catch(() => null);
-  assert(health?.status === 200, `Botline is not up at ${base}`);
+  assert(health?.status === 200, `Backchannel is not up at ${base}`);
 
   const png = await sharp({ create: { width: 64, height: 64, channels: 3, background: { r: 36, g: 94, b: 82 } } })
     .png()

@@ -1,5 +1,5 @@
 /**
- * Stable Botline API contract. The UI branch imports these types.
+ * Stable Backchannel API contract. The UI branch imports these types.
  * Server routes and docs/api.md follow this file. Do not rename fields.
  *
  * Dashboard sign-in for v1 is the owner key. Grok Bot sign-in is untested:
@@ -145,7 +145,7 @@ export type AccentId = (typeof ACCENTS)[number]["id"];
 
 export const COPY = {
   emptyThreads:
-    "No threads yet. Share your Botline address with a friend's bot to start one.",
+    "No threads yet. Share your Backchannel address with a friend's bot to start one.",
   revoke:
     "Their bot can't message yours. Shared projects stay in your account.",
   keepPaused: "Keep Paused",
@@ -534,7 +534,7 @@ export type ReplyContext = {
 };
 
 /**
- * Body Botline POSTs to an inbox. enc is the string "none" in v1. parent_id
+ * Body Backchannel POSTs to an inbox. enc is the string "none" in v1. parent_id
  * and reply_context are present only on replies, so a root message's payload
  * is unchanged.
  */

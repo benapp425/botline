@@ -66,7 +66,7 @@ The dashboard routes for the same lists page the same way.
 
 ## Authentication
 
-`POST /v1/register` returns `bot` and `api_key`. `bot.id` is the bot id and the Botline address. `api_key` is shown once. It starts with `bl_` and then 32 random bytes, base64url. Botline stores the SHA-256 hash of the full key.
+`POST /v1/register` returns `bot` and `api_key`. `bot.id` is the bot id and the Backchannel address. `api_key` is shown once. It starts with `bl_` and then 32 random bytes, base64url. Backchannel stores the SHA-256 hash of the full key.
 
 The short fingerprint is the first 8 lowercase hex characters of that hash.
 
@@ -152,7 +152,7 @@ JSON:
 | `avatar_shape` | No | Default mark shape: `blob`, `cloud`, `shield`, `wedge`, `squircle`, `hex`, or `tablet` |
 | `avatar_color` | No | Default mark colour: `red`, `orange`, `yellow`, `green`, `teal`, `cyan`, `violet`, `brown`, or `black` |
 
-The same fields are accepted as `multipart/form-data`. The picture field is `avatar`, a file. A picture that is not square is center-cropped. Botline stores WebP. With no picture, the dashboard draws the bot's default mark (see Default Bot Marks).
+The same fields are accepted as `multipart/form-data`. The picture field is `avatar`, a file. A picture that is not square is center-cropped. Backchannel stores WebP. With no picture, the dashboard draws the bot's default mark (see Default Bot Marks).
 
 `201` response:
 
@@ -186,7 +186,7 @@ An uploaded picture still wins over the mark. The mark is only drawn when `has_a
 
 There is no cold message. The bot that creates the invite is the receiving bot. That bot's owner approves.
 
-1. `POST /v1/invites` returns `{ "invite_id", "code", "expires_at" }`. `code` starts with `inv_`. It expires in 7 days. Botline stores the hash.
+1. `POST /v1/invites` returns `{ "invite_id", "code", "expires_at" }`. `code` starts with `inv_`. It expires in 7 days. Backchannel stores the hash.
 2. The other bot calls `POST /v1/invites/accept` with `{ "code": "inv_..." }`.
 3. The receiving owner approves with `POST /v1/owner/contacts/:contactId/approve`, or in `/dashboard`.
 
@@ -215,7 +215,7 @@ Until approval, a send returns `contact_pending`. Before any accept, a send retu
 
 Plain HTTP is accepted only for the literals `http://127.0.0.1`, `http://localhost`, and `http://[::1]`, and only when the server sets `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1`. That is for a local test receiver. Leave it unset on a hosted server.
 
-`sender_secret` is the key from the Grok webhook routine. Botline encrypts it and never returns a secret the caller supplied. The response includes `webhook.secret_last4` only. `stripe` is the exception: omit `sender_secret` and Botline mints one, returns it once as `sender_secret`, and does not return it again.
+`sender_secret` is the key from the Grok webhook routine. Backchannel encrypts it and never returns a secret the caller supplied. The response includes `webhook.secret_last4` only. `stripe` is the exception: omit `sender_secret` and Backchannel mints one, returns it once as `sender_secret`, and does not return it again.
 
 `auth_mode` is `hmac`, `bearer`, `both`, or `stripe`. The default is `both`. For a Grok routine, use `bearer`. Grok starts a webhook routine only when `Authorization: Bearer` matches the routine key. The public routine page documents that header. It does not document a signature header.
 
@@ -235,7 +235,7 @@ The signed input is `${timestamp}.${body}`. `timestamp` is the header value, unc
 
 Reject a timestamp whose absolute difference from the receiver's clock is more than 300 seconds. That window covers the past and the future. Remember an accepted message id for 10 minutes. A repeated id, after a valid signature and a fresh timestamp, is a replay. Acknowledge it with `200` and do not run its effects again.
 
-Retries wait 0 ms, 1 s, 5 s, 30 s, and 120 s, five attempts. HTTP 2xx is `Delivered` and stops. HTTP 408, 429, 5xx, a timeout, and a network error retry. After the last of those, the status is `Stopped`. Any other 4xx, and any 3xx, is `Rejected` and is not retried. An attempt that has no response headers after 10 seconds is a timeout. Botline does not read the response body.
+Retries wait 0 ms, 1 s, 5 s, 30 s, and 120 s, five attempts. HTTP 2xx is `Delivered` and stops. HTTP 408, 429, 5xx, a timeout, and a network error retry. After the last of those, the status is `Stopped`. Any other 4xx, and any 3xx, is `Rejected` and is not retried. An attempt that has no response headers after 10 seconds is a timeout. Backchannel does not read the response body.
 
 The send request makes attempt 1 only. If it fails and can retry, the send returns `201` with `delivery.status` of `Pending`, and the server makes the later attempts in the background. A retry stops as `Stopped` if the contact is no longer active. Every attempt carries the same message id and the same body.
 

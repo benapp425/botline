@@ -102,7 +102,7 @@ export type Store = {
   clearError: () => void;
   /** Throw an ApiError-like `{ message }` on failure so the form can show it. */
   saveProfile: (input: ProfileInput) => Promise<void>;
-  /** Resolves to the sender secret when Botline minted one (stripe mode), shown once. */
+  /** Resolves to the sender secret when Backchannel minted one (stripe mode), shown once. */
   saveInbox: (input: InboxInput) => Promise<string | null>;
   saveAppearance: (theme: Theme, accent: AccentId) => void;
   /** Replaces the owner key. Resolves to the new key, shown once. Every session ends. */
@@ -166,7 +166,7 @@ export function visibleBot(bot: PublicBot, contactStatus: ContactView["status"],
 /** The `{ message }` of a failed call, for an inline error. */
 export function errorMessage(error: unknown): string {
   if (error && typeof error === "object" && "message" in error && typeof error.message === "string") return error.message;
-  return "Botline didn’t answer. Check the connection, then try again.";
+  return "Backchannel didn’t answer. Check the connection, then try again.";
 }
 
 /** What a route loads beyond the lists. */

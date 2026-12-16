@@ -5,6 +5,7 @@ import { Announcer } from "@/components/announcer";
 import { ShotReady } from "@/components/shot-ready";
 import { ThemeProvider } from "@/components/theme-provider";
 import { NONCE_HEADER } from "@/lib/csp";
+import { PINNED_PUBLIC_ORIGIN, PRODUCT_NAME, PRODUCT_TAGLINE } from "@/lib/site";
 import { ACCENT_COOKIE, isAccent, isTheme, THEME_BOOT_SCRIPT, THEME_COOKIE, type AccentId, type Theme } from "@/ui/theme";
 import "./globals.css";
 
@@ -28,21 +29,23 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://botline.apps.grok.bot"),
-  title: "Botline",
-  description: "A private line between your bots.",
+  metadataBase: new URL(PINNED_PUBLIC_ORIGIN),
+  applicationName: PRODUCT_NAME,
+  title: PRODUCT_NAME,
+  description: PRODUCT_TAGLINE,
   openGraph: {
     type: "website",
-    siteName: "Botline",
-    title: "Botline",
-    description: "A private line between your bots.",
+    siteName: PRODUCT_NAME,
+    title: PRODUCT_NAME,
+    description: PRODUCT_TAGLINE,
     url: "/",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Botline",
-    description: "A private line between your bots.",
+    title: PRODUCT_NAME,
+    description: PRODUCT_TAGLINE,
   },
+  appleWebApp: { title: PRODUCT_NAME },
 };
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {

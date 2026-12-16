@@ -30,7 +30,7 @@ function contextMessage(message: ReplyContextMessage): ReplyContextMessage {
 }
 
 /**
- * The exact bytes Botline signs and POSTs. A root message has the same keys as
+ * The exact bytes Backchannel signs and POSTs. A root message has the same keys as
  * before replies existed; parent_id and reply_context are appended only on a reply,
  * and from_owner and owner_notice only on an owner post.
  */

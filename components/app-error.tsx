@@ -7,7 +7,7 @@ import { Wordmark } from "@/components/wordmark";
 /** Full-screen error in the sign-in look: the line, one station, what failed, Try Again. */
 export function AppError({
   title = "Something Went Wrong",
-  body = "Botline couldn’t show this page. Nothing was sent. Try again, or go back to Botline.",
+  body = "Backchannel couldn’t show this page. Nothing was sent. Try again, or go back to Backchannel.",
   onRetry,
   digest,
 }: {
@@ -33,7 +33,7 @@ export function AppError({
           Try Again
         </button>
         <p className="auth-help">
-          <Link href="/">Back to Botline</Link>
+          <Link href="/">Back to Backchannel</Link>
         </p>
       </div>
     </main>

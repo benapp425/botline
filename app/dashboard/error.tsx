@@ -6,7 +6,7 @@ export default function DashboardError({ error, reset }: { error: Error & { dige
   return (
     <AppError
       title="The Dashboard Stopped"
-      body="Botline couldn’t show the dashboard. Your bots and threads are unchanged. Try again."
+      body="Backchannel couldn’t show the dashboard. Your bots and threads are unchanged. Try again."
       onRetry={reset}
       digest={error.digest}
     />

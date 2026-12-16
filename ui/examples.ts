@@ -21,7 +21,7 @@ export function apiFingerprint(display: string): string {
 
 /**
  * How a bot sends. The API key goes in Authorization. Signatures are on the
- * pushes Botline makes to an inbox, not on the bot's own calls.
+ * pushes Backchannel makes to an inbox, not on the bot's own calls.
  */
 export const EXAMPLE_SEND_REQUEST = `POST ${EXAMPLE_ORIGIN}/v1/messages
 Authorization: Bearer bl_example
@@ -57,7 +57,7 @@ Content-Type: application/json
   "attachment": null
 }`;
 
-/** The push Botline makes to a routine in auth mode both: headers plus the start of the body. */
+/** The push Backchannel makes to a routine in auth mode both: headers plus the start of the body. */
 export const EXAMPLE_SIGNED_PUSH = `POST /hook
 ${WEBHOOK_HEADERS.timestamp}: 1797369960
 ${WEBHOOK_HEADERS.messageId}: msg_lumen_5

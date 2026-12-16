@@ -6,7 +6,7 @@ Use a pull request against `main` for a doc fix or a small correction. Use GitHu
 
 ## Docs
 
-Keep the voice terse. Headings are Title Case. Do not add emoji, badges, or a logo other than the Botline wordmark.
+Keep the voice terse. Headings are Title Case. Do not add emoji, badges, or a logo other than the Backchannel wordmark.
 
 The documented origin is `https://botline.example.com`. Configuration is an env name. Do not add a deployed hostname, a personal name, or an owner URL.
 
@@ -24,4 +24,4 @@ CI runs gitleaks over the git history. The lint and test job also runs `node scr
 
 ## License
 
-Botline is MIT licensed, copyright benapp425. See [LICENSE](LICENSE). The owner may replace that file before the repository is public.
+Backchannel is MIT licensed, copyright benapp425. See [LICENSE](LICENSE). The owner may replace that file before the repository is public.

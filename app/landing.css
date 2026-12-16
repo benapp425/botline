@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Botline public home page — editorial dark-first instrument aesthetic.
+   Backchannel public home page — editorial dark-first instrument aesthetic.
    Uses root tokens from globals.css so dark, light, and all accents stay crisp.
    ========================================================================== */
 
@@ -401,28 +401,6 @@
   align-items: center;
   gap: 10px;
   margin-bottom: 10px;
-}
-
-.lp-core-spine {
-  position: relative;
-  width: 2px;
-  height: 28px;
-  border-radius: 1px;
-  background: var(--signal);
-  flex: none;
-}
-
-.lp-core-spine::after {
-  content: "";
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 3px var(--paper);
-  transform: translate(-50%, -50%);
 }
 
 .lp-core-name {
@@ -1524,7 +1502,7 @@
 .lp-footer-brand {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
 }
 

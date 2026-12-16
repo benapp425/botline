@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Botline. One line, quiet surfaces, system UI in the app, serif on the page.
+   Backchannel. One line, quiet surfaces, system UI in the app, serif on the page.
    ========================================================================== */
 
 :root {
@@ -33,7 +33,7 @@
   --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
   --motion: 240ms;
   --motion-fast: 200ms;
-  --side-w: 220px;
+  --side-w: 248px;
   --list-w: 360px;
   --info-w: 0px;
   --tabbar-h: 49px;
@@ -193,58 +193,34 @@ code { font-family: var(--font-mono); }
 .state-signal { color: var(--signal); }
 .state-active, .state-muted { color: var(--ink-2); }
 
-/* ---------- Wordmark ---------- */
+/* ---------- Brand lockup ---------- */
 
 .wordmark-link { color: var(--ink); text-decoration: none; display: inline-flex; border-radius: 6px; }
 .wordmark-link:hover { text-decoration: none; }
-.wordmark {
-  display: inline-flex;
-  align-items: baseline;
-  font-family: var(--font-serif);
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-  line-height: 1;
-  white-space: nowrap;
+/* Mark, 9 px gap, wordmark at scale 0.35 (md); lg is the same lockup at 1.25x. */
+.lockup { display: inline-flex; align-items: center; flex: none; line-height: 0; }
+.lockup-mark, .lockup-word { display: block; flex: none; }
+.lockup img { display: block; user-select: none; }
+.lockup-md { gap: 9px; }
+.lockup-md .lockup-mark img { width: 32px; height: 32px; }
+.lockup-md .lockup-word img { width: 176.73px; height: 37.24px; }
+.lockup-lg { gap: 11px; }
+.lockup-lg .lockup-mark img { width: 40px; height: 40px; }
+.lockup-lg .lockup-word img { width: 220.91px; height: 46.55px; }
+/* Phones: a header with navigation shows the wordmark alone at scale 0.30. */
+@media (max-width: 479px) {
+  .lockup-compact .lockup-mark { display: none; }
+  .lockup-compact .lockup-word img { width: 151.48px; height: 31.92px; }
 }
-.wordmark-sm { font-size: 21px; }
-.wordmark-md { font-size: 24px; }
-.wordmark-lg { font-size: 34px; }
-/* The "l" is drawn as a real stem: the width and ascender height of Newsreader's own "l" at 500.
-   From 32 px up one signal station sits on the stem at mid-height, inside the x-height band and
-   well below the "i" dot, so the two never read as a pair. Under 32 px there is no station. */
-.wordmark-l {
-  position: relative;
-  display: inline-block;
-  width: max(2px, 0.088em);
-  height: 0.74em;
-  margin: 0 0.07em 0 0.055em;
-  background: currentColor;
-  border-radius: 0.5px;
-}
-.wordmark-station {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  display: none;
-  width: 0.17em;
-  height: 0.17em;
-  border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 0.04em var(--paper);
-  transform: translate(-50%, -50%);
-}
-.wordmark-lg .wordmark-station, .wordmark-xl .wordmark-station { display: block; }
-.wordmark-xl { font-size: 64px; }
-.linemark .wordmark-station { display: block; top: 50%; width: 7px; height: 7px; box-shadow: none; transform: translate(-50%, -50%); }
-.linemark {
-  position: relative;
-  display: inline-block;
-  width: 1.5px;
-  height: 22px;
-  background: var(--ink);
-  border-radius: 1px;
-  font-size: 22px;
+.brand-mark { display: inline-flex; line-height: 0; }
+.brand-mark img { display: block; width: 32px; height: 32px; }
+/* Light and dark files: follow data-theme, or the system setting when the theme is "system". */
+img.brand-dark { display: none; }
+[data-theme="dark"] img.brand-light { display: none; }
+[data-theme="dark"] img.brand-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] img.brand-light { display: none; }
+  [data-theme="system"] img.brand-dark { display: block; }
 }
 
 /* ---------- Buttons ---------- */
@@ -519,8 +495,9 @@ code { font-family: var(--font-mono); }
 
 .sidebar { display: none; }
 .side { display: flex; flex-direction: column; min-height: 100%; padding: 0 0 8px; }
-.side-head { height: 52px; display: flex; align-items: center; padding: 0 18px; flex: none; }
-.side-linemark { display: none; color: var(--ink); padding: 8px 12px; }
+/* The mark's ink starts 5 px inside its box, so 13 px lines it up with the nav icons at 18 px. */
+.side-head { height: 52px; display: flex; align-items: center; padding: 0 13px; flex: none; }
+.side-linemark { display: none; color: var(--ink); padding: 4px; border-radius: 8px; }
 .side-nav { display: grid; gap: 1px; padding: 6px 8px 0; }
 .side-item {
   position: relative;
@@ -2438,3 +2415,6 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) {
   [data-theme="system"] .sheet .btn-destructive { background: #e84447; color: #fff; }
 }
+
+/* The auth screens draw a centre line; the lockup sits on paper with its clear space so the line stops at it. */
+.auth-form > .wordmark-link { background: var(--paper); padding: 10px; margin: -10px; }

@@ -9,12 +9,12 @@ export default function NotFound() {
         <Wordmark href="/" size="lg" />
         <span className="auth-station auth-station-off" aria-hidden="true" />
         <h1>Page Not Found</h1>
-        <p className="auth-lede">That address isn’t on Botline.</p>
+        <p className="auth-lede">That address isn’t on Backchannel.</p>
         <Link className="btn btn-primary btn-block" href="/dashboard">
           Open the Dashboard
         </Link>
         <p className="auth-help">
-          <Link href="/">Back to Botline</Link>
+          <Link href="/">Back to Backchannel</Link>
         </p>
       </div>
     </main>

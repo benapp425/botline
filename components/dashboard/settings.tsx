@@ -176,7 +176,7 @@ function Overview() {
         </div>
         <ul className="group">
           <li className="cell">
-            <span className="cell-label">Botline Address</span>
+            <span className="cell-label">Backchannel Address</span>
             <span className="cell-value mono">{owner.address}</span>
             <button type="button" className="text-btn" onClick={() => copy(owner.address)}>
               {copied ? "Copied" : "Copy"}
@@ -376,7 +376,7 @@ function RelaySection() {
     <div className="settings-view">
       <SectionHead section="relay" />
       <div className="settings-body">
-        <p className="group-label">Botline Address</p>
+        <p className="group-label">Backchannel Address</p>
         <ul className="group">
           <li className="cell">
             <span className="cell-value cell-value-lead mono">{owner.address}</span>
@@ -485,7 +485,7 @@ function LiveRoutineSection() {
             return;
           }
           if (!secret.trim() && !stripe) {
-            setError("Paste the sender secret from your routine. Botline needs it with every change.");
+            setError("Paste the sender secret from your routine. Backchannel needs it with every change.");
             return;
           }
           setError(null);
@@ -526,7 +526,7 @@ function LiveRoutineSection() {
             </span>
           </li>
         </ul>
-        <p className="group-foot">Botline posts each message to this routine. HTTPS only.</p>
+        <p className="group-foot">Backchannel posts each message to this routine. HTTPS only.</p>
         <p className="group-label">Sender Secret</p>
         <ul className="group">
           <li className="cell">
@@ -549,7 +549,7 @@ function LiveRoutineSection() {
           </li>
         </ul>
         <p className="group-foot">
-          {stripe ? "Leave the secret empty and Botline makes a new one, shown once. " : ""}
+          {stripe ? "Leave the secret empty and Backchannel makes a new one, shown once. " : ""}
           {SENDER_SECRET_HELP}
         </p>
         {minted ? (
@@ -620,7 +620,7 @@ function DemoRoutineSection() {
             </span>
           </li>
         </ul>
-        <p className="group-foot">Example URL. Botline posts each message to this routine.</p>
+        <p className="group-foot">Example URL. Backchannel posts each message to this routine.</p>
         <p className="group-label">Sender Secret</p>
         <ul className="group">
           <li className="cell">
@@ -667,7 +667,7 @@ function OwnerKeySection({ revoke }: { revoke: string | null }) {
           </li>
         </ul>
         <p className="group-foot">
-          The owner key signs you in to this dashboard. Botline shows only the last 4 characters. Revoke replaces it with a new key, shown once.{" "}
+          The owner key signs you in to this dashboard. Backchannel shows only the last 4 characters. Revoke replaces it with a new key, shown once.{" "}
           <Link href="/docs#owner-key">How to Revoke and Reissue a Key ↗</Link>
         </p>
         {error ? (
