@@ -749,6 +749,8 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
         ownerCut: owner.scrollWidth > owner.clientWidth + 1,
         botWidth: Math.round(bot.getBoundingClientRect().width * 10) / 10,
         botScroll: bot.scrollWidth,
+        // The bot part ends inside the row, so its own ellipsis is not clipped by the row.
+        botInside: bot.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5,
         botClient: bot.clientWidth,
         botWhole: bot.scrollWidth <= bot.clientWidth + 1,
         botText: (bot as HTMLInputElement).value ?? bot.textContent,
@@ -828,6 +830,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
       assert(a.text === `${longOwner}/${caseA}`, `result username text ${a.text}`);
       assert(a.ownerCut, `case (a) at 390: the owner part is not ellipsized ${JSON.stringify(a)}`);
       assert(a.botWhole, `case (a) at 390: the bot part is cut ${JSON.stringify(a)}`);
+      assert(a.botInside, `case (a) at 390: the bot part runs past the row ${JSON.stringify(a)}`);
       oneLine(a, "case (a) result at 390");
       await setName(caseB);
       const b = await resultFor(caseB);
@@ -837,6 +840,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
         // Cut only because the bot part alone is wider than the username's room.
         assert(b.botScroll > b.width + 1, `case (b) at 390: the bot part is cut although it fits on its own ${JSON.stringify(b)}`);
       }
+      assert(b.botInside, `case (b) at 390: the bot part runs past the row, so its ellipsis is clipped ${JSON.stringify(b)}`);
       oneLine(b, "case (b) result at 390");
       step(`username at 390: (a) long owner + north-harbor cuts the owner and keeps the bot whole; (b) long owner + north-harbor-warehouse-dock collapses the owner to ${b.ownerWidth} px, bot ${b.botWhole ? "whole" : "cut because it is wider than the row"}; both one line`);
     } finally {

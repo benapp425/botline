@@ -2755,11 +2755,12 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .search-error { grid-column: 1 / -1; padding: 0 10px 10px 62px; }
 .search-username { font-family: var(--font-mono); font-size: 12.5px; }
 
-/* Username: owner/bot on one line. The owner part (with its slash) gives way first; the bot part only when too long alone. */
+/* Username: owner/bot on one line. The owner part gives way first; the bot part (which carries the slash) only when too long alone. */
 .username { display: inline-flex; max-width: 100%; min-width: 0; white-space: nowrap; }
 /* Shrinks first, but never below its ellipsis (about one character). */
-.username-owner { flex: 0 1 auto; min-width: 1.1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.username-bot { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The owner gives way first (huge shrink factor); once it is down to its ellipsis, the bot part shrinks and ellipsizes inside the row. */
+.username-owner { flex: 0 1000000 auto; min-width: 1.1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.username-bot { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-username.username { display: flex; }
 .search-state { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
 .search-send { white-space: nowrap; }
