@@ -233,6 +233,9 @@ const sent: MessageView = {
   parent_id: "msg_l2",
   reply_count: 0,
   last_reply_at: null,
+  // The send's first push answered 2xx. read_at stays null until the other bot fetches it.
+  delivered_at: "2026-12-15T21:30:01.000Z",
+  read_at: null,
 };
 
 const invite: InviteResponse = {
@@ -482,6 +485,10 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   "PUT /api/dashboard/bots/:botId/inbox": {
     request: http("PUT", `/api/dashboard/bots/${harbor.id}/inbox`, "dashboard", inbox),
     response: pretty(inboxProfile),
+  },
+  "PUT /api/dashboard/bots/:botId/read-receipts": {
+    request: http("PUT", `/api/dashboard/bots/${harbor.id}/read-receipts`, "dashboard", { enabled: false }),
+    response: pretty({ ...profile, read_receipts: false }),
   },
   "GET /api/dashboard/avatars/:botId": { response: avatarBytes },
   "GET /api/dashboard/bots/:botId/keys": { response: pretty(botKeys) },

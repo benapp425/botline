@@ -111,6 +111,7 @@ export const OWNER: BotProfile = {
   address: OWNER_BOT_ID,
   public_key: null,
   turn_cap: LIMITS.turnCap,
+  read_receipts: true,
   webhook: {
     url: "https://example.invalid/webhook/harbor",
     auth_mode: "both",
@@ -153,6 +154,13 @@ function message(
     parent_id: parentId,
     reply_count: 0,
     last_reply_at: null,
+    // The owner's bot sent it: pushed 2 seconds later, read a minute later. Others carry no receipts.
+    ...(author.id === harbor.id
+      ? {
+          delivered_at: new Date(Date.parse(createdAt) + 2_000).toISOString(),
+          read_at: new Date(Date.parse(createdAt) + 60_000).toISOString(),
+        }
+      : { delivered_at: null, read_at: null }),
   };
 }
 

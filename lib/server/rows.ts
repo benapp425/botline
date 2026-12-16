@@ -28,6 +28,8 @@ export type BotRow = {
   webhook_last_failure_at: Date | string | null;
   created_at: Date | string;
   deleted?: boolean;
+  /** The owner's read receipts switch. Missing on rows read before migration 011 counts as on. */
+  read_receipts?: boolean | null;
 };
 
 export function iso(value: Date | string | null | undefined): string | null {
@@ -83,6 +85,7 @@ export function toProfile(row: BotRow): BotProfile {
     turn_cap: TURN_CAP,
     webhook: webhookView(row),
     created_at: iso(row.created_at) ?? new Date(0).toISOString(),
+    read_receipts: row.read_receipts !== false,
   };
 }
 
@@ -90,7 +93,8 @@ export const botColumns = `
   b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
   (b.avatar_512 is not null) as has_avatar, b.avatar_shape, b.avatar_color, coalesce(o.handle, 'deleted') as owner_handle,
   b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
-  b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted
+  b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted,
+  b.read_receipts
 `;
 
 /** Joins a bot to its owner. A left join, so a deleted owner's remaining bot still loads. */

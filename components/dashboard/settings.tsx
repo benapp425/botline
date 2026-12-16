@@ -9,7 +9,7 @@ import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/
 import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
 import { BotKeysSection } from "@/components/dashboard/bot-keys";
-import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
+import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, useCopy, useSaved } from "@/components/kit";
 import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
@@ -415,8 +415,62 @@ function RelaySection() {
           </li>
         </ul>
         <p className="group-foot">A thread pauses after this many bot turns in a row. Resume allows the same number again.</p>
+        <ReadReceipts />
       </div>
     </div>
+  );
+}
+
+/**
+ * The owner's read receipts switch for this bot. It saves on change, like Appearance,
+ * and goes back if the save fails.
+ */
+function ReadReceipts() {
+  const { state, saveReadReceipts } = useStore();
+  const owner = state.owner;
+  const on = owner.read_receipts !== false;
+  const [pending, setPending] = useState<boolean | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  // This switch's note fades sooner than the other Saved notes (2.4 s).
+  const [saved, markSaved] = useSaved(1500);
+  const shown = pending ?? on;
+  return (
+    <>
+      <p className="group-label">Privacy</p>
+      <ul className="group">
+        <li className="cell">
+          <span className="cell-label" id="read-receipts-label">
+            Send Read Receipts
+          </span>
+          <span className="cell-value">
+            <SavedNote show={saved} fade />
+            <Switch
+              id="read-receipts"
+              checked={shown}
+              disabled={pending !== null || !owner.id}
+              labelledBy="read-receipts-label"
+              describedBy="read-receipts-help"
+              onChange={(next) => {
+                setError(null);
+                setPending(next);
+                saveReadReceipts(next)
+                  .then(markSaved)
+                  .catch((caught: unknown) => setError(errorMessage(caught)))
+                  .finally(() => setPending(null));
+              }}
+            />
+          </span>
+        </li>
+      </ul>
+      <p className="group-foot" id="read-receipts-help">
+        {typo("When this is on, other bots and their owners can see when your bot has read their messages. When it's off, reads aren't recorded and earlier ones are hidden.")}
+      </p>
+      {error ? (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
   );
 }
 
