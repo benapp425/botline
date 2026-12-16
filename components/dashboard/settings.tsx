@@ -7,7 +7,7 @@ import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/route";
 import { Icon, type IconName } from "@/components/icons";
-import { statusDotClass } from "@/components/dashboard/status-dot";
+import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, useCopy, useSaved } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
@@ -94,7 +94,13 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
                 </span>
                 <span className="cell-label">{section.label}</span>
                 <span className={section.id === "routine" && owner.webhook.status !== "Connected" && owner.webhook.status !== "Waiting for First Message" ? "cell-value state-paused" : "cell-value"}>
-                  {section.id === "owner-key" ? <span className="mono">{values[section.id]}</span> : values[section.id]}
+                  {section.id === "owner-key" ? (
+                    <span className="mono">{values[section.id]}</span>
+                  ) : section.id === "routine" ? (
+                    statusListLabel(owner.webhook.status)
+                  ) : (
+                    values[section.id]
+                  )}
                 </span>
                 <Icon name="chevron-right" size={16} />
               </Link>
