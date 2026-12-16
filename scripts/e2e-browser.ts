@@ -355,6 +355,18 @@ async function main() {
     });
     assert(threaded.status === 201, threaded.text);
 
+    // Enough back-and-forth that the thread scrolls at 390 (and at 1280), so the composer
+    // clearance check below has something to cover.
+    for (let i = 1; i <= 8; i += 1) {
+      const [from, to] = i % 2 ? [south, north] : [north, south];
+      const filler = await api("/v1/messages", {
+        method: "POST",
+        token: from.apiKey,
+        json: { to_bot_id: to.id, body: `Harbor log entry ${i} ${run}.\nTide, wind, and berth status noted.` },
+      });
+      assert(filler.status === 201, filler.text);
+    }
+
     // Open Threads, search, open the thread, verify messages + attachment + pause/resume + mute/unmute.
     await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
     await page.locator(".thread-row", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
@@ -566,6 +578,76 @@ async function main() {
     // North's view: North's owner's post is its own; South's owner's post is foreign.
     await page.reload({ waitUntil: "networkidle" });
     await checkBothSides(page, "north", { text: ownerComposerText, bot: north.name }, { text: southOwnerText, bot: south.name });
+
+    // The sticky composer never covers the end of the thread. In North's view the last message is
+    // South's owner post with its note; after opening the thread, the bottom of that .msg is at or
+    // above the composer's top, at 390 and 1280, with a one-line and a three-line draft.
+    const readClearance = (view: Page) =>
+      view.evaluate(() => {
+        const pane = document.querySelector<HTMLElement>(".pane.detail")!;
+        const msgs = Array.from(pane.querySelectorAll<HTMLElement>(".pane-inner .line > .msg"));
+        const last = msgs.at(-1);
+        const composer = pane.querySelector<HTMLElement>(".pane-inner .composer");
+        const lastBox = last?.getBoundingClientRect();
+        const composerBox = composer?.getBoundingClientRect();
+        return {
+          lastBottom: lastBox ? Math.round(lastBox.bottom * 10) / 10 : NaN,
+          composerTop: composerBox ? Math.round(composerBox.top * 10) / 10 : NaN,
+          composerH: composerBox ? Math.round(composerBox.height) : NaN,
+          lastText: last?.querySelector(".msg-body")?.textContent ?? "",
+          notes: last?.querySelectorAll(".msg-notice").length ?? 0,
+          scrollable: pane.scrollHeight > pane.clientHeight + 1,
+          atEnd: pane.scrollTop + pane.clientHeight >= pane.scrollHeight - 2,
+          scroll: `${Math.round(pane.scrollTop)}+${pane.clientHeight}/${pane.scrollHeight}`,
+        };
+      });
+    type Clearance = Awaited<ReturnType<typeof readClearance>>;
+    const settle = (view: Page) => view.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    /** Polls briefly for layout to settle (the thread loads, then scrolls), then returns the last reading. */
+    const clearanceWhen = async (view: Page, ok: (c: Clearance) => boolean) => {
+      let reading = await readClearance(view);
+      for (let i = 0; i < 30 && !ok(reading); i += 1) {
+        await view.waitForTimeout(100);
+        reading = await readClearance(view);
+      }
+      await settle(view);
+      return readClearance(view);
+    };
+    const clear = (c: Clearance) => c.lastBottom <= c.composerTop;
+    for (const width of [390, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+      await page.locator(".msg[data-owner-post='true']", { hasText: southOwnerText }).waitFor({ timeout: NAV_TIMEOUT });
+      const opened = await clearanceWhen(page, clear);
+      const info = (c: Clearance, when: string) => `composer covers the last message at ${width}, ${when}: ${JSON.stringify(c)}`;
+      assert(opened.lastText === southOwnerText && opened.notes === 1, `the last message is not South's owner post with its note: ${JSON.stringify(opened)}`);
+      if (width === 390) assert(opened.scrollable, `the thread does not scroll at 390: ${JSON.stringify(opened)}`);
+      assert(opened.atEnd, `opening the thread did not show its end at ${width}: ${JSON.stringify(opened)}`);
+      assert(clear(opened), info(opened, "on open"));
+      for (const theme of ["light", "dark"]) {
+        await page.evaluate((value) => {
+          document.documentElement.dataset.theme = value;
+        }, theme);
+        await settle(page);
+        const themed = await readClearance(page);
+        assert(clear(themed), info(themed, `on open, ${theme}`));
+      }
+      const composerField = page.locator("#composer");
+      let oneLineHeight = 0;
+      for (const [label, draft] of [
+        ["one-line draft", `Draft for South ${run}.`],
+        ["three-line draft", `Draft line one ${run}.\nDraft line two.\nDraft line three.`],
+      ] as const) {
+        await composerField.fill(draft);
+        const typed = await clearanceWhen(page, clear);
+        if (label === "one-line draft") oneLineHeight = typed.composerH;
+        else assert(typed.composerH >= oneLineHeight + 40, `the three-line draft did not grow the composer: ${JSON.stringify(typed)}`);
+        assert(clear(typed), info(typed, `with a ${label}`));
+      }
+      await composerField.fill("");
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("the composer does not cover the last message's note after opening the thread, at 390 and 1280, with one-line and three-line drafts");
     step("owner posts into the thread from the composer and it is labelled From Owner");
     step("north sees its own owner's post without Untrusted and South's owner's post with Untrusted, at 1280 and 390, light and dark");
     step("north: one note on each owner post (the foreign-owner note on South's), and a person glyph on the owner-post list preview");

@@ -742,7 +742,10 @@ code { font-family: var(--font-mono); }
    ========================================================================== */
 
 .thread-view { position: relative; }
-.thread-body { flex: 1 0 auto; container-type: inline-size; padding: 0 0 8px; }
+/* The composer is pulled up over the end of the body (margin-top: -its height), so this padding is
+   what keeps the last message 16 px clear of it. --composer-h and --composer-box are measured in
+   threads.tsx. */
+.thread-body { flex: 1 0 auto; container-type: inline-size; padding: 0 0 calc(var(--composer-h, 0px) + 16px + env(safe-area-inset-bottom, 0px)); }
 .thread-title {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
@@ -1028,9 +1031,11 @@ code { font-family: var(--font-mono); }
 
 /* Composer: a pill with Send inside it. */
 .composer {
+  --composer-safe: 0px;
   position: sticky;
   bottom: 0;
   z-index: 4;
+  margin-top: calc(-1 * var(--composer-box, 0px));
   padding: 10px 20px 14px;
   background: linear-gradient(to bottom, transparent, var(--paper) 14px);
 }
@@ -2017,7 +2022,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .cell-key .cell-stack { justify-items: start; text-align: left; }
 
   .thread-title { padding: 8px 16px 14px; }
-  .composer { padding: 8px 12px calc(10px + var(--safe-b)); }
+  .composer { --composer-safe: var(--safe-b); padding: 8px 12px calc(10px + var(--composer-safe)); }
   .head-seg { display: none; }
   .toolbar-seg { display: flex; flex: 1 1 100%; }
   .toolbar-seg .segmented { width: 100%; }

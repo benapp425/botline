@@ -2,7 +2,7 @@
 
 import { announce } from "@/components/announcer";
 import Link from "next/link";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Avatar, type AvatarBot } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
@@ -430,6 +430,31 @@ function groupReplies(messages: MessageView[]): { message: MessageView; replies:
     .map((message) => ({ message, replies: byRoot.get(message.id) ?? [], orphan: Boolean(message.parent_id) }));
 }
 
+/** The pane that scrolls the thread view. */
+function scrollerOf(node: HTMLElement): HTMLElement | null {
+  return node.closest<HTMLElement>(".pane");
+}
+
+function atEnd(scroller: HTMLElement): boolean {
+  return scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+}
+
+function scrollToEnd(scroller: HTMLElement, behavior: ScrollBehavior) {
+  scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+}
+
+/*
+ * Writes the composer's height onto the thread view. --composer-box is its whole height and pulls
+ * it up over the end of the thread body; --composer-h leaves out the part that is the bottom
+ * safe-area inset (--composer-safe), because the body's padding adds that inset on its own.
+ */
+function measureComposer(view: HTMLElement, composer: HTMLElement) {
+  const box = composer.offsetHeight;
+  const safe = Number.parseFloat(getComputedStyle(composer).getPropertyValue("--composer-safe")) || 0;
+  view.style.setProperty("--composer-box", `${box}px`);
+  view.style.setProperty("--composer-h", `${Math.max(0, box - safe)}px`);
+}
+
 export function ThreadDetail({
   threadId,
   infoOpen,
@@ -450,10 +475,69 @@ export function ThreadDetail({
   const [kept, setKept] = useState(false);
   const initialIds = useRef<Set<string> | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLFormElement>(null);
+  const pinned = useRef(false);
+  const opened = useRef(false);
+  const followSend = useRef(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [titleUnder, setTitleUnder] = useState(false);
   const hasThread = Boolean(thread);
+  const loaded = Boolean(thread?.loaded);
+
+  /*
+   * Composer clearance. The sticky composer sits over the end of the thread body, and the body's
+   * bottom padding (its height + 16 px + the safe-area inset) keeps the last message clear of it.
+   * The height is measured here, so a multi-line draft is covered too. While the pane is scrolled
+   * to the end, a taller or shorter composer keeps it there.
+   */
+  useEffect(() => {
+    const view = viewRef.current;
+    const composer = composerRef.current;
+    if (!view || !composer) return;
+    measureComposer(view, composer);
+    if (typeof ResizeObserver === "undefined") return;
+    const scroller = scrollerOf(view);
+    const ghost = Boolean(view.closest(".pane-ghost"));
+    const onScroll = () => {
+      if (scroller) pinned.current = atEnd(scroller);
+    };
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
+    const observer = new ResizeObserver(() => {
+      measureComposer(view, composer);
+      if (scroller && pinned.current && !ghost) scrollToEnd(scroller, "instant");
+    });
+    observer.observe(composer);
+    return () => {
+      observer.disconnect();
+      scroller?.removeEventListener("scroll", onScroll);
+    };
+  }, [hasThread]);
+
+  /* Opening a thread, or switching to another (which remounts this view), shows its end at once. */
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    const composer = composerRef.current;
+    if (!loaded || opened.current || !view || !composer || view.closest(".pane-ghost")) return;
+    opened.current = true;
+    measureComposer(view, composer);
+    const scroller = scrollerOf(view);
+    if (!scroller) return;
+    scrollToEnd(scroller, "instant");
+    pinned.current = true;
+  }, [loaded]);
+
+  /* After sending, follow the post to the end once it arrives (live mode adds it when the server answers). */
+  const last = thread?.messages.at(-1);
+  const lastOwnerPostId = last?.from_owner ? last.id : null;
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!followSend.current || !lastOwnerPostId || !view) return;
+    followSend.current = false;
+    const scroller = scrollerOf(view);
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (scroller) scrollToEnd(scroller, reduce ? "auto" : "smooth");
+  }, [lastOwnerPostId]);
 
   /* Large-title behaviour: the header shows the name only once the title block has scrolled under the 52 px header. */
   useEffect(() => {
@@ -507,15 +591,17 @@ export function ThreadDetail({
     dispatch({ type: "send", threadId: thread.id, body: draft });
     announce(`Sent to ${bot.name}.`);
     setDraft("");
+    followSend.current = true;
     requestAnimationFrame(() => {
       if (field.current) field.current.style.height = "auto";
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      end.current?.scrollIntoView({ block: "end", behavior: reduce ? "auto" : "smooth" });
+      const scroller = viewRef.current ? scrollerOf(viewRef.current) : null;
+      if (scroller) scrollToEnd(scroller, reduce ? "auto" : "smooth");
     });
   };
 
   return (
-    <div className="thread-view" data-title-under={titleUnder ? "true" : "false"}>
+    <div className="thread-view" ref={viewRef} data-title-under={titleUnder ? "true" : "false"}>
       <PaneHead
         center
         heading={false}
@@ -616,9 +702,10 @@ export function ThreadDetail({
             </div>
           </div>
         ) : null}
-        <div ref={end} className="thread-end" />
+        <div className="thread-end" />
       </div>
       <form
+        ref={composerRef}
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();

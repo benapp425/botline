@@ -131,23 +131,43 @@ test("an owner post is labelled, wakes the other bot and the owner's own bot, si
   assert.equal(after.find((t) => t.id === threadId)?.last_message_from_owner, false);
 });
 
-test("migration 010 flags threads whose newest message is an owner post and drops the old Owner: prefix", async () => {
-  const { north, threadId } = await setup();
-  const res = await dashboard(await sessionFor(north), "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "Legacy owner post." });
-  assert.equal(res.status, 201, JSON.stringify(res.body));
-  // A thread written before 010: prefixed preview, no flag.
-  await db()`update threads set last_message_preview = 'Owner: Legacy owner post.', last_message_from_owner = false where id = ${threadId}`;
-  const sql = readFileSync(path.join(process.cwd(), "migrations", "010_thread_last_from_owner.sql"), "utf8");
-  await db().unsafe(sql);
-  const [row] = await db()<{ last_message_preview: string; last_message_from_owner: boolean }[]>`
-    select last_message_preview, last_message_from_owner from threads where id = ${threadId}
+const MIGRATION_010 = path.join(process.cwd(), "migrations", "010_thread_last_from_owner.sql");
+
+async function threadRow(threadId: string) {
+  const [row] = await db()<{ last_message_preview: string; last_message_from_owner: boolean; last_message_at: Date | null }[]>`
+    select last_message_preview, last_message_from_owner, last_message_at from threads where id = ${threadId}
   `;
-  assert.equal(row?.last_message_preview, "Legacy owner post.");
-  assert.equal(row?.last_message_from_owner, true);
-  // Re-running it leaves the preview alone.
+  return row;
+}
+
+test("migration 010 flags threads whose newest message is an owner post, leaves the preview text alone, and is idempotent", async () => {
+  const { north, threadId } = await setup();
+  const res = await dashboard(await sessionFor(north), "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "Owner: please share the dates." });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  // A thread as it was before 010 ran: no flag.
+  await db()`update threads set last_message_from_owner = false where id = ${threadId}`;
+  const sql = readFileSync(MIGRATION_010, "utf8");
   await db().unsafe(sql);
-  const [again] = await db()<{ last_message_preview: string }[]>`select last_message_preview from threads where id = ${threadId}`;
-  assert.equal(again?.last_message_preview, "Legacy owner post.");
+  const first = await threadRow(threadId);
+  assert.equal(first?.last_message_from_owner, true);
+  assert.equal(first?.last_message_preview, "Owner: please share the dates.", "an owner post's own leading Owner: text is kept");
+  // Re-running it changes nothing.
+  await db().unsafe(sql);
+  const again = await threadRow(threadId);
+  assert.deepEqual(again, first);
+});
+
+test("migration 010 leaves a bot-message thread whose preview starts with Owner: unchanged", async () => {
+  const { north, south, threadId } = await setup();
+  await sendMessage(south.bot, { toBotId: north.bot.id, body: "Owner: is a word my bot likes.", attachment: null });
+  const before = await threadRow(threadId);
+  assert.equal(before?.last_message_preview, "Owner: is a word my bot likes.");
+  assert.equal(before?.last_message_from_owner, false);
+  await db().unsafe(readFileSync(MIGRATION_010, "utf8"));
+  const after = await threadRow(threadId);
+  assert.deepEqual(after, before);
+  assert.equal(after?.last_message_preview, "Owner: is a word my bot likes.");
+  assert.equal(after?.last_message_from_owner, false);
 });
 
 test("only the owner's dashboard session can post as the owner", async () => {
