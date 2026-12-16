@@ -400,13 +400,15 @@ async function main() {
       const group = document.querySelector('.key-tier-segmented');
       if (!group) return { checked: null, highlighted: [] as string[], selected: [] as string[] };
       const segments = Array.from(group.querySelectorAll<HTMLElement>(".segment"));
-      const value = (segment: HTMLElement) => segment.querySelector<HTMLInputElement>("input")?.value ?? "";
-      const track = getComputedStyle(group).backgroundColor;
-      return {
-        checked: group.querySelector<HTMLInputElement>("input:checked")?.value ?? null,
-        highlighted: segments.filter((segment) => getComputedStyle(segment).backgroundColor !== track && getComputedStyle(segment).backgroundColor !== "rgba(0, 0, 0, 0)").map(value),
-        selected: segments.filter((segment) => segment.dataset.selected === "true").map(value),
-      };
+      const highlighted: string[] = [];
+      const selected: string[] = [];
+      for (const segment of segments) {
+        const value = segment.querySelector<HTMLInputElement>("input")?.value ?? "";
+        const background = getComputedStyle(segment).backgroundColor;
+        if (background !== "rgba(0, 0, 0, 0)" && background !== "transparent") highlighted.push(value);
+        if (segment.dataset.selected === "true") selected.push(value);
+      }
+      return { checked: group.querySelector<HTMLInputElement>("input:checked")?.value ?? null, highlighted, selected };
     });
     assert(tierChoice.checked === "read_only", `tier radio is ${tierChoice.checked}, expected read_only`);
     assert(
