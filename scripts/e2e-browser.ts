@@ -602,7 +602,7 @@ async function main() {
       return { color: receipt.color, when: when.color, size: receipt.fontSize };
     })()`)) as { color: string; when: string; size: string };
     assert(receiptStyle.color === receiptStyle.when && receiptStyle.size === "12px", `receipt style: ${JSON.stringify(receiptStyle)}`);
-    // The message with the receipt line hides its check; North's older messages keep theirs. No inbox is
+    // The message with the receipt line shows its check, and North's older messages keep theirs. No inbox is
     // set yet, so no push was signed: the check is put on North's messages in the thread response here.
     const signThread = async (route: Route) => {
       const response = await route.fetch();
@@ -624,9 +624,9 @@ async function main() {
     await page.reload({ waitUntil: "networkidle" });
     await receiptLine(receiptText).waitFor({ timeout: NAV_TIMEOUT });
     const receiptRow = checks.find((row) => row.receipt);
-    assert(receiptRow && !receiptRow.check, `the receipt message still shows its check: ${JSON.stringify(checks)}`);
+    assert(receiptRow && receiptRow.check, `the receipt message lost its check: ${JSON.stringify(checks)}`);
     assert(checks.some((row) => !row.receipt && row.check), `older messages lost their check: ${JSON.stringify(checks)}`);
-    console.log(`    checks on the main line: ${checks.filter((row) => row.check).length} kept, the receipt row has none`);
+    console.log(`    checks on the main line: ${checks.filter((row) => row.check).length} kept, the receipt row included`);
     // The thread list shows no receipts.
     const listReceipts = await page.locator(".pane.list").evaluate((list) => ({
       receipts: list.querySelectorAll(".msg-receipt, [data-receipt]").length,
@@ -661,7 +661,7 @@ async function main() {
     await page.locator("ol.line > .msg > .msg-main > .msg-receipt", { hasText: /^Read / }).waitFor({ timeout: 30_000 });
     assert((await page.evaluate("window.__receiptFade")) === false, "reduced motion still cross-faded");
     await page.emulateMedia({ reducedMotion: null });
-    step("read receipts: the newest message North sent shows Sent, then Read just now after South's bot fetches it, live, in 12 px ink-2, without its check; out then in, never both, none with reduced motion; none in the thread list");
+    step("read receipts: the newest message North sent shows Sent, then Read just now after South's bot fetches it, live, in 12 px ink-2, with its check; out then in, never both, none with reduced motion; none in the thread list");
 
     // Before any owner post the newest message is a bot message: its list preview has no person glyph.
     await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });

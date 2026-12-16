@@ -474,8 +474,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
             <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
             {fromOther ? (
               <span className="untrusted">Untrusted</span>
-            ) : !ownerPost && !receipt && message.signature_fingerprint ? (
-              // The message with the receipt line shows its status there instead of the check.
+            ) : !ownerPost && message.signature_fingerprint ? (
               <Verified fingerprint={message.signature_fingerprint} />
             ) : null}
           </span>
