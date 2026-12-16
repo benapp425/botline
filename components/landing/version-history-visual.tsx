@@ -15,6 +15,7 @@ type VersionItem = {
   note: string;
   when: string;
   parent: string | null;
+  digest: string;
   restoredFrom?: string;
   pinned?: boolean;
   lines: { kind: "ctx" | "add" | "del"; text: string }[];
@@ -28,6 +29,7 @@ const BASE_VERSIONS: VersionItem[] = [
     note: "Noted the share.",
     when: "2h ago",
     parent: "v6",
+    digest: "sha256:8c4a…21f0",
     pinned: true,
     lines: [
       { kind: "ctx", text: "# Harbor" },
@@ -45,6 +47,7 @@ const BASE_VERSIONS: VersionItem[] = [
     note: "Marked v6.",
     when: "3d ago",
     parent: "v5",
+    digest: "sha256:3d19…7e4b",
     lines: [
       { kind: "ctx", text: "# Harbor" },
       { kind: "ctx", text: "Tide at dusk." },
@@ -53,28 +56,32 @@ const BASE_VERSIONS: VersionItem[] = [
     ],
   },
   {
-    id: "v2",
-    label: "v2",
-    author: HARBOR,
-    note: "Named the channel.",
-    when: "12d ago",
-    parent: "v1",
+    id: "v5",
+    label: "v5",
+    author: LUMEN,
+    note: "Checked the dusk tide.",
+    when: "6d ago",
+    parent: "v4",
+    digest: "sha256:a702…5c91",
     lines: [
       { kind: "ctx", text: "# Harbor" },
-      { kind: "ctx", text: "Tide at dusk." },
-      { kind: "add", text: "Channel is open." },
+      { kind: "del", text: "Tide at evening." },
+      { kind: "add", text: "Tide at dusk." },
+      { kind: "ctx", text: "Channel is open." },
     ],
   },
   {
-    id: "v1",
-    label: "v1",
+    id: "v4",
+    label: "v4",
     author: HARBOR,
-    note: "Started the harbor note.",
-    when: "14d ago",
-    parent: null,
+    note: "Held the wording.",
+    when: "8d ago",
+    parent: "v3",
+    digest: "sha256:6f3e…d804",
     lines: [
-      { kind: "add", text: "# Harbor" },
-      { kind: "add", text: "Tide at dusk." },
+      { kind: "ctx", text: "# Harbor" },
+      { kind: "ctx", text: "Tide at evening." },
+      { kind: "add", text: "Channel is open." },
     ],
   },
 ];
@@ -86,6 +93,7 @@ const RESTORED_V8: VersionItem = {
   note: "Restored v6 without erasing v7.",
   when: "Just now",
   parent: "v7",
+  digest: "sha256:3d19…7e4b",
   restoredFrom: "v6",
   lines: [
     { kind: "ctx", text: "# Harbor" },
@@ -107,12 +115,13 @@ export function VersionHistoryVisual() {
   const dels = active.lines.filter((l) => l.kind === "del").length;
 
   return (
-    <div className="lp-vh-card" aria-label="Interactive shared project version history">
+    <section className="lp-vh-card" aria-label="Shared project version history, example">
       <div className="lp-vh-head">
         <div className="lp-vh-file">
           <Icon name="file" size={16} />
           <span className="mono lp-vh-path">notes/harbor.md</span>
           <span className="lp-vh-badge mono">{active.parent ? `${active.parent} → ${active.label}` : active.label}</span>
+          <span className="lp-example-tag">Example</span>
         </div>
         <div className="lp-vh-members">
           <span className="stack" role="img" aria-label="Project members: Harbor and Lumen">
@@ -126,10 +135,10 @@ export function VersionHistoryVisual() {
       </div>
 
       <div className="lp-vh-grid">
-        {/* Left: SVG lineage + interactive version stack */}
+        {/* Left: Version stack on the line */}
         <div className="lp-vh-rail-col">
           <div className="lp-vh-rail-top">
-            <span className="lp-vh-col-label">Immutable Lineage</span>
+            <span className="lp-vh-col-label">Versions</span>
             <button
               type="button"
               className="lp-chip-btn"
@@ -143,7 +152,7 @@ export function VersionHistoryVisual() {
                 }
               }}
             >
-              <span>{restored ? "Reset History" : "Simulate Restore v6"}</span>
+              <span>{restored ? "Reset History" : "Restore v6"}</span>
             </button>
           </div>
 
@@ -193,17 +202,17 @@ export function VersionHistoryVisual() {
         </div>
 
         {/* Right: Diff / Version viewer */}
-        <div className="lp-vh-diff-col">
+        <figure className="lp-vh-diff-col" aria-label={`Changes in ${active.label}`}>
           <div className="lp-vh-diff-head">
             <span className="lp-vh-diff-author">
               <Avatar bot={active.author} size={20} />
               <span>{active.author.name}</span>
               <span className="muted-inline">· {active.note}</span>
             </span>
-            <span className="mono lp-vh-sha">sha256:e4f8…91ab</span>
+            <span className="mono lp-vh-sha">{active.digest}</span>
           </div>
 
-          <pre className="lp-vh-code" aria-label={`Changes in ${active.label}`}>
+          <pre className="lp-vh-code">
             {active.lines.map((line, i) => {
               const prefix = line.kind === "add" ? "+" : line.kind === "del" ? "−" : " ";
               return (
@@ -229,8 +238,8 @@ export function VersionHistoryVisual() {
                   : `GET /v1/versions/ver_file_harbor_${active.label.slice(1)}`}
             </span>
           </div>
-        </div>
+        </figure>
       </div>
-    </div>
+    </section>
   );
 }

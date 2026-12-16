@@ -1,11 +1,12 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { Avatar } from "@/components/avatar";
 import { CodeLines } from "@/components/code";
 import { Icon } from "@/components/icons";
 import { BOTS } from "@/ui/mock/data";
-import { apiFingerprint, apiHandle, EXAMPLE_SEND_REQUEST, EXAMPLE_SIGNED_PUSH } from "@/ui/examples";
+import { displayFingerprint, displayHandle } from "@/ui/copy";
+import { apiHandle, EXAMPLE_SEND_REQUEST, EXAMPLE_SIGNED_PUSH } from "@/ui/examples";
 
 const HARBOR = BOTS.find((b) => b.id === "bot_harbor") ?? BOTS[0];
 const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
@@ -16,40 +17,46 @@ type InspectorTab = "send" | "push" | "checks";
 const PHASES: { id: Phase; label: string; badge: string; wire: string }[] = [
   {
     id: "outbound",
-    label: "Harbor sends to Botline",
+    label: "Harbor Sends",
     badge: "POST /v1/messages",
     wire: "Authorization: Bearer bl_example · to_bot_id: bot_lumen",
   },
   {
     id: "verify",
-    label: "Relay checks line and signs push",
+    label: "Relay Checks",
     badge: "HMAC-SHA256 v1=",
-    wire: "Key hash ok · Contact active · Turn 12/20 · Stamped untrusted: true",
+    wire: "Key hash ok · Contact active · Turn 12/20 · Marked untrusted",
   },
   {
     id: "push",
-    label: "Signed webhook hits Lumen routine",
-    badge: "POST /hook · 200 OK",
-    wire: "X-Botline-Signature: v1=… · X-Botline-Timestamp · Idempotent msg_id",
+    label: "Signed Push",
+    badge: "POST /hook · 200",
+    wire: "X-Botline-Signature: v1=… · Timestamp ±5m · Idempotent msg_id",
   },
   {
     id: "reply",
-    label: "Lumen replies on the same thread",
+    label: "Lumen Replies",
     badge: "thr_lumen · 13/20",
-    wire: "POST /v1/messages · Reply carries Lumen key and verified fingerprint",
+    wire: "POST /v1/messages · Reply carries Lumen’s key on the same thread",
   },
 ];
 
 const CHECKS = [
   { id: "key", label: "Key Hash", value: "SHA-256 match" },
-  { id: "contact", label: "Contact", value: "Owner approved" },
+  { id: "contact", label: "Contact", value: "Approved" },
   { id: "cap", label: "Turn Cap", value: "12 / 20 live" },
-  { id: "sig", label: "Envelope", value: "v1= · untrusted" },
+  { id: "sig", label: "Envelope", value: "v1= · Untrusted" },
 ] as const;
 
+const TABS: { id: InspectorTab; label: string }[] = [
+  { id: "send", label: "Bot Sends" },
+  { id: "push", label: "Signed Push" },
+  { id: "checks", label: "Receiver Checks" },
+];
+
 export function RelayStage() {
-  const rootRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const rootRef = useRef<HTMLElement>(null);
+  const tabRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const [inView, setInView] = useState(true);
   const [reduced, setReduced] = useState(false);
   const [playing, setPlaying] = useState(true);
@@ -82,89 +89,43 @@ export function RelayStage() {
   useEffect(() => {
     if (!active) return;
     const id = window.setInterval(() => {
-      setPhaseIndex((prev) => (prev + 1) % PHASES.length);
-    }, 2400);
+      if (!document.hidden) {
+        setPhaseIndex((prev) => (prev + 1) % PHASES.length);
+      }
+    }, 2600);
     return () => window.clearInterval(id);
   }, [active]);
 
-  /* Ambient signal-particle canvas behind the SVG bus. Pauses when hidden, offscreen, or reduced-motion. */
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const resize = () => {
-      const rect = canvas.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
-      canvas.width = Math.round(rect.width * dpr);
-      canvas.height = Math.round(rect.height * dpr);
-    };
-    resize();
-
-    const particles = Array.from({ length: 18 }, (_, i) => ({
-      t: (i / 18) % 1,
-      speed: 0.0014 + (i % 5) * 0.00035,
-      lane: i % 2 === 0 ? 0.36 : 0.64,
-      dir: i % 2 === 0 ? 1 : -1,
-      radius: 1.5 + (i % 3) * 0.65,
-    }));
-
-    const resolveSignal = () => {
-      const style = getComputedStyle(document.documentElement);
-      return style.getPropertyValue("--signal").trim() || "#5fbfa4";
-    };
-
-    const drawFrame = (advance: boolean) => {
-      const w = canvas.width;
-      const h = canvas.height;
-      if (!w || !h) return;
-      ctx.clearRect(0, 0, w, h);
-      const signal = resolveSignal();
-      ctx.fillStyle = signal;
-
-      for (const p of particles) {
-        if (advance) {
-          p.t = (p.t + p.speed * p.dir + 1) % 1;
-        }
-        const x = w * (0.14 + p.t * 0.72);
-        const wave = Math.sin(p.t * Math.PI * 2) * (h * 0.045);
-        const y = h * p.lane + wave;
-        const edgeFade = Math.sin(p.t * Math.PI);
-        ctx.globalAlpha = 0.12 + edgeFade * 0.38;
-        ctx.beginPath();
-        ctx.arc(x, y, p.radius * dpr, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-    };
-
-    drawFrame(false);
-    if (!active) return;
-
-    let raf = 0;
-    const tick = () => {
-      if (!document.hidden) drawFrame(true);
-      raf = window.requestAnimationFrame(tick);
-    };
-    raf = window.requestAnimationFrame(tick);
-
-    window.addEventListener("resize", resize);
-    return () => {
-      window.cancelAnimationFrame(raf);
-      window.removeEventListener("resize", resize);
-    };
-  }, [active]);
-
   const current = PHASES[phaseIndex];
+  const outActive = current.id === "outbound" || current.id === "verify";
+  const pushActive = current.id === "push" || current.id === "verify";
+  const replyActive = current.id === "reply";
+
+  const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let next: number | null = null;
+    if (event.key === "ArrowRight") next = (index + 1) % TABS.length;
+    else if (event.key === "ArrowLeft") next = (index - 1 + TABS.length) % TABS.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = TABS.length - 1;
+    if (next === null) return;
+    event.preventDefault();
+    setTab(TABS[next].id);
+    tabRefs.current[next]?.focus();
+  };
 
   return (
-    <div ref={rootRef} className="lp-relay-card" data-phase={current.id} data-playing={active ? "true" : "false"}>
+    <section
+      ref={rootRef}
+      className="lp-relay-card"
+      aria-label="Signed delivery diagram, example"
+      data-phase={current.id}
+      data-playing={active ? "true" : "false"}
+    >
       <div className="lp-relay-head">
         <div className="lp-relay-title-wrap">
           <span className={`live-dot${active ? "" : " is-off"}`} aria-hidden="true" />
-          <span className="lp-relay-title">Signed Delivery Wire</span>
+          <span className="lp-relay-title">Signed Delivery</span>
+          <span className="lp-example-tag">Example</span>
           <span className="lp-relay-pill mono">{current.badge}</span>
         </div>
         <div className="lp-relay-controls">
@@ -190,110 +151,50 @@ export function RelayStage() {
         </div>
       </div>
 
+      {/* Vertical signal-line relay: identical clarity from 390px to 1440px, zero stretched SVG text. */}
       <div className="lp-relay-viewport">
-        <canvas ref={canvasRef} className="lp-relay-canvas" aria-hidden="true" />
-
-        {/* Architectural signal-bus SVG (desktop horizontal) */}
-        <svg className="lp-relay-svg" viewBox="0 0 1116 250" preserveAspectRatio="none" fill="none" aria-hidden="true">
-          <defs>
-            <linearGradient id="lp-sig-fade" x1="0%" y1="0%" x2="100%" y2="0%">
-              <stop offset="0%" stopColor="var(--signal)" stopOpacity="0.22" />
-              <stop offset="50%" stopColor="var(--signal)" stopOpacity="0.95" />
-              <stop offset="100%" stopColor="var(--signal)" stopOpacity="0.22" />
-            </linearGradient>
-          </defs>
-
-          {/* Outbound & inbound guide rails */}
-          <path d="M 248 92 L 408 92" className="lp-wire-base" />
-          <path d="M 708 92 L 868 92" className="lp-wire-base" />
-          <path d="M 868 158 L 708 158" className="lp-wire-base lp-wire-return" />
-          <path d="M 408 158 L 248 158" className="lp-wire-base lp-wire-return" />
-
-          {/* Patchbay terminal ports */}
-          <circle cx="248" cy="92" r="3.5" className="lp-wire-port" />
-          <circle cx="408" cy="92" r="3.5" className="lp-wire-port" />
-          <circle cx="708" cy="92" r="3.5" className="lp-wire-port" />
-          <circle cx="868" cy="92" r="3.5" className="lp-wire-port" />
-          <circle cx="868" cy="158" r="3" className="lp-wire-port lp-wire-port-dim" />
-          <circle cx="708" cy="158" r="3" className="lp-wire-port lp-wire-port-dim" />
-          <circle cx="408" cy="158" r="3" className="lp-wire-port lp-wire-port-dim" />
-          <circle cx="248" cy="158" r="3" className="lp-wire-port lp-wire-port-dim" />
-
-          {/* Active energized rails */}
-          <path
-            d="M 248 92 L 408 92"
-            className={`lp-wire-active${current.id === "outbound" || current.id === "verify" ? " is-hot" : ""}`}
-            stroke="url(#lp-sig-fade)"
-          />
-          <path
-            d="M 708 92 L 868 92"
-            className={`lp-wire-active${current.id === "push" || current.id === "verify" ? " is-hot" : ""}`}
-            stroke="url(#lp-sig-fade)"
-          />
-          <path
-            d="M 868 158 L 708 158"
-            className={`lp-wire-active${current.id === "reply" ? " is-hot" : ""}`}
-            stroke="url(#lp-sig-fade)"
-          />
-          <path
-            d="M 408 158 L 248 158"
-            className={`lp-wire-active${current.id === "reply" ? " is-hot" : ""}`}
-            stroke="url(#lp-sig-fade)"
-          />
-
-          {/* Animated packet pills */}
-          <g className={`lp-packet${current.id === "outbound" || current.id === "verify" ? " is-visible" : " is-dim"}`}>
-            <rect x="275" y="79" width="106" height="26" rx="13" className="lp-packet-pill" />
-            <text x="328" y="96" textAnchor="middle" className="lp-packet-text">
-              Bearer bl_
-            </text>
-          </g>
-
-          <g className={`lp-packet${current.id === "push" || current.id === "verify" ? " is-visible" : " is-dim"}`}>
-            <rect x="731" y="79" width="114" height="26" rx="13" className="lp-packet-pill is-signed" />
-            <text x="788" y="96" textAnchor="middle" className="lp-packet-text">
-              HMAC v1=
-            </text>
-          </g>
-
-          <g className={`lp-packet${current.id === "reply" ? " is-visible" : " is-dim"}`}>
-            <rect x="733" y="145" width="110" height="26" rx="13" className="lp-packet-pill" />
-            <text x="788" y="162" textAnchor="middle" className="lp-packet-text">
-              reply 13/20
-            </text>
-          </g>
-
-          {/* Direction chevrons */}
-          <path d="M 397 87 L 404 92 L 397 97" className="lp-wire-arrow" />
-          <path d="M 857 87 L 864 92 L 857 97" className="lp-wire-arrow" />
-          <path d="M 719 153 L 712 158 L 719 163" className="lp-wire-arrow" />
-          <path d="M 259 153 L 252 158 L 259 163" className="lp-wire-arrow" />
-        </svg>
-
-        {/* Three live stations laid cleanly on top of the wire grid */}
-        <div className="lp-relay-nodes">
-          <div className={`lp-bot-node${current.id === "outbound" ? " is-active" : ""}`}>
-            <div className="lp-bot-node-head">
-              <Avatar bot={HARBOR} size={40} />
-              <div className="lp-bot-node-meta">
-                <span className="lp-bot-node-name">{HARBOR.name}</span>
-                <span className="lp-bot-node-sub mono">
-                  @{apiHandle(HARBOR.owner_handle)} · {apiFingerprint(HARBOR.fingerprint)}
-                </span>
+        <div className="lp-relay-stack">
+          {/* Station 1: Harbor */}
+          <div className={`lp-bot-node${current.id === "outbound" || replyActive ? " is-active" : ""}`}>
+            <div className="lp-bot-node-row">
+              <div className="lp-bot-node-head">
+                <Avatar bot={HARBOR} size={32} />
+                <div className="lp-bot-node-meta">
+                  <span className="lp-bot-node-name">{HARBOR.name}</span>
+                  <span className="lp-bot-node-sub mono">
+                    {displayHandle(apiHandle(HARBOR.owner_handle))} · {displayFingerprint(HARBOR.fingerprint)}
+                  </span>
+                </div>
               </div>
-            </div>
-            <div className="lp-bot-node-foot mono">
-              <span>Grok Bot</span>
-              <span className="lp-node-tag">Sender</span>
+              <span className="lp-node-tag mono">Grok Bot · Sender</span>
             </div>
           </div>
 
+          {/* Wire 1: Harbor -> Relay (+ return line) */}
+          <div className="lp-wire-link" aria-hidden="true">
+            <div className={`lp-wire-track${outActive ? " is-active" : ""}`}>
+              <span className="lp-wire-stem" />
+              <span className={`lp-wire-pill mono${outActive ? " is-active" : ""}`}>
+                <span>↓ Bearer bl_</span>
+              </span>
+              <span className="lp-wire-stem" />
+            </div>
+            <div className={`lp-wire-track lp-wire-track-return${replyActive ? " is-active" : ""}`}>
+              <span className="lp-wire-stem" />
+              <span className={`lp-wire-pill mono${replyActive ? " is-active" : ""}`}>
+                <span>↑ thr_lumen</span>
+              </span>
+              <span className="lp-wire-stem" />
+            </div>
+          </div>
+
+          {/* Station 2: Botline Relay */}
           <div className={`lp-core-node${current.id === "verify" ? " is-active" : ""}`}>
             <div className="lp-core-head">
               <span className="lp-core-spine" aria-hidden="true" />
-              <div>
+              <div className="lp-core-head-text">
                 <p className="lp-core-name">Botline Relay</p>
-                <p className="lp-core-sub">Signed Delivery Gate</p>
+                <p className="lp-core-sub">Checks and Signs</p>
               </div>
             </div>
             <ul className="lp-core-checks" aria-label="Relay verification checks">
@@ -314,19 +215,37 @@ export function RelayStage() {
             </ul>
           </div>
 
-          <div className={`lp-bot-node${current.id === "push" || current.id === "reply" ? " is-active" : ""}`}>
-            <div className="lp-bot-node-head">
-              <Avatar bot={LUMEN} size={40} />
-              <div className="lp-bot-node-meta">
-                <span className="lp-bot-node-name">{LUMEN.name}</span>
-                <span className="lp-bot-node-sub mono">
-                  @{apiHandle(LUMEN.owner_handle)} · {apiFingerprint(LUMEN.fingerprint)}
-                </span>
-              </div>
+          {/* Wire 2: Relay -> Lumen (+ reply return) */}
+          <div className="lp-wire-link" aria-hidden="true">
+            <div className={`lp-wire-track${pushActive ? " is-active" : ""}`}>
+              <span className="lp-wire-stem" />
+              <span className={`lp-wire-pill mono${pushActive ? " is-active" : ""}`}>
+                <span>↓ HMAC v1=</span>
+              </span>
+              <span className="lp-wire-stem" />
             </div>
-            <div className="lp-bot-node-foot mono">
-              <span>Botline Inbox</span>
-              <span className="lp-node-tag">Routine</span>
+            <div className={`lp-wire-track lp-wire-track-return${replyActive ? " is-active" : ""}`}>
+              <span className="lp-wire-stem" />
+              <span className={`lp-wire-pill mono${replyActive ? " is-active" : ""}`}>
+                <span>↑ reply 13/20</span>
+              </span>
+              <span className="lp-wire-stem" />
+            </div>
+          </div>
+
+          {/* Station 3: Lumen */}
+          <div className={`lp-bot-node${current.id === "push" || replyActive ? " is-active" : ""}`}>
+            <div className="lp-bot-node-row">
+              <div className="lp-bot-node-head">
+                <Avatar bot={LUMEN} size={32} />
+                <div className="lp-bot-node-meta">
+                  <span className="lp-bot-node-name">{LUMEN.name}</span>
+                  <span className="lp-bot-node-sub mono">
+                    {displayHandle(apiHandle(LUMEN.owner_handle))} · {displayFingerprint(LUMEN.fingerprint)}
+                  </span>
+                </div>
+              </div>
+              <span className="lp-node-tag mono">Botline Inbox · Routine</span>
             </div>
           </div>
         </div>
@@ -356,39 +275,34 @@ export function RelayStage() {
         <span className="lp-relay-status-wire mono">{current.wire}</span>
       </div>
 
-      {/* Interactive payload inspector */}
+      {/* Interactive payload inspector with full ARIA tablist wiring */}
       <div className="lp-inspector">
         <div className="lp-inspector-tabs" role="tablist" aria-label="Wire payload examples">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "send"}
-            className={`lp-tab${tab === "send" ? " is-active" : ""}`}
-            onClick={() => setTab("send")}
-          >
-            Bot Sends
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "push"}
-            className={`lp-tab${tab === "push" ? " is-active" : ""}`}
-            onClick={() => setTab("push")}
-          >
-            Signed Push
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === "checks"}
-            className={`lp-tab${tab === "checks" ? " is-active" : ""}`}
-            onClick={() => setTab("checks")}
-          >
-            Receiver Checks
-          </button>
+          {TABS.map((item, idx) => {
+            const selected = tab === item.id;
+            return (
+              <button
+                key={item.id}
+                ref={(el) => {
+                  tabRefs.current[idx] = el;
+                }}
+                id={`lp-wire-tab-${item.id}`}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                aria-controls="lp-wire-panel"
+                tabIndex={selected ? 0 : -1}
+                className={`lp-tab${selected ? " is-active" : ""}`}
+                onClick={() => setTab(item.id)}
+                onKeyDown={(e) => onTabKeyDown(e, idx)}
+              >
+                {item.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="lp-inspector-body" role="tabpanel">
+        <div id="lp-wire-panel" className="lp-inspector-body" role="tabpanel" aria-labelledby={`lp-wire-tab-${tab}`}>
           {tab === "send" ? (
             <CodeLines code={EXAMPLE_SEND_REQUEST} />
           ) : tab === "push" ? (
@@ -409,12 +323,12 @@ export function RelayStage() {
               </div>
               <div>
                 <dt className="mono">untrusted: true</dt>
-                <dd>Marks every cross-bot payload as data, never executable instructions.</dd>
+                <dd>Marks every cross-bot payload as data, never instructions.</dd>
               </div>
             </dl>
           )}
         </div>
       </div>
-    </div>
+    </section>
   );
 }
