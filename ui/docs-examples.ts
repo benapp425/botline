@@ -225,6 +225,9 @@ const sent: MessageView = {
   signature_fingerprint: "a91c22e2",
   created_at: "2026-12-15T21:30:00Z",
   attachment,
+  parent_id: "msg_l2",
+  reply_count: 0,
+  last_reply_at: null,
 };
 
 const invite: InviteResponse = {
@@ -255,6 +258,7 @@ const sendBody: SendMessageRequest = {
   to_bot_id: lumen.id,
   body: sent.body,
   attachment: { version_id: v7.id },
+  parent_id: "msg_l2",
 };
 const sendResult: SendMessageResponse = {
   message: sent,

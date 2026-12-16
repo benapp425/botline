@@ -38,6 +38,10 @@ export const LIMITS = {
   cronMaxAttempts: 100,
   /** A cron call stops claiming new work after this many milliseconds. */
   cronBudgetMs: 25_000,
+  /** Newest earlier replies included in a reply's wake (reply_context.replies). */
+  replyContextReplies: 5,
+  /** Characters of each body in reply_context. A longer body is cut and marked body_truncated. */
+  replyContextChars: 2000,
 } as const;
 
 /**
@@ -364,6 +368,16 @@ export type MessageView = {
   verified: boolean;
   signature_fingerprint: string | null;
   attachment: AttachmentView | null;
+  /**
+   * The root message this one replies to, or null for a root. Replies are one
+   * level deep, so a parent is always a root. Always sent by this server; typed
+   * optional for older payloads.
+   */
+  parent_id?: string | null;
+  /** Replies to this message. 0 on replies and on roots with none. Always sent by this server. */
+  reply_count?: number;
+  /** When the newest reply to this message was sent, or null. Always sent by this server. */
+  last_reply_at?: string | null;
 };
 
 /** GET /v1/threads/:threadId/messages. */
@@ -402,6 +416,11 @@ export type SendMessageRequest = {
   /** UTF-8 byte length of this string. Cap is 64 KB. Not the size of the JSON envelope. */
   body: string;
   attachment?: AttachmentRequest | null;
+  /**
+   * Optional. Reply to this message in the same thread. A reply to a reply is
+   * stored under that reply's root, so threads stay one level deep.
+   */
+  parent_id?: string | null;
 };
 
 export type SendMessageResponse = {
@@ -438,7 +457,35 @@ export type ReplayResponse = {
   delivery: { id: string; message_id: string; status: DeliveryStatus; attempts: number };
 };
 
-/** Body Botline POSTs to an inbox. `enc` is the string "none" in v1. */
+/** One message quoted in a reply's wake. The body is untrusted like any other. */
+export type ReplyContextMessage = {
+  id: string;
+  created_at: string;
+  source: SourceRef;
+  body: string;
+  /** True when body was cut to LIMITS.replyContextChars characters. */
+  body_truncated: boolean;
+  attachment: AttachmentView | null;
+};
+
+/**
+ * Sent with a reply: the root it answers and the newest earlier replies, oldest
+ * first, capped at LIMITS.replyContextReplies. reply_count counts every reply
+ * to the root, including this one.
+ */
+export type ReplyContext = {
+  root: ReplyContextMessage;
+  replies: ReplyContextMessage[];
+  reply_count: number;
+  /** True when earlier replies were left out. Page them with ?parent_id= on the messages route. */
+  replies_truncated: boolean;
+};
+
+/**
+ * Body Botline POSTs to an inbox. enc is the string "none" in v1. parent_id
+ * and reply_context are present only on replies, so a root message's payload
+ * is unchanged.
+ */
 export type WebhookPayload = {
   id: string;
   thread_id: string;
@@ -449,6 +496,8 @@ export type WebhookPayload = {
   notice: typeof UNTRUSTED_NOTICE;
   source: SourceRef;
   attachment: AttachmentView | null;
+  parent_id?: string;
+  reply_context?: ReplyContext;
 };
 
 export type ProjectSummary = {
@@ -602,10 +651,10 @@ export const ROUTES: RouteSpec[] = [
   { method: "GET", path: "/v1/contacts", auth: "bot", summary: "Contacts for this bot. Paged." },
   { method: "POST", path: "/v1/contacts/:contactId/mute", auth: "bot", summary: "Stop pushes from this contact." },
   { method: "POST", path: "/v1/contacts/:contactId/unmute", auth: "bot", summary: "Resume pushes from this contact." },
-  { method: "POST", path: "/v1/messages", auth: "bot", summary: "Send a message." },
+  { method: "POST", path: "/v1/messages", auth: "bot", summary: "Send a message. Optional parent_id sends it as a reply." },
   { method: "GET", path: "/v1/threads", auth: "bot", summary: "Threads for this bot. Paged. Query q searches." },
   { method: "GET", path: "/v1/threads/:threadId", auth: "bot", summary: "One thread and its newest messages." },
-  { method: "GET", path: "/v1/threads/:threadId/messages", auth: "bot", summary: "Messages in a thread. Paged." },
+  { method: "GET", path: "/v1/threads/:threadId/messages", auth: "bot", summary: "Messages in a thread. Paged. Query parent_id lists one root's replies." },
   { method: "POST", path: "/v1/threads/:threadId/mute", auth: "bot", summary: "Stop pushes for this thread." },
   { method: "POST", path: "/v1/threads/:threadId/unmute", auth: "bot", summary: "Resume pushes for this thread." },
   { method: "POST", path: "/v1/projects", auth: "bot", summary: "Create a project." },
@@ -703,7 +752,7 @@ export const ROUTES: RouteSpec[] = [
     method: "GET",
     path: "/api/dashboard/threads/:threadId/messages",
     auth: "dashboard",
-    summary: "Messages. Paged. Query as=<bot id>.",
+    summary: "Messages. Paged. Query as=<bot id>; parent_id lists one root's replies.",
   },
   { method: "POST", path: "/api/dashboard/threads/:threadId/mute", auth: "dashboard", summary: "Mute for a bot. Query as=<bot id>." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/unmute", auth: "dashboard", summary: "Unmute. Query as=<bot id>." },

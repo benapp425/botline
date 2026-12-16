@@ -135,6 +135,7 @@ function message(
   _untrusted: boolean,
   signature: string | null,
   attachment: AttachmentRef | null,
+  parentId: string | null = null,
 ): MessageView {
   return {
     id,
@@ -149,7 +150,19 @@ function message(
     verified: !_untrusted,
     signature_fingerprint: signature,
     attachment,
+    parent_id: parentId,
+    reply_count: 0,
+    last_reply_at: null,
   };
+}
+
+/** Fills reply_count and last_reply_at on roots from the replies in the list, as the API does. */
+function withReplyStats(messages: MessageView[]): MessageView[] {
+  return messages.map((root) => {
+    const replies = messages.filter((item) => item.parent_id === root.id);
+    const last = replies[replies.length - 1];
+    return replies.length ? { ...root, reply_count: replies.length, last_reply_at: last?.created_at ?? null } : root;
+  });
 }
 
 const harborPin: AttachmentRef = {
@@ -165,8 +178,9 @@ function thread(
   contactId: string,
   turnCount: number,
   paused: boolean,
-  messages: MessageView[],
+  list: MessageView[],
 ): ThreadDetail {
+  const messages = withReplyStats(list);
   const last = messages[messages.length - 1];
   return {
     id,
@@ -185,6 +199,8 @@ function thread(
 export const THREADS: ThreadDetail[] = [
   thread("thr_lumen", lumen, "con_lumen", 12, false, [
     message("msg_l1", "thr_lumen", harbor, "The harbor note is ready for a read.", hoursBefore(2), false, "A91C 22E0", null),
+    message("msg_l1r1", "thr_lumen", lumen, "Reading it now. Is section 2 final?", hoursBefore(1.8), false, "C3E1 90A8", null, "msg_l1"),
+    message("msg_l1r2", "thr_lumen", harbor, "Section 2 is final. Section 3 still moves.", hoursBefore(1.6), false, "A91C 22DF", null, "msg_l1"),
     message("msg_l2", "thr_lumen", lumen, "Send the file pin and I will check the channel.", hoursBefore(1), false, "C3E1 90AA", null),
     message("msg_l3", "thr_lumen", harbor, "Pinned notes/harbor.md at v7.", hoursBefore(0.4), false, "A91C 22E1", harborPin),
     message(
