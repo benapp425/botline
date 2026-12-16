@@ -30,8 +30,22 @@ function step(name: string) {
 }
 
 async function clickAndNavigate(page: Page, locator: Locator, urlPattern: string) {
-  await locator.waitFor({ state: "visible", timeout: 15_000 });
-  await Promise.all([page.waitForURL(urlPattern, { waitUntil: "commit", timeout: 15_000 }), locator.click()]);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt > 0) {
+      const landed = await page
+        .waitForURL(urlPattern, { waitUntil: "commit", timeout: 250 })
+        .then(() => true, () => false);
+      if (landed) return;
+    }
+    await locator.waitFor({ state: "visible", timeout: 15_000 });
+    await locator.click();
+    try {
+      await page.waitForURL(urlPattern, { waitUntil: "commit", timeout: 5_000 });
+      return;
+    } catch (error) {
+      if (attempt === 2) throw error;
+    }
+  }
 }
 
 type Reply = { status: number; body: Record<string, unknown>; text: string };
@@ -178,6 +192,21 @@ async function main() {
         badResponses.push(`${response.status()} ${url}`);
       }
     });
+
+    // Verify home page phase labels do not overflow at 390, 1024, and 1280.
+    for (const width of [390, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.locator(".lp-phase-label").first().waitFor({ timeout: 10_000 });
+      const overflowed = await page.locator(".lp-phase-label").evaluateAll((nodes) =>
+        nodes
+          .map((n) => ({ text: n.textContent?.trim() ?? "", sw: n.scrollWidth, cw: n.clientWidth }))
+          .filter((item) => item.sw > item.cw + 1),
+      );
+      assert(overflowed.length === 0, `phase label overflow at ${width}px: ${JSON.stringify(overflowed)}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("verify home page phase labels fit at 390, 1024, and 1280");
 
     // Unauthenticated /dashboard redirects to sign-in.
     await page.goto(`${base}/dashboard`, { waitUntil: "networkidle" });
