@@ -522,10 +522,11 @@ async function main() {
     assert(deliveryOf(loud) === "Delivered" && northInbox.hits.length === northBefore + 1, loud.text);
     step("mute stores without waking, unmute wakes again");
 
-    const ownerCall = async (method: string, path: string, body?: unknown) => {
+    // Owner posts: only the dashboard session can post, the post is labelled, and it wakes both bots.
+    const ownerDash = async (method: string, path: string, body?: unknown, cookie = jar) => {
       const response = await fetch(`${base}/api/dashboard/${path}`, {
         method,
-        headers: { cookie: jar, origin, "x-botline-csrf": csrf, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
+        headers: { cookie, origin, "x-botline-csrf": csrf, ...(body !== undefined ? { "content-type": "application/json" } : {}) },
         body: body !== undefined ? JSON.stringify(body) : undefined,
       });
       const text = await response.text();
@@ -533,6 +534,70 @@ async function main() {
       try { parsed = JSON.parse(text); } catch { parsed = null; }
       return { status: response.status, body: parsed, text };
     };
+    const ownerCall = (method: string, path: string, body?: unknown) => ownerDash(method, path, body);
+    const southSignedIn = await fetch(`${base}/dashboard/sign-in`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ owner_key: south.ownerKey }),
+    });
+    assert(southSignedIn.status === 200, await southSignedIn.text());
+    const southJar = southSignedIn.headers.getSetCookie().map((cookie) => cookie.split(";")[0]).join("; ");
+    const southCsrf = (southSignedIn.headers.getSetCookie().find((cookie) => cookie.startsWith("botline_csrf=")) ?? "").split(";")[0]?.split("=")[1] ?? "";
+    const southBefore = southInbox.hits.length;
+    const northBeforePost = northInbox.hits.length;
+    const ownerText = `Owner of North here ${run}.`;
+    const ownerPosted = await ownerDash("POST", `threads/${threadId}/messages?as=${north.id}`, { body: ownerText });
+    assert(ownerPosted.status === 201, ownerPosted.text);
+    const ownerMessage = record(record(ownerPosted.body).message);
+    assert(ownerMessage.from_owner === true && typeof ownerMessage.owner_notice === "string", ownerPosted.text);
+    assert(record(ownerMessage.author).id === north.id, "owner post author is not the owner's bot");
+    assert(record(record(ownerPosted.body).delivery).status === "Delivered", ownerPosted.text);
+    assert(record(record(ownerPosted.body).own_delivery).status === "Delivered", ownerPosted.text);
+    // The thread summary marks the newest message as an owner post; the preview has no "Owner: " prefix.
+    const ownerThread = record(record(ownerPosted.body).thread);
+    assert(ownerThread.last_message === ownerText && ownerThread.last_message_from_owner === true, ownerPosted.text);
+    const southThreads = await api("/v1/threads", { token: south.apiKey });
+    const southSummary = list(southThreads.body).find((item) => item.id === threadId);
+    assert(southSummary?.last_message === ownerText && southSummary.last_message_from_owner === true, southThreads.text);
+    await waitFor(() => southInbox.hits.length === southBefore + 1 && northInbox.hits.length === northBeforePost + 1, "owner post wakes");
+    const ownerPush = southInbox.hits.at(-1)!;
+    assert(ownerPush.verified, `owner post push did not verify: ${ownerPush.reason}`);
+    const ownerPayload = record(JSON.parse(ownerPush.body) as unknown);
+    assert(ownerPayload.from_owner === true && ownerPayload.body === ownerText, ownerPush.body);
+    assert(record(ownerPayload.source).bot_id === north.id, ownerPush.body);
+    assert(northInbox.hits.at(-1)!.verified && record(JSON.parse(northInbox.hits.at(-1)!.body) as unknown).from_owner === true, "own bot copy");
+    const botSend = await send(south, north, `Bot reply after owner post ${run}.`);
+    assert(botSend.status === 201, botSend.text);
+    await waitFor(() => northInbox.hits.length === northBeforePost + 2, "bot reply wake");
+    assert(!("from_owner" in record(JSON.parse(northInbox.hits.at(-1)!.body) as unknown)), "a bot message's push gained from_owner");
+    const northThreads = await api("/v1/threads", { token: north.apiKey });
+    assert(list(northThreads.body).find((item) => item.id === threadId)?.last_message_from_owner === false, northThreads.text);
+    for (const token of [north.apiKey, south.apiKey]) {
+      const view = await api(`/v1/threads/${threadId}`, { token });
+      const found = list(record(view.body).messages).find((message) => message.id === ownerMessage.id);
+      assert(found?.from_owner === true, view.text);
+      assert(list(record(view.body).messages).filter((message) => message.body !== ownerText).every((message) => message.from_owner === false), view.text);
+    }
+    const asBotKey = await fetch(`${base}/api/dashboard/threads/${threadId}/messages?as=${north.id}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${north.apiKey}`, origin, "content-type": "application/json" },
+      body: JSON.stringify({ body: "bot pretending" }),
+    });
+    assert(asBotKey.status === 401, `a bot key posted as the owner: ${asBotKey.status}`);
+    const wrongSide = await fetch(`${base}/api/dashboard/threads/${threadId}/messages?as=${north.id}`, {
+      method: "POST",
+      headers: { cookie: southJar, origin, "x-botline-csrf": southCsrf, "content-type": "application/json" },
+      body: JSON.stringify({ body: "other owner as north" }),
+    });
+    assert(wrongSide.status === 404, `another owner posted as north: ${wrongSide.status}`);
+    const noCsrf = await fetch(`${base}/api/dashboard/threads/${threadId}/messages?as=${north.id}`, {
+      method: "POST",
+      headers: { cookie: jar, origin, "content-type": "application/json" },
+      body: JSON.stringify({ body: "no csrf" }),
+    });
+    assert(noCsrf.status === 403, `owner post without CSRF: ${noCsrf.status}`);
+    step("owner post from the dashboard is labelled, wakes the other bot and the owner's bot; bot keys and other owners can't post as the owner");
+
     const mintKey = async (tier: string) => {
       const minted = await ownerCall("POST", `bots/${north.id}/keys`, { tier, label: `${tier} e2e` });
       assert(minted.status === 201, minted.text);

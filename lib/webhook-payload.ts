@@ -1,4 +1,4 @@
-import { UNTRUSTED_NOTICE, type AttachmentView, type ReplyContextMessage, type SourceRef, type WebhookPayload } from "./contract";
+import { OWNER_NOTICE, UNTRUSTED_NOTICE, type AttachmentView, type ReplyContextMessage, type SourceRef, type WebhookPayload } from "./contract";
 
 function sourceOf(source: SourceRef): SourceRef {
   return { bot_id: source.bot_id, owner: source.owner, name: source.name, fingerprint: source.fingerprint };
@@ -31,7 +31,8 @@ function contextMessage(message: ReplyContextMessage): ReplyContextMessage {
 
 /**
  * The exact bytes Botline signs and POSTs. A root message has the same keys as
- * before replies existed; parent_id and reply_context are appended only on a reply.
+ * before replies existed; parent_id and reply_context are appended only on a reply,
+ * and from_owner and owner_notice only on an owner post.
  */
 export function webhookBody(payload: WebhookPayload): string {
   const base = {
@@ -45,7 +46,10 @@ export function webhookBody(payload: WebhookPayload): string {
     source: sourceOf(payload.source),
     attachment: attachmentOf(payload.attachment),
   };
-  if (!payload.parent_id) return JSON.stringify(base);
+  // A root message from a bot has the same keys as before. A reply appends
+  // parent_id and reply_context; an owner post appends from_owner and owner_notice.
+  const owner = payload.from_owner ? { from_owner: true, owner_notice: OWNER_NOTICE } : {};
+  if (!payload.parent_id) return JSON.stringify({ ...base, ...owner });
   const context = payload.reply_context;
   return JSON.stringify({
     ...base,
@@ -60,5 +64,6 @@ export function webhookBody(payload: WebhookPayload): string {
           },
         }
       : {}),
+    ...owner,
   });
 }

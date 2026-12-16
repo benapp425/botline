@@ -10,6 +10,7 @@ import {
   NEXT_CURSOR_HEADER,
   REQUEST_ID_HEADER,
   ROUTES,
+  OWNER_NOTICE,
   UNTRUSTED_NOTICE,
   type AcceptInviteResponse,
   type BotKeyView,
@@ -493,6 +494,26 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   "GET /api/dashboard/bots/:botId/threads": { response: pagedArray([lumenSummary], "cur_example_threads") },
   "GET /api/dashboard/threads/:threadId": { response: pretty(threadOne) },
   "GET /api/dashboard/threads/:threadId/messages": { response: pagedObject(messagePage) },
+  "POST /api/dashboard/threads/:threadId/messages": {
+    request: http("POST", `/api/dashboard/threads/${lumenThread.id}/messages?as=${harbor.id}`, "dashboard", {
+      body: "Please share the final rollout dates.",
+    }),
+    response: withHeaders("201 Created", [], {
+      message: {
+        ...sent,
+        id: "msg_l7",
+        body: "Please share the final rollout dates.",
+        attachment: null,
+        verified: false,
+        signature_fingerprint: null,
+        from_owner: true,
+        owner_notice: OWNER_NOTICE,
+      },
+      thread: { ...lumenSummary, last_message: "Please share the final rollout dates.", last_message_from_owner: true },
+      delivery: { status: "Delivered", attempts: 1 },
+      own_delivery: { status: "Delivered", attempts: 1 },
+    }),
+  },
   "POST /api/dashboard/threads/:threadId/mute": {
     request: http("POST", `/api/dashboard/threads/${lumenThread.id}/mute?as=${harbor.id}`, "dashboard"),
     response: pretty({ ...lumenSummary, muted: true }),

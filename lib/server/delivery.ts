@@ -73,6 +73,7 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
   created_at: string;
   body: string;
   attachment: WebhookPayload["attachment"];
+  from_owner?: boolean;
   parent_id?: string;
   reply_context?: WebhookPayload["reply_context"];
 }): string {
@@ -91,6 +92,7 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
       fingerprint: sender.fingerprint,
     },
     attachment: message.attachment,
+    ...(message.from_owner ? { from_owner: true as const } : {}),
     ...(message.parent_id ? { parent_id: message.parent_id, reply_context: message.reply_context } : {}),
   });
 }
@@ -154,6 +156,7 @@ type DeliveryRow = {
   attachment_file_id: string | null;
   attachment_version_id: string | null;
   attachment_path: string | null;
+  from_owner?: boolean | null;
 };
 
 async function contactActive(a: string, b: string): Promise<boolean> {
@@ -162,6 +165,16 @@ async function contactActive(a: string, b: string): Promise<boolean> {
     where status = 'active'
       and ((receiving_bot_id = ${a} and requesting_bot_id = ${b})
         or (receiving_bot_id = ${b} and requesting_bot_id = ${a}))
+    limit 1
+  `;
+  return Boolean(row);
+}
+
+/** Whether the contact behind a thread is active. */
+async function threadContactActive(threadId: string): Promise<boolean> {
+  const [row] = await db()<{ id: string }[]>`
+    select c.id from threads t join contacts c on c.id = t.contact_id
+    where t.id = ${threadId} and c.status = 'active'
     limit 1
   `;
   return Boolean(row);
@@ -177,6 +190,7 @@ async function payloadFor(row: DeliveryRow): Promise<string | null> {
     thread_id: row.thread_id,
     created_at: iso(row.created_at_msg) ?? new Date(0).toISOString(),
     body: row.body,
+    from_owner: row.from_owner === true,
     attachment: row.attachment_version_id
       ? {
           project_id: row.attachment_project_id ?? "",
@@ -239,7 +253,8 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
   const [row] = await db()<DeliveryRow[]>`
     select d.id, d.message_id, d.target_bot_id, d.status, d.attempts, d.payload, d.signature,
            m.author_bot_id, m.thread_id, m.body, m.created_at as created_at_msg,
-           m.attachment_project_id, m.attachment_file_id, m.attachment_version_id, m.attachment_path
+           m.attachment_project_id, m.attachment_file_id, m.attachment_version_id, m.attachment_path,
+           m.from_owner
     from deliveries d left join messages m on m.id = d.message_id
     where d.id = ${deliveryId}
   `;
@@ -254,7 +269,13 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
   };
   const payload = await payloadFor(row);
   if (!payload || !row.author_bot_id) return stop(DELIVERY_ERRORS.payload);
-  if (!(await contactActive(row.author_bot_id, row.target_bot_id))) return stop(DELIVERY_ERRORS.contact);
+  // The copy of an owner post sent to the owner's own bot has the same bot as
+  // author and target, so its contact is checked through the thread.
+  const ownCopy = row.from_owner === true && row.target_bot_id === row.author_bot_id;
+  const active = ownCopy
+    ? Boolean(row.thread_id) && (await threadContactActive(row.thread_id ?? ""))
+    : await contactActive(row.author_bot_id, row.target_bot_id);
+  if (!active) return stop(DELIVERY_ERRORS.contact);
   if (await isMuted(db(), row.target_bot_id, row.author_bot_id)) {
     await finish(row.id, { status: "Muted", attempts: row.attempts, error: null, signature: null }, row.target_bot_id);
     return { status: "Muted", attempts: row.attempts, signature: row.signature };
@@ -495,8 +516,10 @@ export async function listDeadLetters(
  */
 export async function replayDeadLetter(botId: string, deliveryId: string): Promise<ReplayResponse> {
   const result = await db().begin(async (tx) => {
-    const [row] = await tx<{ id: string; message_id: string; status: string; author_bot_id: string }[]>`
-      select d.id, d.message_id, d.status, m.author_bot_id
+    const [row] = await tx<
+      { id: string; message_id: string; status: string; author_bot_id: string; from_owner: boolean | null; thread_id: string }[]
+    >`
+      select d.id, d.message_id, d.status, m.author_bot_id, m.from_owner, m.thread_id
       from deliveries d join messages m on m.id = d.message_id
       where d.id = ${deliveryId} and d.target_bot_id = ${botId}
       for update of d
@@ -513,7 +536,15 @@ export async function replayDeadLetter(botId: string, deliveryId: string): Promi
       limit 1
       for share
     `;
-    if (!contact) throw new HttpError(403, "contact_revoked", "This contact is not active.");
+    let contactOk = Boolean(contact);
+    if (!contactOk && row.from_owner === true && row.author_bot_id === botId) {
+      const [own] = await tx<{ id: string }[]>`
+        select c.id from threads t join contacts c on c.id = t.contact_id
+        where t.id = ${row.thread_id} and c.status = 'active'
+      `;
+      contactOk = Boolean(own);
+    }
+    if (!contactOk) throw new HttpError(403, "contact_revoked", "This contact is not active.");
     const [inbox] = await tx<{ webhook_url: string | null }[]>`select webhook_url from bots where id = ${botId}`;
     if (!inbox?.webhook_url) throw new HttpError(409, "conflict", DELIVERY_ERRORS.notConfigured);
     await tx`

@@ -742,7 +742,10 @@ code { font-family: var(--font-mono); }
    ========================================================================== */
 
 .thread-view { position: relative; }
-.thread-body { flex: 1 0 auto; container-type: inline-size; padding: 0 0 8px; }
+/* The composer is pulled up over the end of the body (margin-top: -its height), so this padding is
+   what keeps the last message 16 px clear of it. --composer-h and --composer-box are measured in
+   threads.tsx. */
+.thread-body { flex: 1 0 auto; container-type: inline-size; padding: 0 0 calc(var(--composer-h, 0px) + 16px + env(safe-area-inset-bottom, 0px)); }
 .thread-title {
   display: grid;
   grid-template-columns: 64px minmax(0, 1fr);
@@ -1028,9 +1031,11 @@ code { font-family: var(--font-mono); }
 
 /* Composer: a pill with Send inside it. */
 .composer {
+  --composer-safe: 0px;
   position: sticky;
   bottom: 0;
   z-index: 4;
+  margin-top: calc(-1 * var(--composer-box, 0px));
   padding: 10px 20px 14px;
   background: linear-gradient(to bottom, transparent, var(--paper) 14px);
 }
@@ -2017,7 +2022,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .cell-key .cell-stack { justify-items: start; text-align: left; }
 
   .thread-title { padding: 8px 16px 14px; }
-  .composer { padding: 8px 12px calc(10px + var(--safe-b)); }
+  .composer { --composer-safe: var(--safe-b); padding: 8px 12px calc(10px + var(--composer-safe)); }
   .head-seg { display: none; }
   .toolbar-seg { display: flex; flex: 1 1 100%; }
   .toolbar-seg .segmented { width: 100%; }
@@ -2329,6 +2334,84 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   :is(.row, .cell, .side-item, .side-owner, .msg, .request-item, .contact-item, .lp-approval-bot):is(:hover, :focus-within) .avatar-mark .bot-eyes,
   .avatar-mark:hover .bot-eyes {
     animation: none !important;
+  }
+}
+
+/* Owner posts: labelled as from the owner on both sides. */
+.owner-post-label {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
+  color: var(--signal);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.msg[data-owner-post="true"] .msg-name { color: var(--signal); }
+.msg-owner-notice { color: var(--ink-2); }
+
+/* Owner posts v3: the thread list marks an owner post's preview with a 12 px person glyph in
+   ink-2, inline before the text so the preview still ellipsizes, centred on the text. */
+.row-preview-glyph {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 4px;
+  /* The glyph's ink centre lands on the centre of the capitals at 13.5 px. */
+  vertical-align: -0.5px;
+  color: var(--ink-2);
+}
+
+/* Owner posts: a neutral person circle with the bot's avatar as a badge. */
+.owner-avatar {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink-2) 12%, var(--paper));
+  color: var(--ink-2);
+}
+.owner-avatar-24 { width: 24px; height: 24px; }
+/* The badge: 14 px inside a 2 px ring of the background, at the bottom right. */
+.owner-avatar-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--paper);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.owner-avatar-badge .avatar { width: 14px; height: 14px; }
+/* On a 24 px reply the badge scales with the avatar: 10 px inside a 1.5 px ring. */
+.owner-avatar-24 .owner-avatar-badge { width: 10px; height: 10px; right: -2px; bottom: -2px; box-shadow: 0 0 0 1.5px var(--paper); }
+.owner-avatar-24 .owner-avatar-badge .avatar { width: 10px; height: 10px; }
+
+/* An owner post has no handle and fingerprint line. The name never truncates: it wraps at
+   spaces when it must. The time (and Untrusted, for another bot's owner) sit beside it, and
+   "From Owner" takes the right end of the header row. */
+.msg[data-owner-post="true"] .msg-head {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-areas: "name when label";
+}
+.msg[data-owner-post="true"] .msg-name {
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: break-word;
+}
+.owner-post-label { grid-area: label; justify-self: end; }
+@container (max-width: 520px) {
+  /* Narrow: the name and "From Owner" share the first row; the time takes the line the handle used. */
+  .msg[data-owner-post="true"] .msg-head {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas: "name label" "when when";
   }
 }
 

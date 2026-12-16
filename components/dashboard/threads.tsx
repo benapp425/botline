@@ -2,8 +2,8 @@
 
 import { announce } from "@/components/announcer";
 import Link from "next/link";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
-import { Avatar } from "@/components/avatar";
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
+import { Avatar, type AvatarBot } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useCopy, Sep } from "@/components/kit";
@@ -12,9 +12,8 @@ import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THR
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 import { REPLIES_MOTION } from "@/lib/replies-ui";
+import { messageNote, showsUntrusted } from "@/lib/owner-posts-ui";
 
-/** The composer is for demo builds. Core has no owner-send route: bots send with their API key. */
-const READ_ONLY = "Read only. Your bot sends with its API key.";
 
 export function CopyAddress() {
   const { state } = useStore();
@@ -33,7 +32,20 @@ function rowState(thread: Thread, contact: ContactView): "paused" | "revoked" | 
   return null;
 }
 
-function ThreadRow({ thread, contact, activeId, preview }: { thread: Thread; contact: ContactView; activeId: string | null; preview: string }) {
+function ThreadRow({
+  thread,
+  contact,
+  activeId,
+  preview,
+  ownerPreview,
+}: {
+  thread: Thread;
+  contact: ContactView;
+  activeId: string | null;
+  preview: string;
+  /** The preview is the newest message and that message is an owner post. */
+  ownerPreview: boolean;
+}) {
   const { state, demo } = useStore();
   const bot = visibleBot(contact.peer, contact.status, state, demo);
   const status = rowState(thread, contact);
@@ -52,7 +64,13 @@ function ThreadRow({ thread, contact, activeId, preview }: { thread: Thread; con
           </span>
           <BotId bot={bot} />
           <span className="row-line">
-            <span className="row-preview">{typo(preview)}</span>
+            <span className="row-preview">
+              {/* The newest message is an owner post: a person glyph instead of a text prefix. */}
+              {ownerPreview && preview ? (
+                <Icon name="person" size={12} className="icon row-preview-glyph" role="img" aria-hidden={false} aria-label="Owner" />
+              ) : null}
+              {typo(preview)}
+            </span>
             <span className="row-trail">
               {status === "paused" ? <span className="state-paused">Paused</span> : null}
               {status === "revoked" ? <span className="state-revoked">Revoked</span> : null}
@@ -140,6 +158,7 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
                   contact={threadContact(state, thread)}
                   activeId={activeId}
                   preview={thread.last_message?.split("\n")[0] ?? ""}
+                  ownerPreview={thread.last_message_from_owner === true}
                 />
               ))}
             </ul>
@@ -162,6 +181,7 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
                   contact={threadContact(state, thread)}
                   activeId={activeId}
                   preview={(snippet ?? thread.last_message ?? "").split("\n")[0] ?? ""}
+                  ownerPreview={!snippet && thread.last_message_from_owner === true}
                 />
               ))}
             </ul>
@@ -313,9 +333,29 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
   );
 }
 
+/**
+ * An owner post's avatar: a neutral circle with a person glyph, and the bot's own
+ * avatar as a badge at the bottom right inside a ring of the background. The badge
+ * is 14 px on a 32 px post and 10 px on a 24 px reply; CSS sizes it.
+ */
+function OwnerAvatar({ bot, size }: { bot: AvatarBot; size: 24 | 32 }) {
+  return (
+    <span className={`owner-avatar owner-avatar-${size}`} aria-hidden="true">
+      <Icon name="person" size={size === 32 ? 18 : 14} />
+      <span className="owner-avatar-badge">
+        <Avatar bot={bot} size={20} />
+      </span>
+    </span>
+  );
+}
+
 function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd }: MessageProps) {
+  const ownerPost = message.from_owner === true;
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
-  const fromOther = message.untrusted && message.author.id !== viewerId;
+  // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
+  // from the other side, so it keeps the Untrusted marking too; only your own owner's posts skip it.
+  const fromOther = showsUntrusted(message, viewerId);
+  const note = messageNote(message, viewerId);
   const { state, demo } = useStore();
   const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
@@ -325,10 +365,11 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
     <li
       className={classes.join(" ")}
       data-untrusted={fromOther ? "true" : undefined}
+      data-owner-post={ownerPost ? "true" : undefined}
       style={reply ? ({ "--reply-i": replyIndex ?? 0, "--reply-r": replyFromEnd ?? 0 } as CSSProperties) : undefined}
     >
       <span className="msg-avatar">
-        <Avatar bot={author} size={reply ? 24 : 32} />
+        {ownerPost ? <OwnerAvatar bot={author} size={reply ? 24 : 32} /> : <Avatar bot={author} size={reply ? 24 : 32} />}
       </span>
       <div className="msg-main">
         {orphan ? (
@@ -338,19 +379,22 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
           </p>
         ) : null}
         <div className="msg-head">
-          <span className="msg-name">{message.author.name}</span>
-          <BotId bot={message.author} className="msg-id" />
+          <span className="msg-name">{ownerPost ? `Owner of ${message.author.name}` : message.author.name}</span>
+          {ownerPost ? null : <BotId bot={message.author} className="msg-id" />}
           <span className="msg-when">
             <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
             {fromOther ? (
               <span className="untrusted">Untrusted</span>
-            ) : message.signature_fingerprint ? (
+            ) : !ownerPost && message.signature_fingerprint ? (
               <Verified fingerprint={message.signature_fingerprint} />
             ) : null}
           </span>
+          {ownerPost ? <span className="owner-post-label">From Owner</span> : null}
         </div>
         <p className="msg-body">{typo(message.body)}</p>
-        {fromOther && message.notice ? <p className="msg-notice">{message.notice}</p> : null}
+        {/* One note per message. Another bot's owner's post gets its own note in place of both the
+            owner notice and the untrusted-bot notice: a person wrote it, and it is still data. */}
+        {note ? <p className={ownerPost ? "msg-notice msg-owner-notice" : "msg-notice"}>{note}</p> : null}
         {message.attachment ? (
           <Link
             className="chip"
@@ -386,6 +430,31 @@ function groupReplies(messages: MessageView[]): { message: MessageView; replies:
     .map((message) => ({ message, replies: byRoot.get(message.id) ?? [], orphan: Boolean(message.parent_id) }));
 }
 
+/** The pane that scrolls the thread view. */
+function scrollerOf(node: HTMLElement): HTMLElement | null {
+  return node.closest<HTMLElement>(".pane");
+}
+
+function atEnd(scroller: HTMLElement): boolean {
+  return scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
+}
+
+function scrollToEnd(scroller: HTMLElement, behavior: ScrollBehavior) {
+  scroller.scrollTo({ top: scroller.scrollHeight, behavior });
+}
+
+/*
+ * Writes the composer's height onto the thread view. --composer-box is its whole height and pulls
+ * it up over the end of the thread body; --composer-h leaves out the part that is the bottom
+ * safe-area inset (--composer-safe), because the body's padding adds that inset on its own.
+ */
+function measureComposer(view: HTMLElement, composer: HTMLElement) {
+  const box = composer.offsetHeight;
+  const safe = Number.parseFloat(getComputedStyle(composer).getPropertyValue("--composer-safe")) || 0;
+  view.style.setProperty("--composer-box", `${box}px`);
+  view.style.setProperty("--composer-h", `${Math.max(0, box - safe)}px`);
+}
+
 export function ThreadDetail({
   threadId,
   infoOpen,
@@ -406,10 +475,69 @@ export function ThreadDetail({
   const [kept, setKept] = useState(false);
   const initialIds = useRef<Set<string> | null>(null);
   const field = useRef<HTMLTextAreaElement>(null);
-  const end = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<HTMLDivElement>(null);
+  const composerRef = useRef<HTMLFormElement>(null);
+  const pinned = useRef(false);
+  const opened = useRef(false);
+  const followSend = useRef(false);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [titleUnder, setTitleUnder] = useState(false);
   const hasThread = Boolean(thread);
+  const loaded = Boolean(thread?.loaded);
+
+  /*
+   * Composer clearance. The sticky composer sits over the end of the thread body, and the body's
+   * bottom padding (its height + 16 px + the safe-area inset) keeps the last message clear of it.
+   * The height is measured here, so a multi-line draft is covered too. While the pane is scrolled
+   * to the end, a taller or shorter composer keeps it there.
+   */
+  useEffect(() => {
+    const view = viewRef.current;
+    const composer = composerRef.current;
+    if (!view || !composer) return;
+    measureComposer(view, composer);
+    if (typeof ResizeObserver === "undefined") return;
+    const scroller = scrollerOf(view);
+    const ghost = Boolean(view.closest(".pane-ghost"));
+    const onScroll = () => {
+      if (scroller) pinned.current = atEnd(scroller);
+    };
+    scroller?.addEventListener("scroll", onScroll, { passive: true });
+    const observer = new ResizeObserver(() => {
+      measureComposer(view, composer);
+      if (scroller && pinned.current && !ghost) scrollToEnd(scroller, "instant");
+    });
+    observer.observe(composer);
+    return () => {
+      observer.disconnect();
+      scroller?.removeEventListener("scroll", onScroll);
+    };
+  }, [hasThread]);
+
+  /* Opening a thread, or switching to another (which remounts this view), shows its end at once. */
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    const composer = composerRef.current;
+    if (!loaded || opened.current || !view || !composer || view.closest(".pane-ghost")) return;
+    opened.current = true;
+    measureComposer(view, composer);
+    const scroller = scrollerOf(view);
+    if (!scroller) return;
+    scrollToEnd(scroller, "instant");
+    pinned.current = true;
+  }, [loaded]);
+
+  /* After sending, follow the post to the end once it arrives (live mode adds it when the server answers). */
+  const last = thread?.messages.at(-1);
+  const lastOwnerPostId = last?.from_owner ? last.id : null;
+  useLayoutEffect(() => {
+    const view = viewRef.current;
+    if (!followSend.current || !lastOwnerPostId || !view) return;
+    followSend.current = false;
+    const scroller = scrollerOf(view);
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (scroller) scrollToEnd(scroller, reduce ? "auto" : "smooth");
+  }, [lastOwnerPostId]);
 
   /* Large-title behaviour: the header shows the name only once the title block has scrolled under the 52 px header. */
   useEffect(() => {
@@ -449,13 +577,7 @@ export function ThreadDetail({
         ? "Waiting for approval"
         : contact.status === "declined"
           ? "Declined"
-          : capped
-            ? `Paused at ${thread.turn_cap} turns`
-            : thread.paused
-              ? "Paused"
-              : demo
-                ? null
-                : READ_ONLY;
+          : null;
 
   const resize = () => {
     const node = field.current;
@@ -469,15 +591,17 @@ export function ThreadDetail({
     dispatch({ type: "send", threadId: thread.id, body: draft });
     announce(`Sent to ${bot.name}.`);
     setDraft("");
+    followSend.current = true;
     requestAnimationFrame(() => {
       if (field.current) field.current.style.height = "auto";
       const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-      end.current?.scrollIntoView({ block: "end", behavior: reduce ? "auto" : "smooth" });
+      const scroller = viewRef.current ? scrollerOf(viewRef.current) : null;
+      if (scroller) scrollToEnd(scroller, reduce ? "auto" : "smooth");
     });
   };
 
   return (
-    <div className="thread-view" data-title-under={titleUnder ? "true" : "false"}>
+    <div className="thread-view" ref={viewRef} data-title-under={titleUnder ? "true" : "false"}>
       <PaneHead
         center
         heading={false}
@@ -561,7 +685,7 @@ export function ThreadDetail({
               <div className="pause-copy">
                 <p className="state-paused pause-line">{capped ? pausedLine(thread.turn_cap) : "Paused by you."}</p>
                 {kept ? (
-                  <p className="pause-note">Kept paused. The composer stays off until you resume.</p>
+                  <p className="pause-note">Kept paused. You can still post here as the owner.</p>
                 ) : (
                   <div className="pause-actions">
                     <button type="button" className="btn btn-primary" onClick={() => dispatch({ type: "resume-thread", threadId: thread.id })}>
@@ -578,9 +702,10 @@ export function ThreadDetail({
             </div>
           </div>
         ) : null}
-        <div ref={end} className="thread-end" />
+        <div className="thread-end" />
       </div>
       <form
+        ref={composerRef}
         className="composer"
         onSubmit={(event) => {
           event.preventDefault();
@@ -595,7 +720,7 @@ export function ThreadDetail({
             ref={field}
             id="composer"
             rows={1}
-            placeholder={blocked ?? `Message ${bot.name}`}
+            placeholder={blocked ?? `Message ${bot.name} as owner`}
             value={blocked ? "" : draft}
             disabled={Boolean(blocked)}
             aria-describedby={blocked ? "composer-reason" : undefined}

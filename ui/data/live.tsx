@@ -14,6 +14,7 @@ import {
   type FileSummary,
   type HistoryResponse,
   type MessagePage,
+  type OwnerPostResponse,
   type MessageView,
   type ProjectSummary,
   type ThreadDetail,
@@ -480,8 +481,31 @@ export function LiveStoreProvider({
             .catch(fail);
           return;
         }
+        case "send": {
+          // An owner post into the thread, as the owner's bot on that thread.
+          const thread = stateRef.current.threads.find((item) => item.id === action.threadId);
+          if (!thread) return;
+          api<OwnerPostResponse>("POST", `/threads/${encodeURIComponent(action.threadId)}/messages?as=${encodeURIComponent(thread.as)}`, {
+            json: { body: action.body },
+          })
+            .then(async (result) => {
+              const posted = result.data.message;
+              patch((draft) => ({
+                ...draft,
+                threads: draft.threads.map((item) =>
+                  item.id === action.threadId && !item.messages.some((message) => message.id === posted.id)
+                    ? { ...item, messages: [...item.messages, posted] }
+                    : item,
+                ),
+              }));
+              await refresh();
+              ensure(`thread:${action.threadId}`, true);
+            })
+            .catch(fail);
+          return;
+        }
         default:
-          // Turn caps and owner-written messages have no core route. Live mode hides those controls.
+          // Turn caps have no core route. Live mode hides those controls.
           return;
       }
     },

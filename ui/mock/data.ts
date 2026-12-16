@@ -187,6 +187,7 @@ function thread(
     peer,
     last_message: last?.body ?? null,
     last_message_at: last?.created_at ?? null,
+    last_message_from_owner: last?.from_owner === true,
     turn_count: turnCount,
     turn_cap: LIMITS.turnCap,
     paused,
