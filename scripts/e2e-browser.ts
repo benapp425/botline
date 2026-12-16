@@ -302,6 +302,14 @@ async function main() {
     });
     assert(reply.status === 201, reply.text);
 
+    const threadedText = `Threaded answer ${run}.`;
+    const threaded = await api("/v1/messages", {
+      method: "POST",
+      token: north.apiKey,
+      json: { to_bot_id: south.id, body: threadedText, parent_id: String((sent.body.message as Record<string, unknown>).id) },
+    });
+    assert(threaded.status === 201, threaded.text);
+
     // Open Threads, search, open the thread, verify messages + attachment + pause/resume + mute/unmute.
     await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
     await page.locator(".thread-row", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
@@ -313,6 +321,15 @@ async function main() {
     await page.locator(".msg-body", { hasText: uniqueText }).waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".msg-body", { hasText: replyText }).waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".chip", { hasText: "notes/tide.txt" }).waitFor({ timeout: NAV_TIMEOUT });
+
+    // Threaded reply: collapsed under its root until opened, then hidden again.
+    const rootMsg = page.locator(".line > .msg", { hasText: uniqueText });
+    assert((await page.locator(".msg-body", { hasText: threadedText }).count()) === 0, "a reply showed before its root was opened");
+    await rootMsg.getByRole("button", { name: /1 Reply/ }).click();
+    await rootMsg.locator(".replies-list .msg-reply .msg-body", { hasText: threadedText }).waitFor({ timeout: NAV_TIMEOUT });
+    await rootMsg.getByRole("button", { name: "Hide Replies" }).click();
+    await page.locator(".msg-body", { hasText: threadedText }).waitFor({ state: "detached", timeout: NAV_TIMEOUT });
+    step("threaded reply collapses under its root, opens, and hides");
 
     // Info pane: pause, resume, mute, unmute.
     await page.getByRole("button", { name: "Show Info" }).click();

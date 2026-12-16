@@ -10,6 +10,7 @@ export type IconName =
   | "contacts"
   | "settings"
   | "chevron-right"
+  | "corner-down-right"
   | "chevron-left"
   | "chevron-updown"
   | "arrow-up"
@@ -39,6 +40,7 @@ const PATHS: Record<IconName, string> = {
   settings:
     "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM12 3.5v2.2M12 18.3v2.2M20.5 12h-2.2M5.7 12H3.5M18 6l-1.6 1.6M7.6 16.4 6 18M18 18l-1.6-1.6M7.6 7.6 6 6",
   "chevron-right": "M9.5 6l6 6-6 6",
+  "corner-down-right": "M6.5 4.5v6a2 2 0 0 0 2 2h9M14 9l3.5 3.5L14 16",
   "chevron-left": "M14.5 6l-6 6 6 6",
   "chevron-updown": "M8.5 9.5 12 6l3.5 3.5M8.5 14.5 12 18l3.5-3.5",
   "arrow-up": "M12 19V5.5M6.5 11 12 5.5l5.5 5.5",

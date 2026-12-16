@@ -14,6 +14,7 @@ import {
   type FileSummary,
   type HistoryResponse,
   type MessagePage,
+  type MessageView,
   type ProjectSummary,
   type ThreadDetail,
   type ThreadSummary,
@@ -594,6 +595,41 @@ export function LiveStoreProvider({
     [fail, patch],
   );
 
+  const loadReplies = useCallback(
+    async (threadId: string, rootId: string) => {
+      const thread = stateRef.current.threads.find((item) => item.id === threadId);
+      if (!thread) return;
+      try {
+        const replies: MessageView[] = [];
+        let cursor: string | null = null;
+        // A few pages at most; the turn cap keeps real threads far below this.
+        for (let pageCount = 0; pageCount < 5; pageCount += 1) {
+          const base = `/threads/${encodeURIComponent(threadId)}/messages?as=${encodeURIComponent(thread.as)}&parent_id=${encodeURIComponent(rootId)}&order=asc&limit=200`;
+          const result: MessagePage = (await api<MessagePage>("GET", cursor ? `${base}&cursor=${encodeURIComponent(cursor)}` : base)).data;
+          replies.push(...result.messages);
+          cursor = result.next_cursor;
+          if (!cursor) break;
+        }
+        patch((draft) => ({
+          ...draft,
+          threads: draft.threads.map((item) => {
+            if (item.id !== threadId) return item;
+            const ids = new Set(item.messages.map((message) => message.id));
+            const fresh = replies.filter((message) => !ids.has(message.id));
+            if (!fresh.length) return item;
+            const messages = [...item.messages, ...fresh].sort(
+              (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+            );
+            return { ...item, messages };
+          }),
+        }));
+      } catch (caught) {
+        fail(caught);
+      }
+    },
+    [fail, patch],
+  );
+
   const search = useCallback(async (q: string): Promise<SearchHit[]> => {
     const bots = stateRef.current.bots;
     const results = await Promise.all(
@@ -629,11 +665,12 @@ export function LiveStoreProvider({
       rotateOwnerKey,
       signOut,
       loadEarlier,
+      loadReplies,
       search,
       resources,
       ensure,
     }),
-    [state, dispatch, error, saveProfile, saveInbox, saveAppearance, rotateOwnerKey, signOut, loadEarlier, search, resources, ensure],
+    [state, dispatch, error, saveProfile, saveInbox, saveAppearance, rotateOwnerKey, signOut, loadEarlier, loadReplies, search, resources, ensure],
   );
   const load = useMemo(() => ({ status, retry, retried }), [status, retry, retried]);
 

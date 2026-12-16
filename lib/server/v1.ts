@@ -212,6 +212,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
             toBotId: reqString(body.to_bot_id, "Recipient"),
             body: validateMessageBody(reqString(body.body, "Message")),
             attachment,
+            parentId: optString(body.parent_id),
           },
           { idempotencyKey: key },
         ),

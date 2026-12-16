@@ -111,6 +111,8 @@ export type Store = {
   signOut: (everywhere: boolean) => Promise<void>;
   /** Older messages for a thread (cursor pagination). */
   loadEarlier: (threadId: string) => Promise<void>;
+  /** Every reply under one root, merged into the thread's messages. Demo: no-op (replies are loaded). */
+  loadReplies: (threadId: string, rootId: string) => Promise<void>;
   /** Thread search across the owner's bots (core's `q`). */
   search: (q: string) => Promise<SearchHit[]>;
   /** Load state of what a route needs beyond the lists, by key (thread:, project:, file:, version:). Demo: empty. */
