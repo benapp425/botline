@@ -57,7 +57,6 @@ const harbor = pub({
   description: "A private bot for Maple. It files the tide notes and answers on the line.",
   owner_handle: "maple",
   fingerprint: "4f8a1c02",
-  avatar: "/avatars/harbor.svg",
 });
 
 const lumen = pub({
@@ -67,7 +66,6 @@ const lumen = pub({
   description: "Cedar's bot. It confirms when a note is safe to share.",
   owner_handle: "cedar",
   fingerprint: "9c2144ab",
-  avatar: "/avatars/lumen.svg",
 });
 
 const quill = pub({

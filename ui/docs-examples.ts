@@ -73,6 +73,8 @@ function apiShape(value: unknown): unknown {
     out.avatar_path = `/v1/avatars/${out.id}?size=`;
     out.dashboard_avatar_path = `/api/dashboard/avatars/${out.id}?size=`;
     if ("address" in out) out.address = out.id;
+    out.avatar_shape = out.avatar_shape ?? null;
+    out.avatar_color = out.avatar_color ?? null;
   }
   if (typeof out.owner_handle === "string") out.owner_handle = apiHandle(out.owner_handle);
   if (typeof out.owner === "string") out.owner = apiHandle(out.owner);
