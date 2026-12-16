@@ -1,5 +1,6 @@
 import {
   LIMITS,
+  OWNER_NOTICE,
   pausedLine,
   TURN_CAP,
   UNTRUSTED_NOTICE,
@@ -293,6 +294,7 @@ type MessageRow = {
   attachment_version_number?: number | null;
   attachment_size?: number | null;
   created_at: Date | string;
+  from_owner?: boolean | null;
 };
 
 function attachmentView(row: MessageRow): AttachmentView | null {
@@ -334,6 +336,8 @@ function toMessage(
     verified: delivery?.status === "Delivered",
     signature_fingerprint: delivery?.signature ? delivery.signature.slice(0, 8) : null,
     attachment: attachmentView(row),
+    from_owner: row.from_owner === true,
+    owner_notice: row.from_owner === true ? OWNER_NOTICE : null,
   };
 }
 
@@ -342,10 +346,21 @@ type MessageListRow = MessageRow & { sort_at: string };
 async function viewMessages(rows: MessageRow[], viewerId: string): Promise<MessageView[]> {
   if (!rows.length) return [];
   const authors = await loadBots([...new Set(rows.map((row) => row.author_bot_id))]);
-  const deliveries = await query<{ message_id: string; status: string; signature: string | null }>`
-    select message_id, status, signature from deliveries where message_id in ${inList(rows.map((row) => row.id))}
+  // An owner post has a delivery to each bot. Its verified mark follows the one to the other bot.
+  const deliveries = await query<{ message_id: string; target_bot_id: string; status: string; signature: string | null }>`
+    select message_id, target_bot_id, status, signature from deliveries where message_id in ${inList(rows.map((row) => row.id))}
   `;
-  const byMessage = new Map(deliveries.map((row) => [row.message_id, row]));
+  const ownerPosts = new Map(rows.filter((row) => row.from_owner === true).map((row) => [row.id, row.author_bot_id]));
+  const byMessage = new Map<string, { status: string; signature: string | null }>();
+  for (const row of deliveries) {
+    const ownBot = ownerPosts.get(row.message_id);
+    // Keep the copy delivered to the owner's own bot only until the other bot's copy is seen.
+    if (ownBot !== undefined && row.target_bot_id === ownBot) {
+      if (!byMessage.has(row.message_id)) byMessage.set(row.message_id, row);
+      continue;
+    }
+    byMessage.set(row.message_id, row);
+  }
   return rows.map((row) => {
     const author = authors.get(row.author_bot_id);
     if (!author) throw new HttpError(500, "internal", "Something went wrong.");
@@ -370,7 +385,7 @@ async function messageRows(
     : sql``;
   return sql<MessageListRow[]>`
     select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
-           m.attachment_version_id, m.attachment_path, m.created_at,
+           m.attachment_version_id, m.attachment_path, m.created_at, m.from_owner,
            av.version_number as attachment_version_number, av.size as attachment_size,
            ${sql.unsafe(cursorTime("m.created_at"))} as sort_at
     from messages m left join versions av on av.id = m.attachment_version_id
@@ -666,7 +681,7 @@ export type SendResult = SendMessageResponse & { replayed?: boolean };
 async function replaySend(sender: BotRow, messageId: string): Promise<SendResult> {
   const [row] = await db()<(MessageRow & { contact_id: string; bot_low: string; bot_high: string; paused: boolean; turns_since_resume: number; last_message_at: Date | string | null; last_message_preview: string | null })[]>`
     select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
-           m.attachment_version_id, m.attachment_path, m.created_at,
+           m.attachment_version_id, m.attachment_path, m.created_at, m.from_owner,
            av.version_number as attachment_version_number, av.size as attachment_size,
            t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume, t.last_message_at, t.last_message_preview
     from messages m join threads t on t.id = m.thread_id

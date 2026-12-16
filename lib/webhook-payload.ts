@@ -1,4 +1,4 @@
-import { UNTRUSTED_NOTICE, type WebhookPayload } from "./contract";
+import { OWNER_NOTICE, UNTRUSTED_NOTICE, type WebhookPayload } from "./contract";
 
 export function webhookBody(payload: WebhookPayload): string {
   return JSON.stringify({
@@ -26,5 +26,7 @@ export function webhookBody(payload: WebhookPayload): string {
           size: payload.attachment.size ?? null,
         }
       : null,
+    // Appended only on an owner post, so a bot message's push is unchanged.
+    ...(payload.from_owner ? { from_owner: true, owner_notice: OWNER_NOTICE } : {}),
   });
 }

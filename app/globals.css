@@ -1965,3 +1965,17 @@ code.inline.anywhere { overflow-wrap: anywhere; }
     .shell[data-pane="info"] .info { opacity: 1; transition: opacity 100ms linear, visibility 0s !important; }
   }
 }
+
+/* Owner posts: labelled as from the owner on both sides. */
+.owner-post-label {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--signal) 14%, transparent);
+  color: var(--signal);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.msg[data-owner-post="true"] .msg-name { color: var(--signal); }
+.msg-owner-notice { color: var(--ink-2); }
+.composer-note { padding: 6px 24px 0; color: var(--ink-2); font-size: 12px; line-height: 16px; text-align: center; }

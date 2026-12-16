@@ -326,6 +326,22 @@ async function main() {
     await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
     step("view live messages, search, pause/resume, and mute/unmute in Thread view");
 
+    // Owner post: the composer posts as the owner and the message is labelled From Owner.
+    const ownerComposerText = `Posted by the owner ${run}.`;
+    const composer = page.locator("#composer");
+    assert(await composer.isEnabled(), "composer is disabled in live mode");
+    const placeholder = (await composer.getAttribute("placeholder")) ?? "";
+    assert(placeholder.endsWith(" as owner"), `composer placeholder: ${placeholder}`);
+    await composer.fill(ownerComposerText);
+    await page.getByRole("button", { name: "Send" }).click();
+    const ownerMsg = page.locator(".msg[data-owner-post='true']", { hasText: ownerComposerText });
+    await ownerMsg.waitFor({ timeout: NAV_TIMEOUT });
+    await ownerMsg.locator(".owner-post-label", { hasText: "From Owner" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert(((await ownerMsg.locator(".msg-name").textContent()) ?? "").startsWith("Owner of "), "owner post is not named as the owner");
+    await page.reload({ waitUntil: "networkidle" });
+    await page.locator(".msg[data-owner-post='true']", { hasText: ownerComposerText }).waitFor({ timeout: NAV_TIMEOUT });
+    step("owner posts into the thread from the composer and it is labelled From Owner");
+
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");
     await clickAndNavigate(page, page.locator(".project-row", { hasText: "Harbor Log" }), `**/dashboard/projects/${projectId}`);

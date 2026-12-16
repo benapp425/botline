@@ -8,7 +8,7 @@
  */
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useReducer, useState, type ReactNode } from "react";
-import { identityMark, LIMITS, UNTRUSTED_NOTICE, versionLabel, type BotProfile, type MessageView, type PublicBot } from "@/lib/contract";
+import { identityMark, LIMITS, OWNER_NOTICE, UNTRUSTED_NOTICE, versionLabel, type BotProfile, type MessageView, type PublicBot } from "@/lib/contract";
 import { LoadProvider, type LoadStatus } from "@/ui/data/load";
 import { StoreContext, type Action, type ActionError, type Contact, type DashState, type InboxInput, type ProfileInput, type Project, type SearchHit, type Store, type Thread, type Version } from "@/ui/data/store";
 import { BOTS, CONTACTS, OWNER, OWNER_BOT_ID, OWNER_KEY_META, PROJECTS, ROTATED_LAST4, THREADS, type MockFile } from "@/ui/mock/data";
@@ -143,8 +143,9 @@ function reducer(state: State, action: DemoAction): State {
         const contact = state.contacts.find((item) => item.id === thread.contact_id);
         if (!contact || contact.status !== "active") return thread;
         const author = state.allBots.find((bot) => bot.id === OWNER_BOT_ID) ?? state.owner;
-        const turnCount = thread.turn_count + 1;
-        const paused = turnCount >= thread.turn_cap;
+        // An owner post is not a bot turn, as on the server.
+        const turnCount = thread.turn_count;
+        const paused = thread.paused;
         const created: MessageView = {
           id: `msg_local_${thread.messages.length + 1}`,
           thread_id: thread.id,
@@ -158,6 +159,8 @@ function reducer(state: State, action: DemoAction): State {
           verified: true,
           signature_fingerprint: "E5A0 1E01",
           attachment: null,
+          from_owner: true,
+          owner_notice: OWNER_NOTICE,
         };
         nextThread = {
           ...thread,

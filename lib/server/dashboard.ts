@@ -17,6 +17,7 @@ import {
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
 import { ensureMigrated } from "./migrate";
+import { ownerPost } from "./owner-posts";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
 import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
@@ -219,6 +220,12 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (path[0] === "contacts" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
       const botId = await contactSideForOwner(owner.id, path[1] ?? "", params.get("as"));
       return json(await setContactMute(botId, path[1] ?? "", path[2] === "mute"));
+    }
+    // Owner posts. Only the owner's dashboard session reaches this route.
+    if (path[0] === "threads" && path[2] === "messages" && path.length === 3 && method === "POST") {
+      const bot = await asBot();
+      const body = await readJson(req, BODY_LIMITS.message);
+      return json(await ownerPost(owner.id, path[1] ?? "", bot.id, body.body), 201);
     }
     if (path[0] === "threads" && path[2] === "resume" && method === "POST") {
       return json(await resumeThread(owner.id, path[1] ?? ""));

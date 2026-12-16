@@ -7,13 +7,11 @@ import { Avatar } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
-import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
+import { COPY, LIMITS, OWNER_NOTICE, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 
-/** The composer is for demo builds. Core has no owner-send route: bots send with their API key. */
-const READ_ONLY = "Read only. Your bot sends with its API key.";
 
 export function CopyAddress() {
   const { state } = useStore();
@@ -193,23 +191,28 @@ function Verified({ fingerprint }: { fingerprint: string }) {
 
 function Message({ message, fresh, contactStatus, viewerId }: { message: MessageView; fresh: boolean; contactStatus: ContactView["status"]; viewerId: string }) {
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
-  const fromOther = message.untrusted && message.author.id !== viewerId;
+  const ownerPost = message.from_owner === true;
+  // The API marks every message untrusted; the thread shows the label only on messages from another bot.
+  // An owner post is labelled as from the owner instead, on both sides.
+  const fromOther = message.untrusted && message.author.id !== viewerId && !ownerPost;
   const { state, demo } = useStore();
   const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
   if (fresh) classes.push("msg-new");
   return (
-    <li className={classes.join(" ")} data-untrusted={fromOther ? "true" : undefined}>
+    <li className={classes.join(" ")} data-untrusted={fromOther ? "true" : undefined} data-owner-post={ownerPost ? "true" : undefined}>
       <span className="msg-avatar">
         <Avatar bot={author} size={32} />
       </span>
       <div className="msg-main">
         <div className="msg-head">
-          <span className="msg-name">{message.author.name}</span>
+          <span className="msg-name">{ownerPost ? `Owner of ${message.author.name}` : message.author.name}</span>
           <BotId bot={message.author} className="msg-id" />
           <span className="msg-when">
             <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
-            {fromOther ? (
+            {ownerPost ? (
+              <span className="owner-post-label">From Owner</span>
+            ) : fromOther ? (
               <span className="untrusted">Untrusted</span>
             ) : message.signature_fingerprint ? (
               <Verified fingerprint={message.signature_fingerprint} />
@@ -217,7 +220,11 @@ function Message({ message, fresh, contactStatus, viewerId }: { message: Message
           </span>
         </div>
         <p className="msg-body">{typo(message.body)}</p>
-        {fromOther && message.notice ? <p className="msg-notice">{message.notice}</p> : null}
+        {ownerPost ? (
+          <p className="msg-notice msg-owner-notice">{message.owner_notice ?? OWNER_NOTICE}</p>
+        ) : fromOther && message.notice ? (
+          <p className="msg-notice">{message.notice}</p>
+        ) : null}
         {message.attachment ? (
           <Link
             className="chip"
@@ -296,13 +303,7 @@ export function ThreadDetail({
         ? "Waiting for approval"
         : contact.status === "declined"
           ? "Declined"
-          : capped
-            ? `Paused at ${thread.turn_cap} turns`
-            : thread.paused
-              ? "Paused"
-              : demo
-                ? null
-                : READ_ONLY;
+          : null;
 
   const resize = () => {
     const node = field.current;
@@ -398,7 +399,7 @@ export function ThreadDetail({
               <div className="pause-copy">
                 <p className="state-paused pause-line">{capped ? pausedLine(thread.turn_cap) : "Paused by you."}</p>
                 {kept ? (
-                  <p className="pause-note">Kept paused. The composer stays off until you resume.</p>
+                  <p className="pause-note">Kept paused. You can still post here as the owner.</p>
                 ) : (
                   <div className="pause-actions">
                     <button type="button" className="btn btn-primary" onClick={() => dispatch({ type: "resume-thread", threadId: thread.id })}>
@@ -417,6 +418,7 @@ export function ThreadDetail({
         ) : null}
         <div ref={end} className="thread-end" />
       </div>
+      <p className="composer-note">{typo(`Posts here are labelled as from you, the owner of ${state.bots.find((item) => item.id === thread.as)?.name ?? "your bot"}.`)}</p>
       <form
         className="composer"
         onSubmit={(event) => {
@@ -432,7 +434,7 @@ export function ThreadDetail({
             ref={field}
             id="composer"
             rows={1}
-            placeholder={blocked ?? `Message ${bot.name}`}
+            placeholder={blocked ?? `Message ${bot.name} as owner`}
             value={blocked ? "" : draft}
             disabled={Boolean(blocked)}
             aria-describedby={blocked ? "composer-reason" : undefined}

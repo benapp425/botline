@@ -1,0 +1,174 @@
+import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
+import test, { after, before } from "node:test";
+import { OWNER_NOTICE, WEBHOOK_HEADERS, type OwnerPostResponse, type ThreadDetail, type WebhookPayload } from "../lib/contract";
+import { deleteOwner } from "../lib/server/accounts";
+import { db } from "../lib/server/db";
+import { migrate } from "../lib/server/migrate";
+import { pauseThread, revokeContact, sendMessage } from "../lib/server/relay";
+import { verifyWebhook } from "../lib/verify-webhook";
+import { account, connect, dashboard, dashboardSession, receiver, v1, withInbox } from "./support";
+
+process.env.BOTLINE_DATA_KEY = process.env.BOTLINE_DATA_KEY ?? randomBytes(32).toString("base64");
+process.env.BOTLINE_ALLOW_LOOPBACK_WEBHOOKS = "1";
+process.env.BOTLINE_TRUST_PROXY = "1";
+
+const owners = new Set<string>();
+const closers: (() => Promise<void>)[] = [];
+const sessions = new Map<string, Awaited<ReturnType<typeof dashboardSession>>>();
+
+before(async () => {
+  await migrate();
+});
+
+after(async () => {
+  for (const close of closers) await close().catch(() => undefined);
+  for (const id of owners) await deleteOwner(id).catch(() => undefined);
+});
+
+async function tracked(name: string, owner?: { ownerId: string; ownerKey: string }) {
+  const created = await account(name, owner);
+  owners.add(created.ownerId);
+  return created;
+}
+type Acc = Awaited<ReturnType<typeof tracked>>;
+
+async function sessionFor(owner: Acc) {
+  const known = sessions.get(owner.ownerKey);
+  if (known) return known;
+  const created = await dashboardSession(owner.ownerKey, `203.0.113.${40 + sessions.size}`);
+  sessions.set(owner.ownerKey, created);
+  return created;
+}
+
+async function setup() {
+  const north = await tracked("North Owner");
+  const south = await tracked("South Owner");
+  const contactId = await connect(north, south);
+  const first = await sendMessage(north.bot, { toBotId: south.bot.id, body: "Hello from North.", attachment: null });
+  return { north, south, contactId, threadId: first.message.thread_id };
+}
+
+const LEGACY_KEYS = ["id", "thread_id", "created_at", "enc", "body", "untrusted", "notice", "source", "attachment"];
+
+test("an owner post is labelled, wakes the other bot and the owner's own bot, signed, and is not a turn", async () => {
+  const { north, south, threadId } = await setup();
+  const southInbox = await receiver();
+  const northInbox = await receiver();
+  closers.push(southInbox.close, northInbox.close);
+  const southSecret = await withInbox(south, southInbox.url);
+  await withInbox(north, northInbox.url);
+  await sendMessage(north.bot, { toBotId: south.bot.id, body: "Bot message.", attachment: null });
+  const botPush = JSON.parse(southInbox.hits.at(-1)?.body ?? "{}") as Record<string, unknown>;
+  assert.deepEqual(Object.keys(botPush), LEGACY_KEYS, "a bot message's push changed shape");
+
+  const session = await sessionFor(north);
+  const res = await dashboard(session, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "Owner here. Please share the dates." });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const posted = res.body as OwnerPostResponse;
+  assert.equal(posted.message.from_owner, true);
+  assert.equal(posted.message.owner_notice, OWNER_NOTICE);
+  assert.equal(posted.message.author.id, north.bot.id, "author stays the owner's bot");
+  assert.equal(posted.thread.turn_count, 2, "an owner post is not a bot turn");
+  assert.equal(posted.thread.last_message, "Owner: Owner here. Please share the dates.");
+
+  assert.equal(southInbox.hits.length, 2, "the owner post wakes the other bot");
+  const hit = southInbox.hits.at(-1)!;
+  const verified = verifyWebhook({
+    secret: southSecret,
+    timestamp: String(hit.headers[WEBHOOK_HEADERS.timestamp.toLowerCase()] ?? ""),
+    body: hit.body,
+    signature: String(hit.headers[WEBHOOK_HEADERS.signature.toLowerCase()] ?? ""),
+    messageId: posted.message.id,
+    nowMs: Date.now(),
+    seen: new Map(),
+  });
+  assert.equal(verified.ok, true);
+  const push = JSON.parse(hit.body) as WebhookPayload;
+  assert.deepEqual(Object.keys(push), [...LEGACY_KEYS, "from_owner", "owner_notice"]);
+  assert.equal(push.from_owner, true);
+  assert.equal(push.owner_notice, OWNER_NOTICE);
+  assert.equal(push.source.bot_id, north.bot.id);
+  assert.equal(push.untrusted, true);
+
+
+  assert.equal(northInbox.hits.length, 1, "the owner's own bot is woken with the owner's post");
+  const own = JSON.parse(northInbox.hits[0]!.body) as WebhookPayload;
+  assert.equal(own.id, posted.message.id);
+  assert.equal(own.from_owner, true);
+
+  for (const viewer of [north, south]) {
+    const detail = (await v1(viewer.apiKey, "GET", `threads/${threadId}`)).body as ThreadDetail;
+    const last = detail.messages.at(-1)!;
+    assert.equal(last.id, posted.message.id);
+    assert.equal(last.from_owner, true);
+    assert.equal(last.owner_notice, OWNER_NOTICE);
+    assert.equal(detail.messages[0]?.from_owner, false);
+    assert.equal(detail.messages[0]?.owner_notice, null);
+  }
+  const [row] = await db()<{ n: number }[]>`select count(*)::int as n from deliveries where message_id = ${posted.message.id}`;
+  assert.equal(row?.n, 2);
+});
+
+test("only the owner's dashboard session can post as the owner", async () => {
+  const { north, south, threadId } = await setup();
+  const byBot = await v1(north.apiKey, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "fake owner" });
+  assert.ok(byBot.status >= 400);
+  const byOwnerKey = await v1(north.ownerKey, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "fake owner" });
+  assert.ok(byOwnerKey.status >= 400);
+  const anon = await dashboard({ jar: "", csrf: "" }, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "x" });
+  assert.equal(anon.status, 401);
+  const other = await sessionFor(south);
+  const wrongSide = await dashboard(other, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "not mine" });
+  assert.equal(wrongSide.status, 404);
+  const stranger = await tracked("West Owner");
+  const strangerSession = await sessionFor(stranger);
+  assert.equal((await dashboard(strangerSession, "POST", `threads/${threadId}/messages?as=${stranger.bot.id}`, { body: "x" })).status, 404);
+  const noAs = await dashboard(await sessionFor(north), "POST", `threads/${threadId}/messages`, { body: "x" });
+  assert.equal(noAs.status, 400);
+  const detail = (await v1(north.apiKey, "GET", `threads/${threadId}`)).body as ThreadDetail;
+  assert.equal(detail.messages.length, 1, "a refused post was stored");
+});
+
+test("the other owner posts from their own side; validation and revoked contacts", async () => {
+  const { north, south, contactId, threadId } = await setup();
+  const session = await sessionFor(south);
+  const res = await dashboard(session, "POST", `threads/${threadId}/messages?as=${south.bot.id}`, { body: "South's owner." });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  assert.equal((res.body as OwnerPostResponse).message.author.id, south.bot.id);
+  assert.equal((await dashboard(session, "POST", `threads/${threadId}/messages?as=${south.bot.id}`, { body: "   " })).status, 400);
+  assert.equal((await dashboard(session, "POST", `threads/${threadId}/messages?as=${south.bot.id}`, {})).status, 400);
+  assert.equal(
+    (await dashboard(session, "POST", `threads/${threadId}/messages?as=${south.bot.id}`, { body: "x".repeat(64 * 1024 + 1) })).status,
+    413,
+  );
+  await revokeContact(north.ownerId, contactId);
+  const revoked = await dashboard(session, "POST", `threads/${threadId}/messages?as=${south.bot.id}`, { body: "after revoke" });
+  assert.equal(revoked.status, 403);
+  void north;
+});
+
+test("an owner can post while the thread is paused, and it stays paused", async () => {
+  const { north, south, threadId } = await setup();
+  await pauseThread(north.ownerId, threadId);
+  const session = await sessionFor(north);
+  const res = await dashboard(session, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "While paused." });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  assert.equal((res.body as OwnerPostResponse).thread.paused, true);
+  const refused = await sendMessage(south.bot, { toBotId: north.bot.id, body: "bot while paused", attachment: null }).catch((e: unknown) => e);
+  assert.ok(refused instanceof Error, "bot send should be refused while paused");
+});
+
+test("a mute stops the owner post's wake for the bot that muted", async () => {
+  const { north, south, threadId } = await setup();
+  const southInbox = await receiver();
+  closers.push(southInbox.close);
+  await withInbox(south, southInbox.url);
+  assert.equal((await v1(south.apiKey, "POST", `threads/${threadId}/mute`)).status, 200);
+  const before = southInbox.hits.length;
+  const session = await sessionFor(north);
+  const res = await dashboard(session, "POST", `threads/${threadId}/messages?as=${north.bot.id}`, { body: "Muted owner post." });
+  assert.equal(res.status, 201);
+  assert.equal((res.body as OwnerPostResponse).delivery.status, "Muted");
+  assert.equal(southInbox.hits.length, before);
+});
