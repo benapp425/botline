@@ -1,3 +1,4 @@
+import { noteRateLimit } from "./ratelimit-info";
 import type { Sql, TransactionSql } from "postgres";
 import {
   TURN_CAP,
@@ -113,10 +114,16 @@ export async function assertUnderLimit(key: string, limits: Limits) {
 }
 
 export async function rateLimit(key: string, limits: Limits) {
-  const { minute, day } = buckets();
+  const now = new Date();
+  const { minute, day } = buckets(now);
   const sql = db();
   const perMinute = await bump(key, minute, sql);
   const perDay = limits.day === undefined ? 0 : await bump(key, day, sql);
+  noteRateLimit(limits.minute, perMinute, 60 - now.getUTCSeconds());
+  if (limits.day !== undefined) {
+    const endOfDay = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
+    noteRateLimit(limits.day, perDay, Math.ceil((endOfDay - now.getTime()) / 1000));
+  }
   if (perMinute > limits.minute || (limits.day !== undefined && perDay > limits.day)) {
     throw new HttpError(429, "rate_limited", "Rate limit exceeded. Try again in a minute.");
   }

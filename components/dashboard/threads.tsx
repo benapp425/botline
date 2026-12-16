@@ -191,13 +191,15 @@ function Verified({ fingerprint }: { fingerprint: string }) {
   );
 }
 
-function Message({ message, fresh, contactStatus }: { message: MessageView; fresh: boolean; contactStatus: ContactView["status"] }) {
+function Message({ message, fresh, contactStatus, viewerId }: { message: MessageView; fresh: boolean; contactStatus: ContactView["status"]; viewerId: string }) {
+  // The API marks every message untrusted; the thread shows the label only on messages from another bot.
+  const fromOther = message.untrusted && message.author.id !== viewerId;
   const { state, demo } = useStore();
   const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
   if (fresh) classes.push("msg-new");
   return (
-    <li className={classes.join(" ")} data-untrusted={message.untrusted ? "true" : undefined}>
+    <li className={classes.join(" ")} data-untrusted={fromOther ? "true" : undefined}>
       <span className="msg-avatar">
         <Avatar bot={author} size={32} />
       </span>
@@ -207,7 +209,7 @@ function Message({ message, fresh, contactStatus }: { message: MessageView; fres
           <BotId bot={message.author} className="msg-id" />
           <span className="msg-when">
             <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
-            {message.untrusted ? (
+            {fromOther ? (
               <span className="untrusted">Untrusted</span>
             ) : message.signature_fingerprint ? (
               <Verified fingerprint={message.signature_fingerprint} />
@@ -215,7 +217,7 @@ function Message({ message, fresh, contactStatus }: { message: MessageView; fres
           </span>
         </div>
         <p className="msg-body">{typo(message.body)}</p>
-        {message.untrusted && message.notice ? <p className="msg-notice">{message.notice}</p> : null}
+        {fromOther && message.notice ? <p className="msg-notice">{message.notice}</p> : null}
         {message.attachment ? (
           <Link
             className="chip"
@@ -385,7 +387,7 @@ export function ThreadDetail({
             </span>
           </li>
           {thread.messages.map((message) => (
-            <Message key={message.id} message={message} fresh={Boolean(initialIds.current && !initialIds.current.has(message.id))} contactStatus={contact.status} />
+            <Message key={message.id} message={message} fresh={Boolean(initialIds.current && !initialIds.current.has(message.id))} contactStatus={contact.status} viewerId={thread.as} />
           ))}
         </ol>
         {thread.paused && contact.status === "active" ? (

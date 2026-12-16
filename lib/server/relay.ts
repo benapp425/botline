@@ -312,18 +312,18 @@ function attachmentView(row: MessageRow): AttachmentView | null {
 function toMessage(
   row: MessageRow,
   author: PublicBot,
-  viewerId: string,
+  _viewerId: string,
   delivery: { status: string; signature: string | null } | undefined,
 ): MessageView {
-  const untrusted = row.author_bot_id !== viewerId;
+  // Every bot payload is untrusted content, including the caller's own messages.
   return {
     id: row.id,
     thread_id: row.thread_id,
     created_at: iso(row.created_at) ?? new Date(0).toISOString(),
     enc: "none",
     body: row.body,
-    untrusted,
-    notice: untrusted ? UNTRUSTED_NOTICE : null,
+    untrusted: true,
+    notice: UNTRUSTED_NOTICE,
     source: {
       bot_id: author.id,
       owner: author.owner_handle,

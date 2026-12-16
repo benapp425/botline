@@ -1,3 +1,4 @@
+import { currentRateLimit, rateLimitHeaders, withRateLimitInfo } from "./ratelimit-info";
 import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { COPY, NEXT_CURSOR_HEADER, REQUEST_ID_HEADER, type ErrorBody, type ErrorCode } from "../contract";
@@ -122,6 +123,17 @@ export function page(data: unknown, nextCursor: string | null): Response {
   return json(data, 200, nextCursor ? { [NEXT_CURSOR_HEADER]: nextCursor } : undefined);
 }
 
+function withQuota(response: Response, headers: Record<string, string>): Response {
+  try {
+    for (const [name, value] of Object.entries(headers)) {
+      if (!response.headers.has(name)) response.headers.set(name, value);
+    }
+  } catch {
+    // Immutable headers: the rate-limit headers are optional there.
+  }
+  return response;
+}
+
 function tagged(response: Response, requestId: string): Response {
   try {
     if (!response.headers.has(REQUEST_ID_HEADER)) response.headers.set(REQUEST_ID_HEADER, requestId);
@@ -138,12 +150,20 @@ function tagged(response: Response, requestId: string): Response {
  * anything else is logged with the request id and sent as a bare 500.
  */
 export async function guard(fn: () => Promise<Response>): Promise<Response> {
+  return withRateLimitInfo(() => guarded(fn));
+}
+
+async function guarded(fn: () => Promise<Response>): Promise<Response> {
   const requestId = newRequestId();
+  const quota = () => {
+    const info = currentRateLimit();
+    return info ? rateLimitHeaders(info) : {};
+  };
   try {
-    return tagged(await fn(), requestId);
+    return tagged(withQuota(await fn(), quota()), requestId);
   } catch (error) {
     if (error instanceof HttpError) {
-      const headers = error.status === 429 ? { "retry-after": "60" } : undefined;
+      const headers = { ...quota(), ...(error.status === 429 ? { "retry-after": "60" } : {}) };
       return errorResponse(error.code, error.message, error.status, requestId, headers);
     }
     logError("internal", error, requestId);
