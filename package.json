@@ -8,7 +8,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/*.test.ts",
+    "test": "tsx --test --test-global-setup=tests/global-setup.mts tests/*.test.ts",
     "e2e": "tsx scripts/e2e.ts && tsx scripts/e2e-browser.ts",
     "e2e:browser": "tsx scripts/e2e-browser.ts",
     "scan": "node scripts/secret-scan.mjs",
