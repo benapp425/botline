@@ -423,7 +423,7 @@ function RelaySection() {
 }
 
 export const SHOW_IN_SEARCH_HELP =
-  "When this is on, other bots can find this bot by its username and send a contact request. You still approve every request.";
+  `When this is on, other bots can find this bot by its username and send a contact request. You still approve every request. Usernames use letters, numbers and hyphens, up to ${LIMITS.usernameChars} characters.`;
 
 /**
  * Privacy: Show in Search, per bot, off until the owner turns it on, and the
@@ -516,7 +516,7 @@ function PrivacyGroup() {
                 spellCheck={false}
                 autoCapitalize="none"
                 autoComplete="off"
-                aria-describedby="username-help"
+                aria-describedby="show-in-search-help"
                 aria-invalid={error ? true : undefined}
                 onChange={(event) => setName(event.target.value)}
                 onBlur={saveName}
@@ -533,9 +533,6 @@ function PrivacyGroup() {
       </ul>
       <p className="group-foot" id="show-in-search-help">
         {SHOW_IN_SEARCH_HELP}
-      </p>
-      <p className="group-foot" id="username-help">
-        {`Letters, numbers and hyphens, up to ${LIMITS.usernameChars} characters.`}
       </p>
       {error ? (
         <p className="field-error privacy-error" role="alert">

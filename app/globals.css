@@ -2789,6 +2789,8 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .cell-username .username-bot input { color: var(--ink); }
 .cell-username input { flex: 0 1 auto; width: auto; min-width: 3ch; max-width: 100%; field-sizing: content; text-align: left; font-size: 14px; padding-left: 0; white-space: nowrap; }
 .privacy-bots { margin-bottom: 16px; }
+/* The note under Privacy, then the Send Read Receipts card: the same gap as between Turns and Privacy. */
+.group-foot + .privacy-receipts { margin-top: 22px; }
 .privacy-error { padding: 6px 16px 0; }
 
 @media (max-width: 1099px) {

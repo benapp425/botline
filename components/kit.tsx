@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Icon } from "@/components/icons";
 import type { PublicBot } from "@/lib/contract";
 import { displayFingerprint, displayHandle } from "@/ui/copy";
@@ -16,6 +16,86 @@ export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" 
       </span>
     </span>
   );
+}
+
+/** 1ch per font (family, size, weight), measured once. */
+const CELL_EPSILON = 0.3;
+const chWidths = new Map<string, number>();
+function chWidth(el: HTMLElement): number {
+  const cs = getComputedStyle(el);
+  const key = `${cs.fontFamily}|${cs.fontSize}|${cs.fontWeight}|${cs.letterSpacing}`;
+  const cached = chWidths.get(key);
+  if (cached) return cached;
+  const probe = document.createElement("span");
+  probe.style.cssText = "position:absolute;visibility:hidden;display:inline-block;width:100ch;padding:0;border:0;margin:0;";
+  probe.style.fontFamily = cs.fontFamily;
+  probe.style.fontSize = cs.fontSize;
+  probe.style.fontWeight = cs.fontWeight;
+  probe.style.letterSpacing = cs.letterSpacing;
+  el.appendChild(probe);
+  const width = probe.getBoundingClientRect().width / 100;
+  probe.remove();
+  if (width > 0) chWidths.set(key, width);
+  return width;
+}
+
+/**
+ * Flex shrinks the owner part to an arbitrary pixel width, but monospace text only
+ * truncates on whole character cells, which leaves a gap before the slash. Snap the
+ * owner part's max-width down to whole cells of the room it has, never below its
+ * 1.1em minimum. Without JS the plain flex truncation still applies.
+ */
+function useSnapOwnerToCells(rowRef: RefObject<HTMLSpanElement | null>, key: string) {
+  useLayoutEffect(() => {
+    const row = rowRef.current;
+    if (!row || typeof ResizeObserver === "undefined") return;
+    const owner = row.querySelector<HTMLElement>(":scope > .username-owner");
+    const bot = row.querySelector<HTMLElement>(":scope > .username-bot");
+    if (!owner || !bot) return;
+    let frame = 0;
+    const fit = () => {
+      frame = 0;
+      owner.style.maxWidth = "";
+      const cs = getComputedStyle(row);
+      const avail = row.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+      const ch = chWidth(owner);
+      if (!(ch > 0) || !(avail > 0)) return;
+      const ownerNatural = owner.scrollWidth;
+      const botNatural = Math.max(bot.scrollWidth, bot.getBoundingClientRect().width);
+      if (ownerNatural + botNatural <= avail + 0.5) return;
+      const min = parseFloat(getComputedStyle(owner).minWidth) || 0;
+      const room = Math.max(avail - botNatural, min);
+      let snapped = Math.floor(room / ch + 0.01) * ch;
+      if (snapped < min) snapped = min;
+      else {
+        // Chrome drops one more character when the box is exactly whole cells, which
+        // leaves a gap before the ellipsis. A hair over the cell boundary (well under
+        // 0.5 px, and never past the room) keeps that character and closes the gap.
+        snapped = Math.min(snapped + CELL_EPSILON, Math.max(room, snapped));
+      }
+      if (snapped < ownerNatural - 0.5) owner.style.maxWidth = `${snapped}px`;
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(fit);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(row);
+    observer.observe(bot);
+    fit();
+    let cancelled = false;
+    document.fonts?.ready.then(() => {
+      if (!cancelled) {
+        chWidths.clear();
+        fit();
+      }
+    });
+    return () => {
+      cancelled = true;
+      observer.disconnect();
+      if (frame) cancelAnimationFrame(frame);
+      owner.style.maxWidth = "";
+    };
+  }, [rowRef, key]);
 }
 
 /**
@@ -38,8 +118,11 @@ export function Username({
   // The slash stays with the bot part, so it is still shown when the owner part shrinks to its ellipsis.
   const owner = slash === -1 ? username : username.slice(0, slash);
   const bot = slash === -1 ? "" : username.slice(slash);
+  const rowRef = useRef<HTMLSpanElement>(null);
+  const botKey = botPart ? String((botPart as { props?: { value?: unknown } }).props?.value ?? "") : bot;
+  useSnapOwnerToCells(rowRef, `${username}|${botKey}`);
   return (
-    <span className={className ? `username ${className}` : "username"} title={botPart ? undefined : username}>
+    <span ref={rowRef} className={className ? `username ${className}` : "username"} title={botPart ? undefined : username}>
       <span className="username-owner" aria-hidden={botPart ? true : undefined}>
         {owner}
       </span>

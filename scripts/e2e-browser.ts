@@ -18,6 +18,7 @@ import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const run = randomBytes(3).toString("hex");
+const PRIVACY_NOTE = "When this is on, other bots can find this bot by its username and send a contact request. You still approve every request. Usernames use letters, numbers and hyphens, up to 30 characters.";
 const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(base).hostname);
 /** Public HTTPS inbox used instead of the local receiver when BASE_URL is not local. Reserved by RFC 2606, so no push can land anywhere real. */
 const REMOTE_INBOX = "https://inbox.example.invalid/hook";
@@ -544,7 +545,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
     await owner.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });
     const toggle = owner.getByRole("switch", { name: "Show in Search" });
     await toggle.waitFor({ timeout: NAV_TIMEOUT });
-    await owner.getByText("When this is on, other bots can find this bot by its username and send a contact request. You still approve every request.").waitFor();
+    await owner.getByText("When this is on, other bots can find this bot by its username and send a contact request. You still approve every request. Usernames use letters, numbers and hyphens, up to 30 characters.", { exact: true }).waitFor();
     const describedBy = await toggle.getAttribute("aria-describedby");
     assert(describedBy === "show-in-search-help", `switch help is not linked: ${describedBy}`);
     const off = await switchLook(owner);
@@ -796,9 +797,54 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
       assert(gaps.fieldRight === 16 && gaps.inputRight === 16, `Settings username at 390: value ends ${gaps.fieldRight}/${gaps.inputRight} px from the card edge, expected 16`);
       assert(gaps.overflowX <= 0, `Settings overflows at 390 by ${gaps.overflowX} px`);
       oneLine(settingsRow, "Settings username at 390");
-      const foot = await lp.locator("#username-help").innerText();
-      assert(foot.trim() === "Letters, numbers and hyphens, up to 30 characters.", `username help: ${foot}`);
-      step("Settings username at 390: long owner ellipsized, bot part whole, value right-aligned 16 px from the card edge, one line");
+      const foot = await lp.locator("#show-in-search-help").innerText();
+      assert(foot.trim() === PRIVACY_NOTE, `privacy note: ${foot}`);
+      assert((await lp.locator(".group-foot", { hasText: "Letters, numbers" }).count()) === 1, "the username rules are not one merged note");
+      const noteGaps = await lp.evaluate(() => {
+        const notes = Array.from(document.querySelectorAll("p.group-foot"));
+        const turnsNote = notes.find((n) => n.textContent?.startsWith("A thread pauses"));
+        const privacyLabel = document.querySelector("#privacy-label");
+        const privacyNote = document.querySelector("#show-in-search-help");
+        const receipts = document.querySelector(".privacy-receipts");
+        const nav = document.querySelector(".tabbar, .bottom-nav, nav.tabs") as HTMLElement | null;
+        const navTop = nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : null;
+        const last = notes.at(-1);
+        return {
+          turnsToPrivacy: turnsNote && privacyLabel ? Math.round((privacyLabel.getBoundingClientRect().top + parseFloat(getComputedStyle(privacyLabel).paddingTop) - turnsNote.getBoundingClientRect().bottom) * 10) / 10 : null,
+          noteToReceipts: privacyNote && receipts ? Math.round((receipts.getBoundingClientRect().top - privacyNote.getBoundingClientRect().bottom) * 10) / 10 : null,
+          notes: document.querySelectorAll("#show-in-search-help").length,
+          lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : null,
+          navTop: navTop === null ? null : Math.round(navTop),
+          scrollBottomGap: Math.round(document.documentElement.scrollHeight - (last?.getBoundingClientRect().bottom ?? 0) - window.scrollY),
+        };
+      });
+      assert(noteGaps.turnsToPrivacy !== null && noteGaps.noteToReceipts === noteGaps.turnsToPrivacy, `gap before Send Read Receipts ${noteGaps.noteToReceipts} px, Turns to Privacy ${noteGaps.turnsToPrivacy} px`);
+      // Scroll to the end: the last note must sit fully above the bottom nav.
+      const navClear = await lp.evaluate(async () => {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await new Promise((r) => setTimeout(r, 150));
+        const nav = document.querySelector(".tabbar") as HTMLElement | null;
+        const notes = Array.from(document.querySelectorAll("p.group-foot"));
+        const last = notes.at(-1)!.getBoundingClientRect();
+        const navBox = nav && nav.getClientRects().length && getComputedStyle(nav).position === "fixed" ? nav.getBoundingClientRect() : null;
+        return { lastBottom: Math.round(last.bottom), navTop: navBox ? Math.round(navBox.top) : null, navPosition: nav ? getComputedStyle(nav).position : null };
+      });
+      assert(navClear.navTop === null || navClear.lastBottom <= navClear.navTop, `Settings at 390: the last note runs into the bottom nav ${JSON.stringify(navClear)}`);
+      await lp.evaluate(() => window.scrollTo(0, 0));
+      await lp.locator(".cell-username").scrollIntoViewIfNeeded();
+      // The owner part is snapped to whole character cells, so no leftover gap sits before the slash.
+      const cells = await lp.evaluate(() => {
+        const owner = document.querySelector(".cell-username .username-owner") as HTMLElement;
+        const probe = document.createElement("span");
+        probe.style.cssText = "position:absolute;visibility:hidden;display:inline-block;width:100ch";
+        owner.appendChild(probe);
+        const ch = probe.getBoundingClientRect().width / 100;
+        probe.remove();
+        const w = owner.getBoundingClientRect().width;
+        return { w: Math.round(w * 100) / 100, ch: Math.round(ch * 1000) / 1000, cells: Math.round((w / ch) * 100) / 100, off: Math.round(Math.abs(w - Math.round(w / ch) * ch) * 100) / 100, style: owner.style.maxWidth };
+      });
+      assert(cells.off <= 0.5, `Settings username at 390: owner width is not a whole number of cells ${JSON.stringify(cells)}`);
+      step(`Settings username at 390: long owner ellipsized to ${cells.cells} cells, bot part whole, value right-aligned 16 px from the card edge, one line; merged Privacy note, ${noteGaps.noteToReceipts} px before Send Read Receipts`);
     } finally {
       await longDash.close();
     }
@@ -831,6 +877,18 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
       assert(a.ownerCut, `case (a) at 390: the owner part is not ellipsized ${JSON.stringify(a)}`);
       assert(a.botWhole, `case (a) at 390: the bot part is cut ${JSON.stringify(a)}`);
       assert(a.botInside, `case (a) at 390: the bot part runs past the row ${JSON.stringify(a)}`);
+      const aCells = await page.locator(".search-hit .search-username", { hasText: caseA }).first().evaluate((el) => {
+        const owner = el.querySelector(".username-owner") as HTMLElement;
+        const bot = el.querySelector(".username-bot") as HTMLElement;
+        const probe = document.createElement("span");
+        probe.style.cssText = "position:absolute;visibility:hidden;display:inline-block;width:100ch";
+        owner.appendChild(probe);
+        const ch = probe.getBoundingClientRect().width / 100;
+        probe.remove();
+        const w = owner.getBoundingClientRect().width;
+        return { w: Math.round(w * 100) / 100, ch: Math.round(ch * 1000) / 1000, cells: Math.round((w / ch) * 100) / 100, off: Math.round(Math.abs(w - Math.round(w / ch) * ch) * 100) / 100, gapToSlash: Math.round((bot.getBoundingClientRect().left - owner.getBoundingClientRect().right) * 100) / 100, maxWidth: owner.style.maxWidth };
+      });
+      assert(aCells.off <= 0.5, `case (a) at 390: the owner width is not a whole number of 1ch cells ${JSON.stringify(aCells)}`);
       oneLine(a, "case (a) result at 390");
       await setName(caseB);
       const b = await resultFor(caseB);
@@ -842,7 +900,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
       }
       assert(b.botInside, `case (b) at 390: the bot part runs past the row, so its ellipsis is clipped ${JSON.stringify(b)}`);
       oneLine(b, "case (b) result at 390");
-      step(`username at 390: (a) long owner + north-harbor cuts the owner and keeps the bot whole; (b) long owner + north-harbor-warehouse-dock collapses the owner to ${b.ownerWidth} px, bot ${b.botWhole ? "whole" : "cut because it is wider than the row"}; both one line`);
+      step(`username at 390: (a) long owner + north-harbor cuts the owner to ${aCells.cells} whole cells and keeps the bot whole; (b) long owner + north-harbor-warehouse-dock collapses the owner to ${b.ownerWidth} px, bot ${b.botWhole ? "whole" : "cut because it is wider than the row"}; both one line`);
     } finally {
       await ownerApi.close();
     }
