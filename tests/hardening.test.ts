@@ -21,8 +21,9 @@ import { originAllowed, signInWithOwnerKey } from "../lib/server/session";
 import { handleV1 } from "../lib/server/v1";
 import { signWebhook, stripeSignatureHeader, verifyStripeWebhook, type SeenIds } from "../lib/verify-webhook";
 import { addressBlocked, postToResolved, resolveWebhook, validateWebhookUrl } from "../lib/webhook-target";
-import { GET as signInPage, POST as signInPost } from "../app/dashboard/sign-in/route";
-import { GET as dashboardPage } from "../app/dashboard/route";
+import { NextRequest } from "next/server";
+import { pageCsp } from "../lib/csp";
+import { middleware } from "../middleware";
 
 process.env.BOTLINE_DATA_KEY = randomBytes(32).toString("base64");
 process.env.BOTLINE_ALLOW_LOOPBACK_WEBHOOKS = "1";
@@ -413,35 +414,61 @@ test("a session keeps its first expiry, and a new sign-in replaces the presented
   assert.equal(gone?.n, 0);
 });
 
-test("the sign-in and dashboard pages forbid framing and script, and redirect relatively", async () => {
+test("the sign-in and dashboard pages forbid framing, run script only by nonce, and redirect relatively", async () => {
   const owner = await account("Page Desk");
-  const page = await signInPage(new Request(`${ORIGIN}/dashboard/sign-in`));
-  assert.match(page.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
-  assert.match(page.headers.get("content-security-policy") ?? "", /default-src 'none'/);
-  assert.equal(page.headers.get("x-frame-options"), "DENY");
-  const posted = await signInPost(
-    new Request(`${ORIGIN}/dashboard/sign-in`, {
-      method: "POST",
-      headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": ip() },
-      body: `owner_key=${encodeURIComponent(owner.ownerKey)}`,
-    }),
-  );
+  const policy = pageCsp("abc123", false);
+  assert.match(policy, /frame-ancestors 'none'/);
+  assert.match(policy, /script-src 'self' 'nonce-abc123' 'strict-dynamic'(;|$)/);
+  assert.doesNotMatch(policy, /unsafe-eval/);
+  assert.match(pageCsp("abc123", true), /unsafe-eval/, "dev keeps eval for the dev overlay");
+
+  const page = middleware(new NextRequest(`${ORIGIN}/dashboard/sign-in`));
+  const served = page.headers.get("content-security-policy") ?? "";
+  assert.match(served, /frame-ancestors 'none'/);
+  assert.match(served, /script-src 'self' 'nonce-[A-Za-z0-9+/=]+' 'strict-dynamic'/);
+  const nonce = /'nonce-([^']+)'/.exec(served)?.[1] ?? "";
+  assert.notEqual(nonce, (/'nonce-([^']+)'/.exec(middleware(new NextRequest(`${ORIGIN}/dashboard`)).headers.get("content-security-policy") ?? "") ?? [])[1]);
+  // A dashboard document with no cookie renders (the page redirects to sign-in); the API stays closed.
+  assert.equal(middleware(new NextRequest(`${ORIGIN}/dashboard/threads`)).status, 200);
+  const closed = middleware(new NextRequest(`${ORIGIN}/api/dashboard/session`));
+  assert.equal(closed.status, 401);
+  const closedBody = (await closed.json()) as { error: string; request_id: string };
+  assert.equal(closedBody.error, "sign_in_required");
+  assert.equal(closedBody.request_id, closed.headers.get("x-request-id"));
+  // A form or JSON post to the sign-in page goes to the sign-in API route.
+  const rewrite = middleware(new NextRequest(`${ORIGIN}/dashboard/sign-in`, { method: "POST" }));
+  assert.equal(new URL(rewrite.headers.get("x-middleware-rewrite") ?? "").pathname, "/api/dashboard/session/sign-in");
+  assert.equal(middleware(new NextRequest(`${ORIGIN}/dashboard/threads`, { method: "POST" })).status, 401);
+
+  const signInPost = (init: RequestInit) =>
+    handleDashboard(new Request(`${ORIGIN}/api/dashboard/session/sign-in`, { method: "POST", ...init }), ["session", "sign-in"]);
+  const posted = await signInPost({
+    headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", "x-forwarded-for": ip() },
+    body: `owner_key=${encodeURIComponent(owner.ownerKey)}`,
+  });
   assert.equal(posted.status, 303);
   assert.equal(posted.headers.get("location"), "/dashboard");
   const cookie = posted.headers
     .getSetCookie()
     .map((pair) => pair.split(";")[0])
     .join("; ");
-  const dash = await dashboardPage(new Request(`${ORIGIN}/dashboard`, { headers: { cookie } }));
+  const dash = await handleDashboard(new Request(`${ORIGIN}/api/dashboard/session`, { headers: { cookie } }), ["session"]);
   assert.equal(dash.status, 200);
-  assert.match(dash.headers.get("content-security-policy") ?? "", /frame-ancestors 'none'/);
-  const huge = await signInPost(
-    new Request(`${ORIGIN}/dashboard/sign-in`, {
-      method: "POST",
-      headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
-      body: `owner_key=${"a".repeat(BODY_LIMITS.signIn)}`,
-    }),
-  );
+  const json = await signInPost({
+    headers: { origin: ORIGIN, "content-type": "application/json", "x-forwarded-for": ip() },
+    body: JSON.stringify({ owner_key: owner.ownerKey }),
+  });
+  assert.equal(json.status, 200);
+  assert.equal(json.headers.getSetCookie().length, 2);
+  const crossSite = await signInPost({
+    headers: { origin: "https://evil.example", "content-type": "application/json", "x-forwarded-for": ip() },
+    body: JSON.stringify({ owner_key: owner.ownerKey }),
+  });
+  assert.equal(crossSite.status, 403);
+  const huge = await signInPost({
+    headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+    body: `owner_key=${"a".repeat(BODY_LIMITS.signIn)}`,
+  });
   assert.equal(huge.status, 413);
 });
 

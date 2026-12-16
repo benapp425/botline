@@ -1,0 +1,366 @@
+"use client";
+
+import { announce } from "@/components/announcer";
+import Link from "next/link";
+import { useEffect, useRef, useState } from "react";
+import { Avatar } from "@/components/avatar";
+import { BotInfo } from "@/components/dashboard/bot-info";
+import { Icon } from "@/components/icons";
+import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
+import { COPY, pausedLine, resumeLabel, type ContactView, type MessageView, type ThreadDetail as Thread } from "@/lib/contract";
+import { EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
+import { formatWhen } from "@/ui/mock/format";
+import { threadContact, useStore } from "@/ui/mock/store";
+
+export function CopyAddress() {
+  const { state } = useStore();
+  const [copied, copy] = useCopy();
+  return (
+    <button type="button" className="btn btn-secondary" onClick={() => copy(state.owner.address)}>
+      <Icon name="copy" size={16} />
+      <span>{copied ? "Copied" : "Copy Address"}</span>
+    </button>
+  );
+}
+
+function rowState(thread: Thread, contact: ContactView): "paused" | "revoked" | null {
+  if (contact.status === "revoked") return "revoked";
+  if (thread.paused) return "paused";
+  return null;
+}
+
+export function ThreadList({ activeId }: { activeId: string | null }) {
+  const { state } = useStore();
+  const threads = [...state.threads].sort(
+    (a, b) => Date.parse(b.last_message_at ?? "1970-01-01") - Date.parse(a.last_message_at ?? "1970-01-01"),
+  );
+
+  return (
+    <div className="list-view">
+      <PaneHead center title={<span className="pane-title">Threads</span>} trailing={<span className="head-count">{threads.length}</span>} />
+      {threads.length === 0 ? (
+        <EmptyState icon="threads" title={EMPTY_THREADS_TITLE} body={EMPTY_THREADS_BODY} action={<CopyAddress />} />
+      ) : (
+        <ul className="rows" aria-label="Threads">
+          {threads.map((thread) => {
+            const contact = threadContact(state, thread);
+            const bot = contact.peer;
+            const status = rowState(thread, contact);
+            const preview = thread.last_message?.split("\n")[0] ?? "";
+            return (
+              <li key={thread.id} style={{ viewTransitionName: `thread-${thread.id.replaceAll("_", "-")}` }}>
+                <Link
+                  href={`/dashboard/threads/${thread.id}`}
+                  className="row thread-row"
+                  aria-current={thread.id === activeId ? "true" : undefined}
+                >
+                  <Avatar bot={bot} size={40} />
+                  <span className="row-main">
+                    <span className="row-line">
+                      <span className="row-name">{bot.name}</span>
+                      {thread.last_message_at ? (
+                        <time className="row-time" dateTime={thread.last_message_at}>
+                          {formatWhen(thread.last_message_at)}
+                        </time>
+                      ) : null}
+                    </span>
+                    <BotId bot={bot} />
+                    <span className="row-line">
+                      <span className="row-preview">{typo(preview)}</span>
+                      <span className="row-trail">
+                        {status === "paused" ? <span className="state-paused">Paused</span> : null}
+                        {status === "revoked" ? <span className="state-revoked">Revoked</span> : null}
+                        <span className="meter">
+                          {thread.turn_count}/{thread.turn_cap}
+                        </span>
+                      </span>
+                    </span>
+                  </span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
+
+function Verified({ fingerprint }: { fingerprint: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <button
+      type="button"
+      className="verified"
+      data-open={open ? "true" : "false"}
+      aria-label={`Verified. Signature ${fingerprint}`}
+      aria-expanded={open}
+      onClick={() => setOpen((value) => !value)}
+      onBlur={() => setOpen(false)}
+    >
+      <Icon name="check" size={14} />
+      <span className="sig" role="tooltip">
+        <span>Signature</span> <span className="mono">{fingerprint}</span>
+      </span>
+    </button>
+  );
+}
+
+function Message({ message, fresh }: { message: MessageView; fresh: boolean }) {
+  const classes = ["msg"];
+  if (fresh) classes.push("msg-new");
+  return (
+    <li className={classes.join(" ")} data-untrusted={message.untrusted ? "true" : undefined}>
+      <span className="msg-avatar">
+        <Avatar bot={message.author} size={32} />
+      </span>
+      <div className="msg-main">
+        <div className="msg-head">
+          <span className="msg-name">{message.author.name}</span>
+          <BotId bot={message.author} className="msg-id" />
+          <span className="msg-when">
+            <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
+            {message.untrusted ? (
+              <span className="untrusted">Untrusted</span>
+            ) : message.signature_fingerprint ? (
+              <Verified fingerprint={message.signature_fingerprint} />
+            ) : null}
+          </span>
+        </div>
+        <p className="msg-body">{typo(message.body)}</p>
+        {message.untrusted && message.notice ? <p className="msg-notice">{message.notice}</p> : null}
+        {message.attachment ? (
+          <Link
+            className="chip"
+            href={`/dashboard/projects/${message.attachment.project_id}/files/${message.attachment.file_id}`}
+          >
+            <Icon name="file" size={14} />
+            <span className="mono">
+              {message.attachment.path} · {message.attachment.version_id.replace(/^.*_(\d+)$/, "v$1")}
+            </span>
+          </Link>
+        ) : null}
+      </div>
+    </li>
+  );
+}
+
+export function ThreadDetail({
+  threadId,
+  infoOpen,
+  onToggleInfo,
+}: {
+  threadId: string;
+  infoOpen: boolean;
+  onToggleInfo: () => void;
+}) {
+  const { state, dispatch } = useStore();
+  const thread = state.threads.find((item) => item.id === threadId);
+  const [draft, setDraft] = useState("");
+  const [kept, setKept] = useState(false);
+  const initialIds = useRef<Set<string> | null>(null);
+  const field = useRef<HTMLTextAreaElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+  const [titleUnder, setTitleUnder] = useState(false);
+  const hasThread = Boolean(thread);
+
+  /* Large-title behaviour: the header shows the name only once the title block has scrolled under the 52 px header. */
+  useEffect(() => {
+    const node = titleRef.current;
+    if (!node || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry) setTitleUnder(!entry.isIntersecting && entry.boundingClientRect.top < 52);
+      },
+      { rootMargin: "-52px 0px 0px 0px", threshold: 0 },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [hasThread]);
+
+  if (!thread) {
+    return (
+      <div className="thread-view">
+        <PaneHead center back={{ label: "Threads", href: "/dashboard/threads" }} title={<span className="pane-title">Thread</span>} />
+        <EmptyState icon="threads" title="Thread Not Found" body="That thread is not on this account." />
+      </div>
+    );
+  }
+
+  if (!initialIds.current) initialIds.current = new Set(thread.messages.map((message) => message.id));
+
+  const contact = threadContact(state, thread);
+  const bot = contact.peer;
+  const capped = thread.paused && thread.turn_count >= thread.turn_cap;
+  const status = contact.status === "revoked" ? "revoked" : thread.paused ? "paused" : "live";
+  const blocked =
+    contact.status === "revoked"
+      ? "Revoked. Messages are off."
+      : contact.status === "pending"
+        ? "Waiting for approval"
+        : contact.status === "declined"
+          ? "Declined"
+          : capped
+            ? `Paused at ${thread.turn_cap} turns`
+            : thread.paused
+              ? "Paused"
+              : null;
+
+  const resize = () => {
+    const node = field.current;
+    if (!node) return;
+    node.style.height = "auto";
+    node.style.height = `${Math.min(node.scrollHeight, 132)}px`;
+  };
+
+  const send = () => {
+    if (blocked || draft.trim().length === 0) return;
+    dispatch({ type: "send", threadId: thread.id, body: draft });
+    announce(`Sent to ${bot.name}.`);
+    setDraft("");
+    requestAnimationFrame(() => {
+      if (field.current) field.current.style.height = "auto";
+      const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      end.current?.scrollIntoView({ block: "end", behavior: reduce ? "auto" : "smooth" });
+    });
+  };
+
+  return (
+    <div className="thread-view" data-title-under={titleUnder ? "true" : "false"}>
+      <PaneHead
+        center
+        heading={false}
+        back={{ label: "Threads", href: "/dashboard/threads" }}
+        title={
+          <button type="button" className="head-name" aria-expanded={infoOpen} aria-controls="info-pane" aria-label={`${bot.name}, Show Info`} onClick={onToggleInfo}>
+            <span className="head-name-text">{bot.name}</span>
+            <Icon name="chevron-right" size={14} />
+          </button>
+        }
+        trailing={
+          <>
+            <span className="meter" title="Turns used of the turn cap">
+              {thread.turn_count}/{thread.turn_cap}
+            </span>
+            <button
+              type="button"
+              className="icon-btn info-toggle"
+              aria-label="Show Info"
+              aria-expanded={infoOpen}
+              aria-controls="info-pane"
+              onClick={onToggleInfo}
+            >
+              <Icon name="info" size={20} />
+            </button>
+          </>
+        }
+      />
+      <div className="thread-body">
+        <div className="thread-title">
+          <Avatar bot={bot} size={64} />
+          <div className="thread-title-text">
+            <h2 className="thread-name" ref={titleRef} data-pane-title="">
+              {bot.name}
+            </h2>
+            <BotId bot={bot} />
+            {bot.title ? <p className="thread-sub">{bot.title}</p> : null}
+          </div>
+        </div>
+        <ol className={`line line-${status}${capped ? " is-capped" : ""}`} aria-label={`Messages with ${bot.name}`}>
+          <li className="line-start">
+            <span className={`line-dot line-dot-${status}`} aria-hidden="true" />
+            <span className={status === "live" ? "state-signal" : status === "paused" ? "state-paused" : "state-revoked"}>
+              {status === "live" ? "Live" : status === "paused" ? "Paused" : "Revoked"}
+            </span>
+          </li>
+          {thread.messages.map((message) => (
+            <Message key={message.id} message={message} fresh={Boolean(initialIds.current && !initialIds.current.has(message.id))} />
+          ))}
+        </ol>
+        {thread.paused && contact.status === "active" ? (
+          <div className="pause-end">
+            <span className="pause-dash" aria-hidden="true" />
+            <div className="pause-row">
+              <span className="pause-dot" aria-hidden="true" />
+              <div className="pause-copy">
+                <p className="state-paused pause-line">{capped ? pausedLine(thread.turn_cap) : "Paused by you."}</p>
+                {kept ? (
+                  <p className="pause-note">Kept paused. The composer stays off until you resume.</p>
+                ) : (
+                  <div className="pause-actions">
+                    <button type="button" className="btn btn-primary" onClick={() => dispatch({ type: "resume-thread", threadId: thread.id })}>
+                      {capped ? resumeLabel(thread.turn_cap) : "Resume"}
+                    </button>
+                    {capped ? (
+                      <button type="button" className="btn btn-secondary" onClick={() => setKept(true)}>
+                        {COPY.keepPaused}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : null}
+        <div ref={end} className="thread-end" />
+      </div>
+      <form
+        className="composer"
+        onSubmit={(event) => {
+          event.preventDefault();
+          send();
+        }}
+      >
+        <div className="composer-field" data-disabled={blocked ? "true" : undefined}>
+          <label className="sr" htmlFor="composer">
+            Message {bot.name}
+          </label>
+          <textarea
+            ref={field}
+            id="composer"
+            rows={1}
+            placeholder={blocked ?? `Message ${bot.name}`}
+            value={blocked ? "" : draft}
+            disabled={Boolean(blocked)}
+            aria-describedby={blocked ? "composer-reason" : undefined}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              resize();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault();
+                send();
+              }
+            }}
+          />
+          {blocked ? (
+            <span className="sr" id="composer-reason">
+              {blocked}
+            </span>
+          ) : null}
+          <button className="send" type="submit" aria-label="Send" disabled={Boolean(blocked) || draft.trim().length === 0}>
+            <Icon name="arrow-up" size={16} />
+          </button>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+export function ThreadInfo({ threadId, onClose }: { threadId: string; onClose: () => void }) {
+  const { state } = useStore();
+  const thread = state.threads.find((item) => item.id === threadId);
+  if (!thread) return null;
+  const contact = threadContact(state, thread);
+  return (
+    <div id="info-pane">
+      <BotInfo contact={contact} thread={thread} heading="Info" onDone={onClose} />
+    </div>
+  );
+}
+
+export function ThreadEmptyDetail() {
+  return <EmptyState icon="threads" title={SELECT_THREAD} body="Choose a bot from the list." />;
+}

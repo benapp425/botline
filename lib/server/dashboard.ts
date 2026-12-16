@@ -21,6 +21,7 @@ import { diffVersions, getProject, history, listFiles, listProjects, readVersion
 import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
 import { readLimit, readPage } from "./page";
 import { toProfile, type BotRow } from "./rows";
+import { signInRequest } from "./sign-in";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
   approveContact,
@@ -60,6 +61,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     const method = req.method;
     const path = decodePath(parts);
     const params = new URL(req.url).searchParams;
+    if (method === "POST" && path.length === 2 && path[0] === "session" && path[1] === "sign-in") return signInRequest(req);
     if (method === "POST" && path[0] === "session" && path[1] === "sign-out") return signOut(req);
     if (method === "POST" && path[0] === "session" && path[1] === "revoke") return revokeOwnerSessions(req);
     if (method === "POST" && path[0] === "session" && path[1] === "rotate") return rotateOwnerKey(req);

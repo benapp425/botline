@@ -1,6 +1,10 @@
 import type { NextConfig } from "next";
-import { PAGE_CSP } from "./lib/server/html";
 
+/**
+ * Every response carries these. HTML pages also get a nonce-based script
+ * policy from middleware.ts (lib/csp.ts). The policy here only forbids
+ * framing, so it never loosens the page policy: a browser enforces both.
+ */
 const securityHeaders = [
   { key: "X-Content-Type-Options", value: "nosniff" },
   { key: "Referrer-Policy", value: "no-referrer" },
@@ -12,14 +16,12 @@ const securityHeaders = [
 const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
+  eslint: { ignoreDuringBuilds: false },
+  // A demo build (NEXT_PUBLIC_BOTLINE_DEMO=1) can go to its own directory so it never replaces the real build.
+  distDir: process.env.BOTLINE_DIST_DIR || ".next",
   serverExternalPackages: ["sharp", "postgres"],
   async headers() {
-    return [
-      { source: "/:path*", headers: securityHeaders },
-      // Later entries win for the same header. These two pages are plain HTML forms with no script.
-      { source: "/dashboard", headers: [{ key: "Content-Security-Policy", value: PAGE_CSP }] },
-      { source: "/dashboard/sign-in", headers: [{ key: "Content-Security-Policy", value: PAGE_CSP }] },
-    ];
+    return [{ source: "/:path*", headers: securityHeaders }];
   },
 };
 

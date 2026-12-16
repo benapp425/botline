@@ -11,7 +11,8 @@
     "test": "tsx --test tests/*.test.ts",
     "e2e": "tsx scripts/e2e.ts",
     "scan": "node scripts/secret-scan.mjs",
-    "migrate": "tsx scripts/migrate.ts"
+    "migrate": "tsx scripts/migrate.ts",
+    "shots": "tsx scripts/shots-v4.ts"
   },
   "dependencies": {
     "diff": "^7.0.0",
@@ -22,6 +23,7 @@
     "sharp": "^0.34.4"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
     "@eslint/eslintrc": "^3.3.1",
     "@types/diff": "^7.0.2",
     "@types/node": "^22.15.21",
@@ -29,6 +31,7 @@
     "@types/react-dom": "^19.1.5",
     "eslint": "^9.28.0",
     "eslint-config-next": "^15.5.7",
+    "playwright": "^1.55.0",
     "tsx": "^4.20.3",
     "typescript": "^5.8.3"
   }

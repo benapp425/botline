@@ -24,6 +24,10 @@ before(async () => {
   await migrate();
 });
 
+test.before(async () => {
+  await migrate();
+});
+
 function token(prefix: string): string {
   return `${prefix}-${randomBytes(4).toString("hex")}`;
 }
