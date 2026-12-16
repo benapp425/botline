@@ -5,7 +5,10 @@ import { PRODUCT_NAME } from "@/lib/site";
  * The Backchannel lockup: the ringed "b" mark, then the wordmark SVG.
  * md is the header spec (32 px mark, 9 px gap, wordmark at scale 0.35, about
  * 177 x 37 px). lg is the same lockup at 1.25x for the sign-in and error
- * screens. The ringed mark is only used at 32 px and up.
+ * screens. sm is the dashboard sidebar: 20 px mark, 6 px gap (9 px scaled
+ * from 32 to 20), wordmark at scale 0.2161 (109 x 23 px, a 14.8 px cap
+ * height). Its underline (8.5 units) renders at 1.84 px, over the 1.5 px
+ * floor, so the sidebar keeps the ringed mark.
  *
  * Each asset ships as a light and a dark file; globals.css shows the one that
  * matches data-theme, or prefers-color-scheme when the theme is "system".
@@ -13,11 +16,12 @@ import { PRODUCT_NAME } from "@/lib/site";
  * compact: in a header that also holds navigation, phones under 480 px show
  * the wordmark alone at scale 0.30 so the nav still fits.
  */
-export type LockupSize = "md" | "lg";
+export type LockupSize = "sm" | "md" | "lg";
 
 const WORDMARK_VIEWBOX = { width: 504.94, height: 106.41 };
 
 export const LOCKUP_SIZES: Record<LockupSize, { mark: number; gap: number; scale: number }> = {
+  sm: { mark: 20, gap: 6, scale: 0.2161 },
   md: { mark: 32, gap: 9, scale: 0.35 },
   lg: { mark: 40, gap: 11, scale: 0.4375 },
 };

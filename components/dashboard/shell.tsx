@@ -55,7 +55,7 @@ function Sidebar({ section, activeThread }: { section: Section; activeThread: st
     <div className="side">
       <div className="side-head">
         <span className="side-wordmark">
-          <Wordmark href="/dashboard/threads" size="md" />
+          <Wordmark href="/dashboard/threads" size="sm" />
         </span>
         <Link className="side-linemark" href="/dashboard/threads" aria-label={PRODUCT_NAME}>
           <BrandMark />

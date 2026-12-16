@@ -127,7 +127,16 @@ test("the lockup and rail use the new mark, and switch light and dark with the t
   assert.match(wordmark, /\/brand\/\$\{name\}-light\.svg/);
   assert.match(wordmark, /\/brand\/\$\{name\}-dark\.svg/);
   assert.match(wordmark, /md: \{ mark: 32, gap: 9, scale: 0\.35 \}/);
-  for (const match of wordmark.matchAll(/scale: ([\d.]+)/g)) assert.ok(Number(match[1]) >= 0.3, `wordmark scale ${match[1]}`);
+  // Header lockups keep scale 0.30 or more. The sidebar lockup is smaller by design (about 15 px cap height);
+  // every size must keep the 8.5-unit underline at 1.5 px or more, and a ringed mark at 20 px or more.
+  assert.match(wordmark, /sm: \{ mark: 20, gap: 6, scale: 0\.2161 \}/);
+  const sizes = [...wordmark.matchAll(/(\w+): \{ mark: (\d+), gap: \d+, scale: ([\d.]+) \}/g)];
+  assert.deepEqual(sizes.map((match) => match[1]), ["sm", "md", "lg"]);
+  for (const [, size, mark, scale] of sizes) {
+    if (size !== "sm") assert.ok(Number(scale) >= 0.3, `wordmark scale ${scale}`);
+    assert.ok(8.5 * Number(scale) >= 1.5, `${size} underline ${8.5 * Number(scale)} px`);
+    assert.ok(Number(mark) >= 20, `${size} mark ${mark} px`);
+  }
   const css = read("app/globals.css");
   assert.match(css, /\[data-theme="dark"\] img\.brand-dark \{ display: block; \}/);
   assert.match(css, /@media \(prefers-color-scheme: dark\) \{\s*\[data-theme="system"\] img\.brand-light \{ display: none; \}/);
