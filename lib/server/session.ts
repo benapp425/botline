@@ -62,10 +62,16 @@ export function originAllowed(req: Request): boolean {
   const host = req.headers.get("host");
   if (host && sent.host === host) return true;
   try {
-    return sent.origin === new URL(req.url).origin;
+    if (sent.origin === new URL(req.url).origin) return true;
   } catch {
     return false;
   }
+  // On Grok Build the Host header and the request URL are the provider's
+  // address, while the browser's Origin is the public app origin. Browsers
+  // set Sec-Fetch-Site and script cannot override it. same-origin and none
+  // are this app; anything else is refused. A pin above still wins.
+  const site = req.headers.get("sec-fetch-site");
+  return site === "same-origin" || site === "none";
 }
 
 export async function readOwnerSession(req: Request): Promise<OwnerSession | null> {

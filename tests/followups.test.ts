@@ -331,10 +331,15 @@ test("the cron route needs its secret, sends due retries, and runs safely beside
       }),
     );
   delete process.env.BOTLINE_CRON_SECRET;
+  delete process.env.CRON_SECRET;
   const off = await call(`Bearer ${cronSecret}`);
   assert.equal(off.status, 404, "off without a secret");
   process.env.BOTLINE_CRON_SECRET = "short";
   assert.equal((await call("Bearer short")).status, 404, "a short secret counts as unset");
+  delete process.env.BOTLINE_CRON_SECRET;
+  process.env.CRON_SECRET = cronSecret;
+  assert.equal((await call(`Bearer ${cronSecret}`)).status, 200, "CRON_SECRET opens the route");
+  delete process.env.CRON_SECRET;
   process.env.BOTLINE_CRON_SECRET = cronSecret;
   const inbox = await receiver([503]);
   try {
@@ -363,6 +368,7 @@ test("the cron route needs its secret, sends due retries, and runs safely beside
     assert.equal(row?.status, "Delivered");
   } finally {
     delete process.env.BOTLINE_CRON_SECRET;
+    delete process.env.CRON_SECRET;
     await inbox.close();
   }
 });

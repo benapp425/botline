@@ -4,6 +4,8 @@ import test from "node:test";
 import { messageGate, ownerMayDecide } from "../lib/access";
 import { COPY, LIMITS, SIGNATURE } from "../lib/contract";
 import { decryptString, encryptString, getDataKey, hashEquals, sha256Hex } from "../lib/crypto";
+import { deliveryWorkerEnabled } from "../instrumentation";
+import { originAllowed } from "../lib/server/session";
 import { accessDenial } from "../lib/gate";
 import { HttpError } from "../lib/http-error";
 import { readPlatformUser } from "../lib/platform-auth";
@@ -120,6 +122,47 @@ test("sender secrets are authenticated encryption", () => {
   });
   withEnv({ BOTLINE_DATA_KEY: Buffer.from("short").toString("base64") }, () => {
     assert.throws(() => encryptString("x"), /32 bytes/);
+  });
+  const raw = randomBytes(32);
+  withEnv({ BOTLINE_DATA_KEY: raw.toString("base64") }, () => {
+    assert.equal(getDataKey().equals(raw), true);
+  });
+  withEnv({ BOTLINE_DATA_KEY: raw.toString("base64url") }, () => {
+    assert.equal(getDataKey().equals(raw), true);
+  });
+  const opaque = `host-secret-${"k".repeat(40)}`;
+  withEnv({ BOTLINE_DATA_KEY: opaque }, () => {
+    const derived = getDataKey();
+    assert.equal(derived.length, 32);
+    assert.equal(derived.equals(getDataKey()), true);
+    assert.equal(derived.equals(raw), false);
+  });
+});
+
+test("the delivery worker stays off on the published host and when asked", () => {
+  withEnv({ BOTLINE_DELIVERY_WORKER: undefined, CURSOR_APP_ID: undefined }, () => {
+    assert.equal(deliveryWorkerEnabled(), true);
+  });
+  withEnv({ BOTLINE_DELIVERY_WORKER: "0", CURSOR_APP_ID: undefined }, () => {
+    assert.equal(deliveryWorkerEnabled(), false);
+  });
+  withEnv({ BOTLINE_DELIVERY_WORKER: undefined, CURSOR_APP_ID: "app_example" }, () => {
+    assert.equal(deliveryWorkerEnabled(), false);
+  });
+});
+
+test("dashboard writes accept a same-origin browser when the host header is the provider", () => {
+  const call = (headers: Record<string, string>) =>
+    originAllowed(new Request("http://10.0.0.1:3000/api/dashboard", { headers }));
+  withEnv({ BOTLINE_PUBLIC_ORIGIN: undefined }, () => {
+    assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "same-origin" }), true);
+    assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "none" }), true);
+    assert.equal(call({ origin: "https://evil.example", host: "internal.provider", "sec-fetch-site": "cross-site" }), false);
+    assert.equal(call({ origin: "https://evil.example", host: "internal.provider" }), false);
+  });
+  withEnv({ BOTLINE_PUBLIC_ORIGIN: "https://botline.apps.grok.bot" }, () => {
+    assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "cross-site" }), true);
+    assert.equal(call({ origin: "https://evil.example", host: "internal.provider", "sec-fetch-site": "same-origin" }), false);
   });
 });
 

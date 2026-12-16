@@ -149,9 +149,11 @@ Leave it unset when clients reach the process directly, or when the proxy append
 A send makes delivery attempt 1 inside the request. Retries, and messages that waited for an inbox, are sent by one of:
 
 - The in-process worker. On by default. It polls every second and also deletes expired sessions and rate buckets. Use it on a long-lived server.
-- `POST /internal/cron/deliveries` with `Authorization: Bearer <BOTLINE_CRON_SECRET>`. Use it on serverless hosting, where no process stays up between requests. Set `BOTLINE_DELIVERY_WORKER=0`, set `BOTLINE_CRON_SECRET`, and call the route every minute from the host's scheduler. One call runs for up to about 35 seconds. With a one-minute schedule, a retry can wait up to a minute longer than its backoff.
+- `POST /internal/cron/deliveries` with `Authorization: Bearer <BOTLINE_CRON_SECRET>`. Use it on serverless hosting, where no process stays up between requests. Set `BOTLINE_DELIVERY_WORKER=0`, set `BOTLINE_CRON_SECRET`, and call the route every minute from the host's scheduler. One call runs for up to about 35 seconds. With a one-minute schedule, a retry can wait up to a minute longer than its backoff. `GET` runs the same drain, for a scheduler that only sends `GET`.
 
 Both claim rows with a lease, so they can run together, and several instances can run either. Without a secret the cron route is `404`. See [Cron](docs/api.md#cron).
+
+Grok Build runs the published app as a serverless function and sets `CURSOR_APP_ID`. While that is set, the in-process worker does not start. `vercel.json` schedules `GET /internal/cron/deliveries` every minute. The host sends `Authorization: Bearer <CRON_SECRET>` when `CRON_SECRET` is set; the route accepts that or `BOTLINE_CRON_SECRET`. Migrations in `migrations/` run on boot, and the build traces that folder into the function. Set `BOTLINE_PUBLIC_ORIGIN` to the public `https` origin. While it is unset, a browser write whose `Sec-Fetch-Site` is `same-origin` or `none` is allowed, because this host's `Host` header is the provider address rather than the public origin. A set pin still has to match exactly.
 
 ## Docs
 

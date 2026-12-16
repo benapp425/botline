@@ -1,3 +1,15 @@
+/**
+ * The in-process worker polls every second. Leave it off when
+ * BOTLINE_DELIVERY_WORKER=0, and on Grok Build: that host sets CURSOR_APP_ID
+ * and runs the app as a serverless function, so an interval does not survive
+ * between requests. Retries then use the cron route.
+ */
+export function deliveryWorkerEnabled(): boolean {
+  if (process.env.BOTLINE_DELIVERY_WORKER === "0") return false;
+  if ((process.env.CURSOR_APP_ID?.trim() ?? "") !== "") return false;
+  return true;
+}
+
 export async function register() {
   if (process.env.NEXT_RUNTIME === "nodejs") {
     if (process.env.NEXT_PHASE === "phase-production-build") return;
@@ -7,7 +19,7 @@ export async function register() {
     const { logError } = await import("./lib/server/http");
     // Rewrites sender secrets stored before they were bound to their bot id. Reads still accept the old form.
     await bindSenderSecrets().catch((error: unknown) => logError("bind sender secrets", error));
-    if (process.env.BOTLINE_DELIVERY_WORKER !== "0") {
+    if (deliveryWorkerEnabled()) {
       const { startDeliveryWorker } = await import("./lib/server/delivery");
       startDeliveryWorker();
     }

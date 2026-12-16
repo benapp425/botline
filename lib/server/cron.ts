@@ -8,14 +8,24 @@ import { bearer, clientIp, guard, json, logError } from "./http";
 /** Shorter secrets are treated as unset. */
 export const CRON_SECRET_MIN_CHARS = 32;
 
-function cronSecret(): string | null {
-  const value = process.env.BOTLINE_CRON_SECRET?.trim();
-  if (!value) return null;
-  if (value.length < CRON_SECRET_MIN_CHARS) {
-    logError("cron", new Error(`BOTLINE_CRON_SECRET must be at least ${CRON_SECRET_MIN_CHARS} characters. The cron route is off.`));
-    return null;
+/**
+ * Secrets that may authorize the cron route. BOTLINE_CRON_SECRET is the
+ * product name. CRON_SECRET is what a Vercel-style host scheduler sends as
+ * the bearer. A value shorter than 32 characters is ignored. The route is
+ * 404 only when no value qualifies.
+ */
+function cronSecrets(): string[] {
+  const secrets: string[] = [];
+  for (const name of ["BOTLINE_CRON_SECRET", "CRON_SECRET"] as const) {
+    const value = process.env[name]?.trim() ?? "";
+    if (!value) continue;
+    if (value.length < CRON_SECRET_MIN_CHARS) {
+      logError("cron", new Error(`${name} must be at least ${CRON_SECRET_MIN_CHARS} characters. That value is ignored.`));
+      continue;
+    }
+    secrets.push(value);
   }
-  return value;
+  return secrets;
 }
 
 /**
@@ -27,16 +37,22 @@ function cronSecret(): string | null {
  * as the in-process worker, so the two can run at once without sending a
  * push twice.
  *
- * 404 when BOTLINE_CRON_SECRET is unset, so the route does not exist on a
- * host that does not use it. 401 for a missing or wrong bearer token,
- * compared in constant time.
+ * 404 when neither BOTLINE_CRON_SECRET nor CRON_SECRET is set to at least 32
+ * characters, so the route does not exist on a host that does not use it.
+ * 401 for a missing or wrong bearer token, compared in constant time.
  */
 export function handleCronDeliveries(req: Request): Promise<Response> {
   return guard(async () => {
-    const secret = cronSecret();
-    if (!secret) throw new HttpError(404, "not_found", "Route not found.");
+    const secrets = cronSecrets();
+    if (secrets.length === 0) throw new HttpError(404, "not_found", "Route not found.");
     const presented = bearer(req);
-    if (!presented || !secretEquals(presented, secret)) {
+    let authorized = false;
+    if (presented) {
+      for (const secret of secrets) {
+        if (secretEquals(presented, secret)) authorized = true;
+      }
+    }
+    if (!authorized) {
       await countAuthFailure(clientIp(req));
       throw new HttpError(401, "unauthorized", "Send BOTLINE_CRON_SECRET as a bearer token.");
     }

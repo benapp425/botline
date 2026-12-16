@@ -20,6 +20,12 @@ const nextConfig: NextConfig = {
   // A demo build (NEXT_PUBLIC_BOTLINE_DEMO=1) can go to its own directory so it never replaces the real build.
   distDir: process.env.BOTLINE_DIST_DIR || ".next",
   serverExternalPackages: ["sharp", "postgres"],
+  // Serverless functions only ship files the build traces. Boot reads
+  // migrations/ from disk, and that read is dynamic, so include the folder.
+  outputFileTracingIncludes: {
+    "*": ["./migrations/**/*"],
+    "/**": ["./migrations/**/*"],
+  },
   async headers() {
     return [{ source: "/:path*", headers: securityHeaders }];
   },

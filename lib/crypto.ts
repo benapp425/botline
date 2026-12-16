@@ -37,15 +37,26 @@ export function hashEquals(a: string, b: string | null): boolean {
   return timingSafeEqual(left, right);
 }
 
+/**
+ * 32 key bytes from BOTLINE_DATA_KEY.
+ * `openssl rand -base64 32` (standard or URL-safe) is used as those bytes.
+ * A longer opaque secret, such as one a host generates, is hashed so it still
+ * yields a stable 32-byte key. Anything shorter is refused.
+ */
+function keyMaterial(fromEnv: string): Buffer {
+  const trimmed = fromEnv.trim();
+  for (const encoding of ["base64", "base64url"] as const) {
+    const buf = Buffer.from(trimmed, encoding);
+    if (buf.length !== 32) continue;
+    if (buf.toString(encoding).replace(/=+$/, "") === trimmed.replace(/=+$/, "")) return buf;
+  }
+  if (trimmed.length >= 32) return createHash("sha256").update(trimmed, "utf8").digest();
+  throw new Error("BOTLINE_DATA_KEY must be 32 bytes, base64.");
+}
+
 export function getDataKey(): Buffer {
   const fromEnv = process.env.BOTLINE_DATA_KEY;
-  if (fromEnv) {
-    const buf = Buffer.from(fromEnv, "base64");
-    if (buf.length !== 32) {
-      throw new Error("BOTLINE_DATA_KEY must be 32 bytes, base64.");
-    }
-    return buf;
-  }
+  if (fromEnv) return keyMaterial(fromEnv);
   if (process.env.NODE_ENV === "production") {
     throw new Error("BOTLINE_DATA_KEY is required in production.");
   }
