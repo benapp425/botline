@@ -71,8 +71,15 @@ const DEMO_KEYS: BotKeyView[] = [
   },
 ];
 
-function masked(key: BotKeyView): string {
-  return key.primary ? `Fingerprint ${displayFingerprint(key.fingerprint ?? "")}`.trim() : `bl_••••${key.last4 ?? "••••"}`;
+/** Masked key. The dots are drawn by CSS (.key-mask::before), so the source carries no bullet characters. */
+function Masked({ keyView }: { keyView: BotKeyView }) {
+  if (keyView.primary) return <>{`Fingerprint ${displayFingerprint(keyView.fingerprint ?? "")}`.trim()}</>;
+  return (
+    <span className="key-mask" aria-label={`Key ending ${keyView.last4 ?? "unknown"}`}>
+      bl_<span className="key-mask-dots" aria-hidden="true" />
+      {keyView.last4 ?? ""}
+    </span>
+  );
 }
 
 /** Copy button for the minted key: swaps to "Copied" with a check for 1.5 s, crossfading over 150 ms. */
@@ -252,7 +259,10 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
 
         {minted ? (
           <div className="key-reveal key-rise" role="status" data-rise-ms={RISE_MS}>
-            <p className="group-label">New Key · {TIER_LABEL[minted.key.tier]}</p>
+            <p className="group-label key-reveal-label">
+              <span>New Key</span>
+              <span>{TIER_LABEL[minted.key.tier]}</span>
+            </p>
             <ul className="group">
               <li className="cell cell-key key-reveal-cell">
                 <span className="cell-stack">
@@ -281,15 +291,16 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
                   <div className="cell cell-botkey" data-tier={key.tier}>
                     <span className="cell-stack">
                       <span className="cell-strong">{key.label ?? "Unnamed Key"}</span>
-                      <span className="cell-sub mono">{masked(key)}</span>
+                      <span className="cell-sub mono"><Masked keyView={key} /></span>
                       <span className="cell-sub">
                         {key.primary ? "Issued at registration" : `Created ${keyWhen(key.created_at)}`}
-                        {key.tier_changed_at ? ` · Tier changed ${keyWhen(key.tier_changed_at)}` : ""}
+                        {key.tier_changed_at ? <span className="key-tier-changed">Tier changed {keyWhen(key.tier_changed_at)}</span> : null}
                       </span>
                     </span>
                     {key.primary ? (
                       <span className="tier-badge" data-tier="admin">
-                        Admin · Fixed
+                        <span>Admin</span>
+                        <span className="tier-badge-note">Fixed</span>
                       </span>
                     ) : (
                       <span className="key-controls">
@@ -379,7 +390,7 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
                     <div className="cell cell-botkey is-revoked">
                       <span className="cell-stack">
                         <span className="cell-strong">{key.label ?? "Unnamed Key"}</span>
-                        <span className="cell-sub mono">{masked(key)}</span>
+                        <span className="cell-sub mono"><Masked keyView={key} /></span>
                       </span>
                       <span className="cell-value state-revoked">Revoked {key.revoked_at ? keyWhen(key.revoked_at) : ""}</span>
                     </div>

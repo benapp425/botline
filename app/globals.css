@@ -2224,3 +2224,21 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .key-reveal-cell .key-copy { justify-self: start; }
   .key-reveal-cell .cell-stack { width: 100%; }
 }
+
+/* No middle-dot separators in Bot Keys (Design rule, Dec 16). */
+.key-reveal-label { display: flex; gap: 12px; }
+.key-tier-changed { margin-left: 12px; }
+.tier-badge { display: inline-flex; align-items: baseline; gap: 12px; }
+.tier-badge-note { font-weight: 500; opacity: 0.8; }
+.key-mask-dots {
+  display: inline-block;
+  width: 2.2em;
+  height: 0.3em;
+  margin: 0 0.25em;
+  vertical-align: middle;
+  background: radial-gradient(circle, currentColor 0.11em, transparent 0.12em) left center / 0.55em 0.3em repeat-x;
+}
+/* Handle and fingerprint are separated by 12 px of space, not a middle dot (settings list and profile overview). */
+.bot-id .fp::before { content: none; }
+.bot-id .fp { margin-left: 12px; }
+.side-owner .bot-id .fp { margin-left: 0; }
