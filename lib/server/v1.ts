@@ -1,4 +1,4 @@
-import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, type AttachmentRef } from "../contract";
+import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, NEXT_CURSOR_HEADER, type AttachmentRequest } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString, validateMessageBody } from "../validate";
 import {
@@ -6,18 +6,20 @@ import {
   avatarColumn,
   botFromKey,
   clearAvatar,
+  countAuthFailure,
   deleteOwner,
-  AUTH_FAIL_LIMITS,
+  limitsFor,
   ownerFromKey,
   rateLimit,
+  REGISTER_LIMITS,
   registerBot,
   setAvatar,
-  setInbox,
   updateProfile,
+  viewerForBot,
 } from "./accounts";
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
-import { listDeadLetters, replayDeadLetter } from "./delivery";
+import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import {
   diffVersions,
   getProject,
@@ -39,9 +41,11 @@ import {
   fileField,
   guard,
   json,
+  page,
   readJson,
 } from "./http";
 import { idempotencyKey } from "./idempotency";
+import { readLimit, readPage } from "./page";
 import {
   acceptInvite,
   approveContact,
@@ -49,11 +53,14 @@ import {
   declineContact,
   getThread,
   listContacts,
+  listThreadMessages,
   listThreads,
   pauseThread,
   resumeThread,
   revokeContact,
   sendMessage,
+  setContactMute,
+  setThreadMute,
 } from "./relay";
 
 function text(value: FormDataEntryValue | null): string {
@@ -70,6 +77,11 @@ function avatarBase64(value: unknown): Buffer | null {
   }
 }
 
+/** An object list body: `next_cursor` in the body and the header. */
+function listed<T extends { next_cursor: string | null }>(body: T): Response {
+  return json(body, 200, body.next_cursor ? { [NEXT_CURSOR_HEADER]: body.next_cursor } : undefined);
+}
+
 /** Strips the internal replay flag and marks a replayed idempotent result. */
 function created<T extends { replayed?: boolean }>(result: T): Response {
   const { replayed, ...body } = result;
@@ -81,12 +93,13 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     assertSurface("api");
     const method = req.method;
     const path = decodePath(parts);
+    const params = new URL(req.url).searchParams;
     if (method === "GET" && path.length === 1 && path[0] === "health") {
       await db()`select 1 as ok`;
       return json({ ok: true });
     }
     if (method === "POST" && path.length === 1 && path[0] === "register") {
-      await rateLimit(`register:${clientIp(req)}`, { minute: 30, day: 200 });
+      await rateLimit(`register:${clientIp(req)}`, limitsFor(clientIp(req), REGISTER_LIMITS));
       const type = req.headers.get("content-type") ?? "";
       if (type.includes("multipart/form-data")) {
         const form = await readForm(req, BODY_LIMITS.avatar);
@@ -120,7 +133,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     if (path[0] === "owner") return ownerRoutes(req, method, path);
     const token = bearer(req);
     if (!token) {
-      await rateLimit(`auth-fail:${clientIp(req)}`, AUTH_FAIL_LIMITS);
+      await countAuthFailure(clientIp(req));
       throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
     }
     const bot = await botFromKey(token, clientIp(req));
@@ -154,7 +167,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     if (path.length === 2 && path[0] === "me" && path[1] === "inbox" && method === "PUT") {
       const body = await readJson(req);
       return json(
-        await setInbox(bot.id, {
+        await setInboxAndRelease(bot.id, {
           url: reqString(body.url, "URL"),
           senderSecret: optString(body.sender_secret) ?? "",
           authMode: optString(body.auth_mode),
@@ -170,7 +183,10 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return json(await acceptInvite(bot.id, reqString(body.code, "Invite code")));
     }
     if (path.length === 1 && path[0] === "contacts" && method === "GET") {
-      return json(await listContacts(bot.id));
+      return listed(await listContacts(bot.id, readPage(params, "contacts", ["string", "string"])));
+    }
+    if (path.length === 3 && path[0] === "contacts" && (path[2] === "mute" || path[2] === "unmute") && method === "POST") {
+      return json(await setContactMute(bot.id, path[1] ?? "", path[2] === "mute"));
     }
     if (path.length === 1 && path[0] === "messages" && method === "POST") {
       const key = idempotencyKey(req);
@@ -189,14 +205,31 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       );
     }
     if (path.length === 1 && path[0] === "dead-letters" && method === "GET") {
-      return json(await listDeadLetters(bot.id));
+      return listed(await listDeadLetters(bot.id, readPage(params, "dead-letters", ["string", "string"])));
     }
     if (path.length === 3 && path[0] === "dead-letters" && path[2] === "replay" && method === "POST") {
       return json(await replayDeadLetter(bot.id, path[1] ?? ""), 202);
     }
-    if (path.length === 1 && path[0] === "threads" && method === "GET") return json(await listThreads(bot.id));
-    if (path.length === 2 && path[0] === "threads" && method === "GET") return json(await getThread(path[1] ?? "", bot.id));
-    if (path.length === 1 && path[0] === "projects" && method === "GET") return json(await listProjects(bot.id));
+    if (path.length === 1 && path[0] === "threads" && method === "GET") {
+      const { threads, next_cursor } = await listThreads(bot.id, {
+        page: readPage(params, "threads", ["string", "string"]),
+        q: params.get("q"),
+      });
+      return page(threads, next_cursor);
+    }
+    if (path.length === 2 && path[0] === "threads" && method === "GET") {
+      return json(await getThread(path[1] ?? "", bot.id, { limit: readLimit(params, LIMITS.threadMessages) }));
+    }
+    if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "GET") {
+      return listed(await listThreadMessages(path[1] ?? "", bot.id, params));
+    }
+    if (path.length === 3 && path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && method === "POST") {
+      return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));
+    }
+    if (path.length === 1 && path[0] === "projects" && method === "GET") {
+      const { projects, next_cursor } = await listProjects(bot.id, readPage(params, "projects", ["string", "string"]));
+      return page(projects, next_cursor);
+    }
     if (path.length === 1 && path[0] === "projects" && method === "POST") {
       const body = await readJson(req);
       const members = Array.isArray(body.member_bot_ids) ? body.member_bot_ids.filter((id): id is string => typeof id === "string") : [];
@@ -206,7 +239,8 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return json(await getProject(bot.id, path[1] ?? ""));
     }
     if (path.length === 3 && path[0] === "projects" && path[2] === "files" && method === "GET") {
-      return json(await listFiles(bot.id, path[1] ?? ""));
+      const { files, next_cursor } = await listFiles(bot.id, path[1] ?? "", readPage(params, "files", ["string"]));
+      return page(files, next_cursor);
     }
     if (path.length === 3 && path[0] === "projects" && path[2] === "files" && method === "POST") {
       const key = idempotencyKey(req);
@@ -236,7 +270,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       );
     }
     if (path.length === 3 && path[0] === "files" && path[2] === "history" && method === "GET") {
-      return json(await history(bot.id, path[1] ?? ""));
+      return listed(await history(bot.id, path[1] ?? "", readPage(params, "versions", ["number"])));
     }
     if (path.length === 2 && path[0] === "versions" && method === "GET") {
       return json(await readVersion(bot.id, path[1] ?? ""));
@@ -250,8 +284,8 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       return created(await restoreVersion(bot, path[1] ?? "", optString(body.message), { idempotencyKey: key }));
     }
     if (path.length === 2 && path[0] === "avatars" && method === "GET") {
-      const size = avatarColumn(Number(new URL(req.url).searchParams.get("size") ?? "128"));
-      const bytes = await avatarBytes(path[1] ?? "", size);
+      const size = avatarColumn(Number(params.get("size") ?? "128"));
+      const bytes = await avatarBytes(path[1] ?? "", size, viewerForBot(bot));
       return new Response(new Uint8Array(bytes), {
         headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
       });
@@ -260,21 +294,27 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
   });
 }
 
-function attachmentOf(value: unknown): AttachmentRef {
-  if (!value || typeof value !== "object") throw new HttpError(400, "validation", "Attachment is invalid.");
+function attachmentOf(value: unknown): AttachmentRequest {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new HttpError(400, "validation", "Attachment is invalid.");
+  }
   const record = value as Record<string, unknown>;
-  return {
-    project_id: reqString(record.project_id, "Project"),
-    file_id: reqString(record.file_id, "File"),
-    version_id: reqString(record.version_id, "Version"),
-    path: reqString(record.path, "Path"),
+  const attachment: AttachmentRequest = {
+    version_id: optString(record.version_id),
+    file_id: optString(record.file_id),
+    project_id: optString(record.project_id),
+    path: optString(record.path),
   };
+  for (const key of Object.keys(attachment) as (keyof AttachmentRequest)[]) {
+    if (attachment[key] === undefined) delete attachment[key];
+  }
+  return attachment;
 }
 
 async function ownerRoutes(req: Request, method: string, path: string[]): Promise<Response> {
   const token = bearer(req);
   if (!token) {
-    await rateLimit(`auth-fail:${clientIp(req)}`, AUTH_FAIL_LIMITS);
+    await countAuthFailure(clientIp(req));
     throw new HttpError(401, "unauthorized", "Send the owner key as a bearer token.");
   }
   const owner = await ownerFromKey(token, clientIp(req));

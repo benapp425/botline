@@ -2,6 +2,7 @@ import { CSRF_COOKIE, readCookie } from "../../lib/cookies";
 import { COPY } from "../../lib/contract";
 import { ownerById } from "../../lib/server/accounts";
 import { html as page } from "../../lib/server/html";
+import { errorResponse } from "../../lib/server/http";
 import { readOwnerSession } from "../../lib/server/session";
 
 export const runtime = "nodejs";
@@ -20,11 +21,11 @@ function escapeHtml(value: string): string {
 export async function GET(req: Request): Promise<Response> {
   const session = await readOwnerSession(req);
   if (!session) {
-    return Response.json({ error: "sign_in_required", message: COPY.ownerSignIn }, { status: 401 });
+    return errorResponse("sign_in_required", COPY.ownerSignIn, 401);
   }
   const owner = await ownerById(session.ownerId);
   if (!owner) {
-    return Response.json({ error: "sign_in_required", message: COPY.ownerSignIn }, { status: 401 });
+    return errorResponse("sign_in_required", COPY.ownerSignIn, 401);
   }
   const csrf = escapeHtml(readCookie(req.headers.get("cookie"), CSRF_COOKIE) ?? "");
   const handle = escapeHtml(owner.handle);

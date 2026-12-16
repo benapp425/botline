@@ -1,9 +1,15 @@
 import {
+  LIMITS,
   pausedLine,
   TURN_CAP,
   UNTRUSTED_NOTICE,
+  versionLabel,
+  type AttachmentRequest,
+  type AttachmentView,
+  type ContactsResponse,
   type ContactView,
   type DeliveryStatus,
+  type MessagePage,
   type MessageView,
   type PublicBot,
   type SendMessageResponse,
@@ -17,9 +23,10 @@ import { afterSend } from "../turns";
 import { previewLine, validateMessageBody } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db, inList, query, type Tx } from "./db";
-import { attemptDelivery, buildPayload, queueDelivery, type AttemptResult } from "./delivery";
+import { attemptDelivery, buildPayload, isMuted, queueDelivery, type AttemptResult } from "./delivery";
 import { logError } from "./http";
 import { claimIdempotency, completeIdempotency, requestHash, type IdempotencyScope } from "./idempotency";
+import { cursorTime, decodeCursor, encodeCursor, firstPage, pageOf, readLimit, type PageInput } from "./page";
 import { iso, toPublic, type BotRow } from "./rows";
 
 type ContactRow = {
@@ -212,7 +219,7 @@ export async function revokeContact(ownerId: string, contactId: string) {
   });
 }
 
-function threadSummary(thread: ThreadRow, peer: PublicBot): ThreadSummary {
+function threadSummary(thread: ThreadRow, peer: PublicBot, muted = false): ThreadSummary {
   return {
     id: thread.id,
     peer,
@@ -223,6 +230,7 @@ function threadSummary(thread: ThreadRow, peer: PublicBot): ThreadSummary {
     paused: thread.paused,
     status_label: thread.paused ? "Paused" : "Live",
     contact_id: thread.contact_id,
+    muted,
   };
 }
 
@@ -257,11 +265,12 @@ async function setThreadState(ownerId: string, threadId: string, resume: boolean
           returning id, contact_id, bot_low, bot_high, paused, turns_since_resume, last_message_at, last_message_preview
         `;
     if (!updated) throw new HttpError(404, "not_found", "Thread not found.");
-    return { row: updated, peerId: ids.includes(updated.bot_low) ? updated.bot_high : updated.bot_low };
+    const viewerId = ids.includes(updated.bot_low) ? updated.bot_low : updated.bot_high;
+    return { row: updated, viewerId, peerId: viewerId === updated.bot_low ? updated.bot_high : updated.bot_low };
   });
   const peer = await loadBot("b.id = $1", thread.peerId);
   if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-  return threadSummary(thread.row, toPublic(peer));
+  return threadSummary(thread.row, toPublic(peer), await isMuted(db(), thread.viewerId, thread.peerId));
 }
 
 export function pauseThread(ownerId: string, threadId: string): Promise<ThreadSummary> {
@@ -281,8 +290,24 @@ type MessageRow = {
   attachment_file_id: string | null;
   attachment_version_id: string | null;
   attachment_path: string | null;
+  attachment_version_number?: number | null;
+  attachment_size?: number | null;
   created_at: Date | string;
 };
+
+function attachmentView(row: MessageRow): AttachmentView | null {
+  if (!row.attachment_version_id) return null;
+  const number = row.attachment_version_number ?? null;
+  return {
+    project_id: row.attachment_project_id ?? "",
+    file_id: row.attachment_file_id ?? "",
+    version_id: row.attachment_version_id,
+    path: row.attachment_path ?? "",
+    version_number: number,
+    version_label: number === null ? null : versionLabel(number),
+    size: row.attachment_size ?? null,
+  };
+}
 
 function toMessage(
   row: MessageRow,
@@ -308,24 +333,13 @@ function toMessage(
     author,
     verified: delivery?.status === "Delivered",
     signature_fingerprint: delivery?.signature ? delivery.signature.slice(0, 8) : null,
-    attachment: row.attachment_version_id
-      ? {
-          project_id: row.attachment_project_id ?? "",
-          file_id: row.attachment_file_id ?? "",
-          version_id: row.attachment_version_id,
-          path: row.attachment_path ?? "",
-        }
-      : null,
+    attachment: attachmentView(row),
   };
 }
 
-async function listMessages(threadId: string, viewerId: string): Promise<MessageView[]> {
-  const rows = await db()<MessageRow[]>`
-    select id, thread_id, author_bot_id, body, attachment_project_id, attachment_file_id,
-           attachment_version_id, attachment_path, created_at
-    from messages where thread_id = ${threadId}
-    order by created_at asc, id asc
-  `;
+type MessageListRow = MessageRow & { sort_at: string };
+
+async function viewMessages(rows: MessageRow[], viewerId: string): Promise<MessageView[]> {
   if (!rows.length) return [];
   const authors = await loadBots([...new Set(rows.map((row) => row.author_bot_id))]);
   const deliveries = await query<{ message_id: string; status: string; signature: string | null }>`
@@ -339,62 +353,311 @@ async function listMessages(threadId: string, viewerId: string): Promise<Message
   });
 }
 
-export async function listThreads(botId: string): Promise<ThreadSummary[]> {
-  const rows = await db()<ThreadRow[]>`
-    select t.id, t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume,
-           t.last_message_at, t.last_message_preview
-    from threads t
-    join contacts c on c.id = t.contact_id
-    where c.receiving_bot_id = ${botId} or c.requesting_bot_id = ${botId}
-    order by t.last_message_at desc nulls last, t.id
+type MessageOrder = "asc" | "desc";
+
+/** Messages in one thread, keyset-paged on (created_at, id). */
+async function messageRows(
+  threadId: string,
+  order: MessageOrder,
+  limit: number,
+  after: { at: string; id: string } | null,
+): Promise<MessageListRow[]> {
+  const sql = db();
+  const keyset = after
+    ? order === "asc"
+      ? sql`and (m.created_at, m.id) > (${after.at}::timestamptz, ${after.id})`
+      : sql`and (m.created_at, m.id) < (${after.at}::timestamptz, ${after.id})`
+    : sql``;
+  return sql<MessageListRow[]>`
+    select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
+           m.attachment_version_id, m.attachment_path, m.created_at,
+           av.version_number as attachment_version_number, av.size as attachment_size,
+           ${sql.unsafe(cursorTime("m.created_at"))} as sort_at
+    from messages m left join versions av on av.id = m.attachment_version_id
+    where m.thread_id = ${threadId} ${keyset}
+    order by m.created_at ${order === "asc" ? sql`asc` : sql`desc`}, m.id ${order === "asc" ? sql`asc` : sql`desc`}
+    limit ${limit + 1}
   `;
-  const peers = await loadBots(rows.map((row) => (row.bot_low === botId ? row.bot_high : row.bot_low)));
-  return rows.map((row) => {
-    const peerId = row.bot_low === botId ? row.bot_high : row.bot_low;
-    const peer = peers.get(peerId);
-    if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-    return threadSummary(row, toPublic(peer));
-  });
 }
 
-export async function getThread(threadId: string, viewerId: string): Promise<ThreadDetail> {
+function messageCursor(order: MessageOrder, row: MessageListRow): string {
+  return encodeCursor("messages", [order, row.sort_at, row.id]);
+}
+
+async function threadForViewer(threadId: string, viewerId: string): Promise<ThreadRow> {
   const thread = await threadById(threadId);
   if (!thread || (thread.bot_low !== viewerId && thread.bot_high !== viewerId)) {
     throw new HttpError(404, "not_found", "Thread not found.");
   }
-  const peer = await loadBot("b.id = $1", thread.bot_low === viewerId ? thread.bot_high : thread.bot_low);
-  if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-  return { ...threadSummary(thread, toPublic(peer)), messages: await listMessages(threadId, viewerId) };
+  return thread;
 }
 
-export async function getThreadForOwner(ownerId: string, threadId: string, asBotId: string): Promise<ThreadDetail> {
+/**
+ * Messages in a thread. `order` is desc (newest first) by default. `after` is
+ * a message id: the page starts just after it, oldest first, which suits a
+ * bot catching up. A cursor carries its own order.
+ */
+export async function listThreadMessages(threadId: string, viewerId: string, params: URLSearchParams): Promise<MessagePage> {
+  await threadForViewer(threadId, viewerId);
+  const limit = readLimit(params);
+  const cursor = params.get("cursor");
+  const afterId = params.get("after");
+  let order: MessageOrder = params.get("order") === "asc" || afterId ? "asc" : "desc";
+  const orderParam = params.get("order");
+  if (orderParam !== null && orderParam !== "asc" && orderParam !== "desc") {
+    throw new HttpError(400, "validation", "Order must be asc or desc.");
+  }
+  let after: { at: string; id: string } | null = null;
+  if (cursor) {
+    const [cursorOrder, at, id] = decodeCursor("messages", cursor, ["string", "string", "string"]);
+    if (cursorOrder !== "asc" && cursorOrder !== "desc") throw new HttpError(400, "validation", "Cursor is invalid.");
+    order = cursorOrder;
+    after = { at: String(at), id: String(id) };
+  } else if (afterId) {
+    const [anchor] = await db()<{ sort_at: string }[]>`
+      select ${db().unsafe(cursorTime("created_at"))} as sort_at from messages where id = ${afterId} and thread_id = ${threadId}
+    `;
+    if (!anchor) throw new HttpError(404, "not_found", "Message not found.");
+    after = { at: anchor.sort_at, id: afterId };
+  }
+  const rows = await messageRows(threadId, order, limit, after);
+  const { items, next } = pageOf(rows, limit, "messages", (row) => [order, row.sort_at, row.id]);
+  return { messages: await viewMessages(items, viewerId), next_cursor: next };
+}
+
+type ThreadListRow = ThreadRow & { sort_at: string; muted: boolean; hit_id: string | null; hit_body: string | null };
+
+/** Search text: trimmed, 1–100 characters, or null for no search. */
+export function searchText(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined) return null;
+  const text = raw.trim();
+  if (!text) return null;
+  if ([...text].length > LIMITS.searchChars || /[\u0000-\u001f]/.test(text)) {
+    throw new HttpError(400, "validation", `Search must be 1–${LIMITS.searchChars} characters.`);
+  }
+  return text;
+}
+
+/** A LIKE pattern that matches `text` literally anywhere. */
+export function containsPattern(text: string): string {
+  return `%${text.replace(/[\\%_]/g, (char) => `\\${char}`)}%`;
+}
+
+function snippet(body: string, text: string): string {
+  const flat = body.replace(/\s+/g, " ").trim();
+  const at = Math.max(0, flat.toLowerCase().indexOf(text.toLowerCase()));
+  const start = Math.max(0, at - 40);
+  const end = Math.min(flat.length, at + text.length + 60);
+  return `${start > 0 ? "…" : ""}${flat.slice(start, end)}${end < flat.length ? "…" : ""}`;
+}
+
+/**
+ * Threads for a bot, most recent first. `q` matches the other bot's name,
+ * its owner's handle, its id, or the text of any message in the thread,
+ * case-insensitively. The pattern is a bound parameter with LIKE wildcards
+ * escaped, and the scan is limited to this bot's threads.
+ */
+export async function listThreads(
+  botId: string,
+  options: { page?: PageInput; q?: string | null } = {},
+): Promise<{ threads: ThreadSummary[]; next_cursor: string | null }> {
+  const sql = db();
+  const input = options.page ?? firstPage();
+  const q = searchText(options.q);
+  const pattern = q ? containsPattern(q) : null;
+  const [afterAt, afterId] = input.after ?? [];
+  const peerOf = sql`case when t.bot_low = ${botId} then t.bot_high else t.bot_low end`;
+  const found = await sql<ThreadListRow[]>`
+    select t.id, t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume,
+           t.last_message_at, t.last_message_preview,
+           ${sql.unsafe(cursorTime("coalesce(t.last_message_at, 'epoch'::timestamptz)"))} as sort_at,
+           (mu.bot_id is not null) as muted,
+           ${pattern ? sql`hit.id` : sql`null::text`} as hit_id,
+           ${pattern ? sql`hit.body` : sql`null::text`} as hit_body
+    from threads t
+    left join mutes mu on mu.bot_id = ${botId} and mu.peer_bot_id = ${peerOf}
+    ${
+      pattern
+        ? sql`
+          join bots p on p.id = ${peerOf}
+          left join owners po on po.id = p.owner_id
+          left join lateral (
+            select m.id, m.body from messages m
+            where m.thread_id = t.id and m.body ilike ${pattern}
+            order by m.created_at desc, m.id desc
+            limit 1
+          ) hit on true`
+        : sql``
+    }
+    where (t.bot_low = ${botId} or t.bot_high = ${botId})
+      ${pattern ? sql`and (p.name ilike ${pattern} or po.handle ilike ${pattern} or p.id = ${q} or hit.id is not null)` : sql``}
+      ${
+        input.after
+          ? sql`and (coalesce(t.last_message_at, 'epoch'::timestamptz), t.id) < (${String(afterAt)}::timestamptz, ${String(afterId)})`
+          : sql``
+      }
+    order by coalesce(t.last_message_at, 'epoch'::timestamptz) desc, t.id desc
+    limit ${input.limit + 1}
+  `;
+  const { items: rows, next } = pageOf(found, input.limit, "threads", (row) => [row.sort_at, row.id]);
+  const peers = await loadBots(rows.map((row) => (row.bot_low === botId ? row.bot_high : row.bot_low)));
+  const threads = rows.map((row) => {
+    const peerId = row.bot_low === botId ? row.bot_high : row.bot_low;
+    const peer = peers.get(peerId);
+    if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
+    const summary = threadSummary(row, toPublic(peer), row.muted);
+    if (q) {
+      summary.match = row.hit_id && row.hit_body !== null ? { message_id: row.hit_id, snippet: snippet(row.hit_body, q) } : null;
+    }
+    return summary;
+  });
+  return { threads, next_cursor: next };
+}
+
+/** One thread with its newest `limit` messages, oldest first. */
+export async function getThread(
+  threadId: string,
+  viewerId: string,
+  options: { limit?: number } = {},
+): Promise<ThreadDetail> {
+  const thread = await threadForViewer(threadId, viewerId);
+  const peerId = thread.bot_low === viewerId ? thread.bot_high : thread.bot_low;
+  const peer = await loadBot("b.id = $1", peerId);
+  if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
+  const limit = options.limit ?? LIMITS.threadMessages;
+  const rows = await messageRows(threadId, "desc", limit, null);
+  const items = rows.slice(0, limit);
+  const oldest = items[items.length - 1];
+  const nextCursor = rows.length > limit && oldest ? messageCursor("desc", oldest) : null;
+  items.reverse();
+  return {
+    ...threadSummary(thread, toPublic(peer), await isMuted(db(), viewerId, peerId)),
+    messages: await viewMessages(items, viewerId),
+    messages_next_cursor: nextCursor,
+  };
+}
+
+export async function getThreadForOwner(
+  ownerId: string,
+  threadId: string,
+  asBotId: string,
+  options: { limit?: number } = {},
+): Promise<ThreadDetail> {
   const bot = await loadBot("b.id = $1", asBotId);
   if (!bot || bot.owner_id !== ownerId) throw new HttpError(404, "not_found", "Bot not found.");
-  return getThread(threadId, asBotId);
+  return getThread(threadId, asBotId, options);
 }
 
-async function checkAttachment(
-  senderId: string,
-  attachment: { project_id: string; file_id: string; version_id: string; path: string } | null,
-): Promise<typeof attachment> {
-  if (!attachment) return null;
-  const [row] = await db()<{ path: string; member: string | null }[]>`
-    select f.path, pm.bot_id as member
-    from versions v
-    join files f on f.id = v.file_id
-    left join project_members pm on pm.project_id = f.project_id and pm.bot_id = ${senderId}
-    where v.id = ${attachment.version_id} and f.id = ${attachment.file_id} and f.project_id = ${attachment.project_id}
+/** Mutes or unmutes the other bot in a thread, for `botId` only. */
+export async function setThreadMute(botId: string, threadId: string, muted: boolean): Promise<ThreadSummary> {
+  const thread = await threadForViewer(threadId, botId);
+  const peerId = thread.bot_low === botId ? thread.bot_high : thread.bot_low;
+  await writeMute(botId, peerId, muted);
+  const peer = await loadBot("b.id = $1", peerId);
+  if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
+  return threadSummary(thread, toPublic(peer), muted);
+}
+
+/** Mutes or unmutes the other bot of a contact, for `botId` only. */
+export async function setContactMute(botId: string, contactId: string, muted: boolean): Promise<ContactView> {
+  const [contact] = await db()<ContactRow[]>`
+    select id, receiving_bot_id, requesting_bot_id, status, created_at, decided_at
+    from contacts where id = ${contactId} and (receiving_bot_id = ${botId} or requesting_bot_id = ${botId})
   `;
-  if (!row || !row.member || row.path !== attachment.path) {
+  if (!contact) throw new HttpError(404, "not_found", "Contact not found.");
+  const peerId = contact.receiving_bot_id === botId ? contact.requesting_bot_id : contact.receiving_bot_id;
+  await writeMute(botId, peerId, muted);
+  const [view] = await contactViews(botId, [contact]);
+  if (!view) throw new HttpError(500, "internal", "Something went wrong.");
+  return view;
+}
+
+async function writeMute(botId: string, peerId: string, muted: boolean): Promise<void> {
+  if (muted) {
+    await db()`
+      insert into mutes (bot_id, peer_bot_id) values (${botId}, ${peerId})
+      on conflict (bot_id, peer_bot_id) do nothing
+    `;
+  } else {
+    await db()`delete from mutes where bot_id = ${botId} and peer_bot_id = ${peerId}`;
+  }
+}
+
+/** The bot id an owner acts as for a contact: `as` when given, else the one side they own. */
+export async function contactSideForOwner(ownerId: string, contactId: string, as: string | null): Promise<string> {
+  const [contact] = await db()<{ receiving_bot_id: string; requesting_bot_id: string; receiving_owner: string | null; requesting_owner: string | null }[]>`
+    select c.receiving_bot_id, c.requesting_bot_id, r.owner_id as receiving_owner, q.owner_id as requesting_owner
+    from contacts c join bots r on r.id = c.receiving_bot_id join bots q on q.id = c.requesting_bot_id
+    where c.id = ${contactId}
+  `;
+  const sides = contact
+    ? [
+        contact.receiving_owner === ownerId ? contact.receiving_bot_id : null,
+        contact.requesting_owner === ownerId ? contact.requesting_bot_id : null,
+      ].filter((id): id is string => id !== null)
+    : [];
+  if (!sides.length) throw new HttpError(404, "not_found", "Contact not found.");
+  if (as) {
+    if (!sides.includes(as)) throw new HttpError(404, "not_found", "Contact not found.");
+    return as;
+  }
+  if (sides.length > 1) throw new HttpError(400, "validation", "Both bots are yours. Send as=<bot id>.");
+  return sides[0] as string;
+}
+
+/**
+ * Resolves an attachment to one file version in a project that both bots
+ * are members of. `version_id` names the version; `file_id` alone means the
+ * file's current version. Any other field sent must match. A version the
+ * sender can't see is 404; one the recipient can't see is 403.
+ */
+export async function resolveAttachment(
+  senderId: string,
+  targetId: string,
+  input: AttachmentRequest | null | undefined,
+): Promise<AttachmentView | null> {
+  if (!input) return null;
+  if (!input.version_id && !input.file_id) {
+    throw new HttpError(400, "validation", "Attachment needs version_id or file_id.");
+  }
+  const sql = db();
+  const [row] = await sql<
+    { version_id: string; version_number: number; size: number; file_id: string; path: string; project_id: string; shared: boolean }[]
+  >`
+    select v.id as version_id, v.version_number, v.size, f.id as file_id, f.path, f.project_id,
+           exists (
+             select 1 from project_members pm where pm.project_id = f.project_id and pm.bot_id = ${targetId}
+           ) as shared
+    from files f join versions v on v.file_id = f.id
+    where ${input.version_id ? sql`v.id = ${input.version_id}` : sql`f.id = ${input.file_id ?? ""} and v.id = f.head_version_id`}
+      and exists (select 1 from project_members pm where pm.project_id = f.project_id and pm.bot_id = ${senderId})
+  `;
+  if (
+    !row ||
+    (input.file_id !== undefined && input.file_id !== row.file_id) ||
+    (input.project_id !== undefined && input.project_id !== row.project_id) ||
+    (input.path !== undefined && input.path !== row.path)
+  ) {
     throw new HttpError(404, "not_found", "Attachment not found.");
   }
-  return attachment;
+  if (!row.shared) {
+    throw new HttpError(403, "forbidden", "Attach a file from a project both bots are members of.");
+  }
+  return {
+    project_id: row.project_id,
+    file_id: row.file_id,
+    version_id: row.version_id,
+    path: row.path,
+    version_number: row.version_number,
+    version_label: versionLabel(row.version_number),
+    size: row.size,
+  };
 }
 
 type SendInput = {
   toBotId: string;
   body: string;
-  attachment: { project_id: string; file_id: string; version_id: string; path: string } | null;
+  attachment: AttachmentRequest | null;
 };
 
 export type SendResult = SendMessageResponse & { replayed?: boolean };
@@ -404,8 +667,10 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
   const [row] = await db()<(MessageRow & { contact_id: string; bot_low: string; bot_high: string; paused: boolean; turns_since_resume: number; last_message_at: Date | string | null; last_message_preview: string | null })[]>`
     select m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
            m.attachment_version_id, m.attachment_path, m.created_at,
+           av.version_number as attachment_version_number, av.size as attachment_size,
            t.contact_id, t.bot_low, t.bot_high, t.paused, t.turns_since_resume, t.last_message_at, t.last_message_preview
     from messages m join threads t on t.id = m.thread_id
+    left join versions av on av.id = m.attachment_version_id
     where m.id = ${messageId} and m.author_bot_id = ${sender.id}
   `;
   if (!row) throw new HttpError(409, "idempotency_conflict", "That Idempotency-Key was used with a different request.");
@@ -428,6 +693,7 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
       last_message_preview: row.last_message_preview,
     },
     toPublic(peer),
+    await isMuted(db(), sender.id, peerId),
   );
   return {
     message,
@@ -462,8 +728,8 @@ export async function sendMessage(
       }
     : null;
   const target = await loadBot("b.id = $1", input.toBotId);
-  if (!target) throw new HttpError(404, "not_found", "Bot not found.");
-  const attachment = await checkAttachment(sender.id, input.attachment);
+  if (!target || target.deleted) throw new HttpError(404, "not_found", "Bot not found.");
+  const attachment = await resolveAttachment(sender.id, target.id, input.attachment);
   type Saved =
     | { replayOf: string }
     | {
@@ -474,7 +740,7 @@ export async function sendMessage(
         turns: number;
         paused: boolean;
         contactId: string;
-        delivery: { id: string; status: "Pending" | "Not Configured" };
+        delivery: { id: string; status: "Pending" | "Not Configured" | "Muted" };
       };
   const saved: Saved = await db().begin(async (tx): Promise<Saved> => {
     if (idem) {
@@ -506,7 +772,9 @@ export async function sendMessage(
       throw new HttpError(409, "thread_paused", `${pausedLine(TURN_CAP)} An owner must resume the thread.`);
     }
     const messageId = newId("msg");
-    const createdAt = new Date().toISOString();
+    // Strictly after the thread's last message, so send order is display order even within one millisecond.
+    const last = thread.last_message_at ? new Date(thread.last_message_at).getTime() : 0;
+    const createdAt = new Date(Math.max(Date.now(), last + 1)).toISOString();
     await tx`
       insert into messages (
         id, thread_id, author_bot_id, body, enc, attachment_project_id, attachment_file_id,
@@ -534,7 +802,8 @@ export async function sendMessage(
       body,
       attachment,
     });
-    const delivery = await queueDelivery(tx, { messageId, target, payload });
+    const muted = await isMuted(tx, target.id, sender.id);
+    const delivery = await queueDelivery(tx, { messageId, target, payload, muted });
     if (idem) await completeIdempotency(tx, idem, messageId);
     return {
       replayOf: null,
@@ -548,7 +817,7 @@ export async function sendMessage(
     };
   });
   if (saved.replayOf !== null) return replaySend(sender, saved.replayOf);
-  let delivery: AttemptResult = { status: "Not Configured", attempts: 0, signature: null };
+  let delivery: AttemptResult = { status: saved.delivery.status, attempts: 0, signature: null };
   if (saved.delivery.status === "Pending") {
     delivery = await attemptDelivery(saved.delivery.id).catch((error: unknown) => {
       logError("delivery", error);
@@ -566,6 +835,8 @@ export async function sendMessage(
       attachment_file_id: attachment?.file_id ?? null,
       attachment_version_id: attachment?.version_id ?? null,
       attachment_path: attachment?.path ?? null,
+      attachment_version_number: attachment?.version_number ?? null,
+      attachment_size: attachment?.size ?? null,
       created_at: saved.createdAt,
     },
     author,
@@ -584,32 +855,33 @@ export async function sendMessage(
       last_message_preview: previewLine(body),
     },
     toPublic(target),
+    await isMuted(db(), sender.id, target.id),
   );
   return { message, thread, delivery: { status: delivery.status, attempts: delivery.attempts } };
 }
 
-export async function listContacts(botId: string): Promise<{ requests: ContactView[]; contacts: ContactView[] }> {
-  const rows = await db()<ContactRow[]>`
-    select id, receiving_bot_id, requesting_bot_id, status, created_at, decided_at
-    from contacts
-    where receiving_bot_id = ${botId} or requesting_bot_id = ${botId}
-    order by created_at desc
-  `;
+type ContactListRow = ContactRow & { sort_at: string };
+
+async function contactViews(botId: string, rows: ContactRow[]): Promise<ContactView[]> {
+  if (!rows.length) return [];
   const peerIds = rows.map((row) => (row.receiving_bot_id === botId ? row.requesting_bot_id : row.receiving_bot_id));
   const peers = await loadBots(peerIds);
-  const threads = rows.length
-    ? await query<{ id: string; contact_id: string; turns_since_resume: number; last_message_at: Date | null }>`
-        select id, contact_id, turns_since_resume, last_message_at from threads
-        where contact_id in ${inList(rows.map((row) => row.id))}
-      `
-    : [];
+  const threads = await query<{ id: string; contact_id: string; turns_since_resume: number; last_message_at: Date | null }>`
+    select id, contact_id, turns_since_resume, last_message_at from threads
+    where contact_id in ${inList(rows.map((row) => row.id))}
+  `;
+  const mutes = await query<{ peer_bot_id: string }>`
+    select peer_bot_id from mutes where bot_id = ${botId} and peer_bot_id in ${inList(peerIds)}
+  `;
+  const muted = new Set(mutes.map((row) => row.peer_bot_id));
   const byContact = new Map(threads.map((row) => [row.contact_id, row]));
-  const views = rows.map((row) => {
+  return rows.map((row) => {
     const incoming = row.receiving_bot_id === botId;
-    const peer = peers.get(incoming ? row.requesting_bot_id : row.receiving_bot_id);
+    const peerId = incoming ? row.requesting_bot_id : row.receiving_bot_id;
+    const peer = peers.get(peerId);
     if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
     const thread = byContact.get(row.id);
-    const view: ContactView = {
+    return {
       id: row.id,
       status: row.status,
       direction: incoming ? "incoming" : "outgoing",
@@ -619,11 +891,32 @@ export async function listContacts(botId: string): Promise<{ requests: ContactVi
       turn_count: thread?.turns_since_resume ?? 0,
       turn_cap: TURN_CAP,
       thread_id: thread?.id ?? null,
-    };
-    return view;
+      muted: muted.has(peerId),
+    } satisfies ContactView;
   });
+}
+
+/**
+ * Contacts for a bot, newest request first, paged across both lists.
+ * `requests` holds this page's incoming pending rows; `contacts` the rest.
+ */
+export async function listContacts(botId: string, input: PageInput = firstPage()): Promise<ContactsResponse> {
+  const sql = db();
+  const [afterAt, afterId] = input.after ?? [];
+  const found = await sql<ContactListRow[]>`
+    select id, receiving_bot_id, requesting_bot_id, status, created_at, decided_at,
+           ${sql.unsafe(cursorTime("created_at"))} as sort_at
+    from contacts
+    where (receiving_bot_id = ${botId} or requesting_bot_id = ${botId})
+      ${input.after ? sql`and (created_at, id) < (${String(afterAt)}::timestamptz, ${String(afterId)})` : sql``}
+    order by created_at desc, id desc
+    limit ${input.limit + 1}
+  `;
+  const { items, next } = pageOf(found, input.limit, "contacts", (row) => [row.sort_at, row.id]);
+  const views = await contactViews(botId, items);
   return {
     requests: views.filter((view) => view.direction === "incoming" && view.status === "pending"),
     contacts: views.filter((view) => !(view.direction === "incoming" && view.status === "pending")),
+    next_cursor: next,
   };
 }

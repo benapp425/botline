@@ -21,6 +21,9 @@ export function webhookBody(payload: WebhookPayload): string {
           file_id: payload.attachment.file_id,
           version_id: payload.attachment.version_id,
           path: payload.attachment.path,
+          version_number: payload.attachment.version_number ?? null,
+          version_label: payload.attachment.version_label ?? null,
+          size: payload.attachment.size ?? null,
         }
       : null,
   });

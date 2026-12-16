@@ -1,11 +1,21 @@
 import { createTwoFilesPatch, structuredPatch } from "diff";
-import { LIMITS, versionLabel, type DiffResponse, type FileSummary, type ProjectSummary, type VersionContent, type VersionRecord } from "../contract";
+import {
+  LIMITS,
+  versionLabel,
+  type DiffResponse,
+  type FileSummary,
+  type HistoryResponse,
+  type ProjectSummary,
+  type VersionContent,
+  type VersionRecord,
+} from "../contract";
 import { newId, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
 import { validatePath, validateProjectName, validateVersionMessage } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db } from "./db";
 import { claimIdempotency, completeIdempotency, requestHash, type IdempotencyScope } from "./idempotency";
+import { cursorTime, firstPage, pageOf, type PageInput } from "./page";
 import { iso, toPublic, type BotRow } from "./rows";
 
 function asUtf8(buf: Buffer): string | null {
@@ -73,13 +83,24 @@ export async function createProject(bot: BotRow, nameRaw: string, memberIds: str
   return getProject(bot.id, projectId);
 }
 
-export async function listProjects(botId: string): Promise<ProjectSummary[]> {
-  const rows = await db()<{ id: string }[]>`
-    select project_id as id from project_members where bot_id = ${botId} order by project_id
+/** Projects this bot is a member of, newest first. */
+export async function listProjects(
+  botId: string,
+  input: PageInput = firstPage(),
+): Promise<{ projects: (ProjectSummary & { files: FileSummary[] })[]; next_cursor: string | null }> {
+  const sql = db();
+  const [afterAt, afterId] = input.after ?? [];
+  const found = await sql<{ id: string; sort_at: string }[]>`
+    select p.id, ${sql.unsafe(cursorTime("p.created_at"))} as sort_at
+    from projects p join project_members pm on pm.project_id = p.id and pm.bot_id = ${botId}
+    where true ${input.after ? sql`and (p.created_at, p.id) < (${String(afterAt)}::timestamptz, ${String(afterId)})` : sql``}
+    order by p.created_at desc, p.id desc
+    limit ${input.limit + 1}
   `;
-  const projects: ProjectSummary[] = [];
-  for (const row of rows) projects.push(await getProject(botId, row.id));
-  return projects;
+  const { items, next } = pageOf(found, input.limit, "projects", (row) => [row.sort_at, row.id]);
+  const projects: (ProjectSummary & { files: FileSummary[] })[] = [];
+  for (const row of items) projects.push(await getProject(botId, row.id));
+  return { projects, next_cursor: next };
 }
 
 export async function getProject(botId: string, projectId: string): Promise<ProjectSummary & { files: FileSummary[] }> {
@@ -92,7 +113,7 @@ export async function getProject(botId: string, projectId: string): Promise<Proj
     select bot_id from project_members where project_id = ${projectId}
   `;
   const bots = await loadBots(memberRows.map((row) => row.bot_id));
-  const files = await listFiles(botId, projectId);
+  const { files } = await filesIn(projectId, null);
   return {
     id: project.id,
     name: project.name,
@@ -142,14 +163,32 @@ async function fileSummary(fileId: string): Promise<FileSummary> {
   };
 }
 
-export async function listFiles(botId: string, projectId: string): Promise<FileSummary[]> {
-  await memberProject(botId, projectId);
-  const rows = await db()<{ id: string }[]>`
-    select id from files where project_id = ${projectId} and head_version_id is not null order by path
+/** Files with a head version, by path. A null `limit` returns every file. */
+async function filesIn(projectId: string, input: PageInput | null): Promise<{ files: FileSummary[]; next: string | null }> {
+  const sql = db();
+  const [afterPath] = input?.after ?? [];
+  const rows = await sql<{ id: string; path: string }[]>`
+    select id, path from files
+    where project_id = ${projectId} and head_version_id is not null
+      ${input?.after ? sql`and path > ${String(afterPath)}` : sql``}
+    order by path
+    ${input ? sql`limit ${input.limit + 1}` : sql``}
   `;
+  const { items, next } = input ? pageOf(rows, input.limit, "files", (row) => [row.path]) : { items: rows, next: null };
   const files: FileSummary[] = [];
-  for (const row of rows) files.push(await fileSummary(row.id));
-  return files;
+  for (const row of items) files.push(await fileSummary(row.id));
+  return { files, next };
+}
+
+/** Files in a project, by path. */
+export async function listFiles(
+  botId: string,
+  projectId: string,
+  input: PageInput = firstPage(),
+): Promise<{ files: FileSummary[]; next_cursor: string | null }> {
+  await memberProject(botId, projectId);
+  const { files, next } = await filesIn(projectId, input);
+  return { files, next_cursor: next };
 }
 
 async function versionRecord(versionId: string): Promise<VersionRecord & { project_id: string; blob: Buffer }> {
@@ -316,19 +355,26 @@ export async function uploadFile(
   return written;
 }
 
-export async function history(botId: string, fileId: string): Promise<{ file: FileSummary; versions: VersionRecord[] }> {
-  const [file] = await db()<{ project_id: string }[]>`select project_id from files where id = ${fileId}`;
+/** Versions of a file, oldest first. */
+export async function history(botId: string, fileId: string, input: PageInput = firstPage()): Promise<HistoryResponse> {
+  const sql = db();
+  const [file] = await sql<{ project_id: string }[]>`select project_id from files where id = ${fileId}`;
   if (!file || !(await isMember(botId, file.project_id))) throw new HttpError(404, "not_found", "File not found.");
   const summary = await fileSummary(fileId);
-  const ids = await db()<{ id: string }[]>`
-    select id from versions where file_id = ${fileId} order by version_number asc
+  const [afterNumber] = input.after ?? [];
+  const found = await sql<{ id: string; version_number: number }[]>`
+    select id, version_number from versions
+    where file_id = ${fileId} ${input.after ? sql`and version_number > ${Number(afterNumber)}` : sql``}
+    order by version_number asc
+    limit ${input.limit + 1}
   `;
+  const { items, next } = pageOf(found, input.limit, "versions", (row) => [row.version_number]);
   const versions: VersionRecord[] = [];
-  for (const row of ids) {
+  for (const row of items) {
     const record = await versionRecord(row.id);
     versions.push(publicVersion(record));
   }
-  return { file: summary, versions };
+  return { file: summary, versions, next_cursor: next };
 }
 
 export async function readVersion(botId: string, versionId: string): Promise<VersionContent> {

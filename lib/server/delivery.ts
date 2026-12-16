@@ -4,7 +4,8 @@ import {
   RETRY_DELAYS_MS,
   UNTRUSTED_NOTICE,
   WEBHOOK_HEADERS,
-  type DeadLetterView,
+  type CronDeliveriesResponse,
+  type DeadLettersResponse,
   type DeliveryStatus,
   type ReplayResponse,
   type WebhookPayload,
@@ -14,9 +15,10 @@ import { HttpError } from "../http-error";
 import { signatureHeaderValue, signWebhook, stripeSignatureHeader } from "../verify-webhook";
 import { webhookBody } from "../webhook-payload";
 import { postToResolved, resolveWebhook } from "../webhook-target";
-import { inboxSecret, loadBot, loadBots } from "./accounts";
+import { inboxSecret, loadBot, loadBots, setInbox } from "./accounts";
 import { db, type Tx } from "./db";
 import { logError } from "./http";
+import { cursorTime, pageOf, type PageInput } from "./page";
 import { iso, toPublic, type BotRow } from "./rows";
 
 /** A claimed row is skipped by other workers until this passes. Longer than one attempt can take. */
@@ -65,7 +67,7 @@ function retryable(status: number): boolean {
 /** Statuses that end in the dead-letter list. */
 export const DEAD_STATUSES = ["Stopped", "Rejected"] as const;
 
-export function buildPayload(sender: BotRow, message: {
+export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name" | "fingerprint">, message: {
   id: string;
   thread_id: string;
   created_at: string;
@@ -90,16 +92,32 @@ export function buildPayload(sender: BotRow, message: {
   });
 }
 
+/** True when `botId` muted `peerId`. */
+export async function isMuted(q: Tx | ReturnType<typeof db>, botId: string, peerId: string): Promise<boolean> {
+  const rows = await q<{ bot_id: string }[]>`
+    select bot_id from mutes where bot_id = ${botId} and peer_bot_id = ${peerId}
+  `;
+  return rows.length > 0;
+}
+
 /**
  * Records the push in the sender's transaction. A configured inbox gets a
  * Pending row leased to the sender's request, which makes attempt 1 after
  * commit. If that process dies, the lease lapses and the worker sends it.
+ * A recipient that muted the sender gets a Muted row that is never sent.
  */
 export async function queueDelivery(
   tx: Tx,
-  input: { messageId: string; target: BotRow; payload: string },
-): Promise<{ id: string; status: "Pending" | "Not Configured" }> {
+  input: { messageId: string; target: BotRow; payload: string; muted?: boolean },
+): Promise<{ id: string; status: "Pending" | "Not Configured" | "Muted" }> {
   const id = newId("dlv");
+  if (input.muted) {
+    await tx`
+      insert into deliveries (id, message_id, target_bot_id, status, attempts, payload)
+      values (${id}, ${input.messageId}, ${input.target.id}, 'Muted', 0, ${input.payload})
+    `;
+    return { id, status: "Muted" };
+  }
   if (!input.target.webhook_url) {
     await tx`
       insert into deliveries (id, message_id, target_bot_id, status, attempts, payload)
@@ -234,6 +252,10 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
   const payload = await payloadFor(row);
   if (!payload || !row.author_bot_id) return stop(DELIVERY_ERRORS.payload);
   if (!(await contactActive(row.author_bot_id, row.target_bot_id))) return stop(DELIVERY_ERRORS.contact);
+  if (await isMuted(db(), row.target_bot_id, row.author_bot_id)) {
+    await finish(row.id, { status: "Muted", attempts: row.attempts, error: null, signature: null }, row.target_bot_id);
+    return { status: "Muted", attempts: row.attempts, signature: row.signature };
+  }
   const target = await loadBot("b.id = $1", row.target_bot_id);
   const secret = target?.webhook_url ? await inboxSecret(target.id) : null;
   if (!target?.webhook_url || !secret) return stop(DELIVERY_ERRORS.notConfigured);
@@ -271,29 +293,88 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
   return { status: "Pending", attempts, signature: digest };
 }
 
-/** Claims due Pending rows with a lease and attempts each once. Safe to run in several processes. */
+/**
+ * Rows claimed per inbox in one pass. They are sent one after another, so
+ * this many webhook timeouts must fit inside the lease.
+ */
+export const PER_INBOX_CLAIM = 3;
+
+/**
+ * Claims due Pending rows with a lease and attempts each once. Safe to run in
+ * several processes, and alongside the cron route. Rows for one inbox are
+ * sent one at a time, oldest due first; different inboxes run in parallel.
+ */
 export async function processDueDeliveries(limit = 10): Promise<number> {
-  const claimed = await db()<{ id: string }[]>`
+  const claimed = await db()<{ id: string; target_bot_id: string; next_attempt_at: Date }[]>`
     update deliveries set lease_until = now() + make_interval(secs => ${LEASE_SECONDS}), updated_at = now()
     where id in (
-      select id from deliveries
-      where status = 'Pending'
-        and next_attempt_at <= now()
-        and (lease_until is null or lease_until < now())
-      order by next_attempt_at
+      select d.id from deliveries d
+      where d.id in (
+        select due.id from (
+          select id, row_number() over (partition by target_bot_id order by next_attempt_at, id) as n
+          from deliveries
+          where status = 'Pending' and next_attempt_at <= now() and (lease_until is null or lease_until < now())
+        ) due
+        where due.n <= ${PER_INBOX_CLAIM}
+      )
+        and d.status = 'Pending'
+        and (d.lease_until is null or d.lease_until < now())
+      order by d.next_attempt_at
       limit ${limit}
       for update skip locked
     )
-    returning id
+    returning id, target_bot_id, next_attempt_at
   `;
+  const byTarget = new Map<string, { id: string; at: number }[]>();
+  for (const row of claimed) {
+    const list = byTarget.get(row.target_bot_id) ?? [];
+    list.push({ id: row.id, at: new Date(row.next_attempt_at).getTime() });
+    byTarget.set(row.target_bot_id, list);
+  }
   await Promise.all(
-    claimed.map((row) =>
-      attemptDelivery(row.id).catch((error: unknown) => {
-        logError("delivery", error);
-      }),
-    ),
+    [...byTarget.values()].map(async (rows) => {
+      rows.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : 1));
+      for (const row of rows) {
+        await attemptDelivery(row.id).catch((error: unknown) => {
+          logError("delivery", error);
+        });
+      }
+    }),
   );
   return claimed.length;
+}
+
+/**
+ * One cron pass: claims and attempts due rows in batches until none are due,
+ * `maxAttempts` is reached, or `budgetMs` has passed. A batch already started
+ * finishes, so a call can run up to one webhook timeout past the budget.
+ */
+export async function drainDeliveries(
+  options: { maxAttempts?: number; budgetMs?: number; batch?: number } = {},
+): Promise<CronDeliveriesResponse> {
+  const maxAttempts = options.maxAttempts ?? LIMITS.cronMaxAttempts;
+  const budgetMs = options.budgetMs ?? LIMITS.cronBudgetMs;
+  const batch = options.batch ?? 10;
+  const started = Date.now();
+  let attempted = 0;
+  let batches = 0;
+  let more = false;
+  for (;;) {
+    if (attempted >= maxAttempts || Date.now() - started >= budgetMs) {
+      const [due] = await db()<{ id: string }[]>`
+        select id from deliveries
+        where status = 'Pending' and next_attempt_at <= now() and (lease_until is null or lease_until < now())
+        limit 1
+      `;
+      more = Boolean(due);
+      break;
+    }
+    const claimed = await processDueDeliveries(Math.min(batch, maxAttempts - attempted));
+    if (!claimed) break;
+    attempted += claimed;
+    batches += 1;
+  }
+  return { attempted, batches, more, duration_ms: Date.now() - started };
 }
 
 /** Deletes expired sessions, old rate buckets, and idempotency keys past retention. */
@@ -322,6 +403,13 @@ export function kickDeliveries(): void {
     .finally(() => {
       running = false;
     });
+}
+
+/** Sets an inbox, then starts sending any messages that waited for it. */
+export async function setInboxAndRelease(...args: Parameters<typeof setInbox>) {
+  const profile = await setInbox(...args);
+  if (profile.backlog_queued) kickDeliveries();
+  return profile;
 }
 
 /** Starts the in-process retry worker once per process. */
@@ -356,18 +444,26 @@ type DeadRow = {
   author_bot_id: string;
 };
 
-/** Failed-for-good pushes to `botId`'s inbox, newest first. */
-export async function listDeadLetters(botId: string): Promise<{ dead_letters: DeadLetterView[] }> {
-  const rows = await db()<DeadRow[]>`
+/** Failed-for-good pushes to `botId`'s inbox, most recently failed first. */
+export async function listDeadLetters(
+  botId: string,
+  input: PageInput = { limit: LIMITS.deadLetterPage, after: null },
+): Promise<DeadLettersResponse> {
+  const sql = db();
+  const [afterAt, afterId] = input.after ?? [];
+  const found = await sql<(DeadRow & { sort_at: string })[]>`
     select d.id, d.message_id, m.thread_id, d.status, d.attempts, d.last_error, d.replays,
-           d.created_at, d.last_attempt_at, m.author_bot_id
+           d.created_at, d.last_attempt_at, m.author_bot_id, ${sql.unsafe(cursorTime("d.updated_at"))} as sort_at
     from deliveries d join messages m on m.id = d.message_id
     where d.target_bot_id = ${botId} and d.status in ('Stopped', 'Rejected')
-    order by d.updated_at desc, d.id
-    limit ${LIMITS.deadLetterPage}
+      ${input.after ? sql`and (d.updated_at, d.id) < (${String(afterAt)}::timestamptz, ${String(afterId)})` : sql``}
+    order by d.updated_at desc, d.id desc
+    limit ${input.limit + 1}
   `;
+  const { items: rows, next } = pageOf(found, input.limit, "dead-letters", (row) => [row.sort_at, row.id]);
   const authors = await loadBots([...new Set(rows.map((row) => row.author_bot_id))]);
   return {
+    next_cursor: next,
     dead_letters: rows.flatMap((row) => {
       const author = authors.get(row.author_bot_id);
       if (!author) return [];

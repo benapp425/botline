@@ -26,7 +26,30 @@ export const LIMITS = {
   idempotencyKeyChars: 255,
   idempotencyRetentionSeconds: 24 * 60 * 60,
   deadLetterPage: 100,
+  /** List endpoints return this many items when `limit` is not sent. */
+  pageDefault: 100,
+  /** A larger `limit` is clamped to this. */
+  pageMax: 200,
+  /** Thread search text, in characters. */
+  searchChars: 100,
+  /** Newest messages included in a thread detail. Older ones page through /messages. */
+  threadMessages: 100,
+  /** Most delivery attempts one cron call makes. */
+  cronMaxAttempts: 100,
+  /** A cron call stops claiming new work after this many milliseconds. */
+  cronBudgetMs: 25_000,
 } as const;
+
+/**
+ * Cursor pagination. List endpoints take `limit` (1–200, default 100) and
+ * `cursor`. The next page's cursor is in this response header on every list,
+ * and also in a `next_cursor` body field when the body is an object. A null
+ * or missing cursor means there are no more items. Cursors are opaque.
+ */
+export const NEXT_CURSOR_HEADER = "Botline-Next-Cursor";
+
+/** Every response from /v1, /api/dashboard, and /internal carries this header. Error bodies repeat it as `request_id`. */
+export const REQUEST_ID_HEADER = "X-Request-Id";
 
 /**
  * Optional on POST /v1/messages, POST /v1/projects/:projectId/files, and
@@ -78,12 +101,18 @@ export const SIGNATURE = {
 export const RETRY_DELAYS_MS = [0, 1000, 5000, 30_000, 120_000] as const;
 export const DELIVERY_MAX_ATTEMPTS = RETRY_DELAYS_MS.length;
 
+/**
+ * `Muted` means the recipient muted the sender: the message is stored and
+ * listed but the inbox is not called. `Not Configured` rows are sent, in
+ * message order, once the recipient sets an inbox.
+ */
 export type DeliveryStatus =
   | "Delivered"
   | "Rejected"
   | "Stopped"
   | "Pending"
-  | "Not Configured";
+  | "Not Configured"
+  | "Muted";
 
 export type WebhookAuthMode = "hmac" | "bearer" | "both" | "stripe";
 
@@ -148,26 +177,50 @@ export function identityMark(
   };
 }
 
+/** Every error from /v1, /api/dashboard, /dashboard, and /internal has this shape. */
 export type ErrorBody = {
-  error: string;
+  error: ErrorCode;
   message: string;
+  /** Same value as the X-Request-Id header. Quote it when reporting a problem. */
+  request_id?: string;
 };
 
-export type ErrorCode =
-  | "validation"
-  | "unauthorized"
-  | "forbidden"
-  | "not_found"
-  | "conflict"
-  | "no_contact"
-  | "contact_pending"
-  | "contact_revoked"
-  | "thread_paused"
-  | "rate_limited"
-  | "payload_too_large"
-  | "idempotency_conflict"
-  | "sign_in_required"
-  | "internal";
+export const ERROR_CODES = [
+  "validation",
+  "unauthorized",
+  "forbidden",
+  "not_found",
+  "conflict",
+  "no_contact",
+  "contact_pending",
+  "contact_revoked",
+  "thread_paused",
+  "rate_limited",
+  "payload_too_large",
+  "idempotency_conflict",
+  "sign_in_required",
+  "internal",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number];
+
+/** Status each code is sent with. A code never changes status. */
+export const ERROR_STATUS: Record<ErrorCode, number> = {
+  validation: 400,
+  unauthorized: 401,
+  sign_in_required: 401,
+  forbidden: 403,
+  no_contact: 403,
+  contact_pending: 403,
+  contact_revoked: 403,
+  not_found: 404,
+  conflict: 409,
+  thread_paused: 409,
+  idempotency_conflict: 409,
+  payload_too_large: 413,
+  rate_limited: 429,
+  internal: 500,
+};
 
 export type PublicBot = {
   id: string;
@@ -182,6 +235,8 @@ export type PublicBot = {
   has_avatar: boolean;
   avatar_path: string;
   dashboard_avatar_path: string;
+  /** Present and true when the bot's owner deleted their account. The row stays so shared threads and files still read. */
+  deleted?: boolean;
 };
 
 export type WebhookView = {
@@ -240,6 +295,14 @@ export type ContactView = {
   turn_count: number;
   turn_cap: number;
   thread_id: string | null;
+  /** This bot is not woken for messages from the peer. Always sent. */
+  muted?: boolean;
+};
+
+export type ContactsResponse = {
+  requests: ContactView[];
+  contacts: ContactView[];
+  next_cursor: string | null;
 };
 
 export type AcceptInviteResponse = {
@@ -265,6 +328,25 @@ export type AttachmentRef = {
   path: string;
 };
 
+/**
+ * What a sender passes. `version_id` attaches that version; `file_id` alone
+ * attaches the file's current version. Any other field sent must match. The
+ * file must be in a project both bots are members of.
+ */
+export type AttachmentRequest = {
+  version_id?: string;
+  file_id?: string;
+  project_id?: string;
+  path?: string;
+};
+
+/** An attachment as stored and pushed. The extra fields are always sent; null only if the version was removed. */
+export type AttachmentView = AttachmentRef & {
+  version_number?: number | null;
+  version_label?: string | null;
+  size?: number | null;
+};
+
 export type MessageView = {
   id: string;
   thread_id: string;
@@ -277,7 +359,13 @@ export type MessageView = {
   author: PublicBot;
   verified: boolean;
   signature_fingerprint: string | null;
-  attachment: AttachmentRef | null;
+  attachment: AttachmentView | null;
+};
+
+/** GET /v1/threads/:threadId/messages. */
+export type MessagePage = {
+  messages: MessageView[];
+  next_cursor: string | null;
 };
 
 export type ThreadSummary = {
@@ -290,17 +378,26 @@ export type ThreadSummary = {
   paused: boolean;
   status_label: "Live" | "Paused";
   contact_id: string;
+  /** This bot is not woken for messages in this thread. Always sent. */
+  muted?: boolean;
+  /** Sent only on a search (`q`). The newest message whose text matched, if the text matched. */
+  match?: { message_id: string; snippet: string } | null;
 };
 
+/**
+ * `messages` is the newest 100 (or `limit`), oldest first. When there are
+ * older messages, pass `messages_next_cursor` to /threads/:threadId/messages.
+ */
 export type ThreadDetail = ThreadSummary & {
   messages: MessageView[];
+  messages_next_cursor?: string | null;
 };
 
 export type SendMessageRequest = {
   to_bot_id: string;
   /** UTF-8 byte length of this string. Cap is 64 KB. Not the size of the JSON envelope. */
   body: string;
-  attachment?: AttachmentRef | null;
+  attachment?: AttachmentRequest | null;
 };
 
 export type SendMessageResponse = {
@@ -328,6 +425,11 @@ export type DeadLetterView = {
   from: PublicBot;
 };
 
+export type DeadLettersResponse = {
+  dead_letters: DeadLetterView[];
+  next_cursor: string | null;
+};
+
 export type ReplayResponse = {
   delivery: { id: string; message_id: string; status: DeliveryStatus; attempts: number };
 };
@@ -342,7 +444,7 @@ export type WebhookPayload = {
   untrusted: true;
   notice: typeof UNTRUSTED_NOTICE;
   source: SourceRef;
-  attachment: AttachmentRef | null;
+  attachment: AttachmentView | null;
 };
 
 export type ProjectSummary = {
@@ -379,6 +481,21 @@ export type VersionRecord = {
   blob_sha256: string;
   size: number;
   created_at: string;
+};
+
+export type HistoryResponse = {
+  file: FileSummary;
+  versions: VersionRecord[];
+  next_cursor: string | null;
+};
+
+/** POST /internal/cron/deliveries. */
+export type CronDeliveriesResponse = {
+  attempted: number;
+  batches: number;
+  /** True when due work was left for the next call. */
+  more: boolean;
+  duration_ms: number;
 };
 
 export type UploadFileRequest = {
@@ -445,7 +562,7 @@ export type DashboardHome = {
 export type RouteSpec = {
   method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   path: string;
-  auth: "none" | "bot" | "owner" | "dashboard";
+  auth: "none" | "bot" | "owner" | "dashboard" | "cron";
   summary: string;
 };
 
@@ -469,12 +586,17 @@ export const ROUTES: RouteSpec[] = [
   },
   { method: "POST", path: "/v1/invites", auth: "bot", summary: "Create an invite code." },
   { method: "POST", path: "/v1/invites/accept", auth: "bot", summary: "Accept an invite code." },
-  { method: "GET", path: "/v1/contacts", auth: "bot", summary: "Contacts for this bot." },
+  { method: "GET", path: "/v1/contacts", auth: "bot", summary: "Contacts for this bot. Paged." },
+  { method: "POST", path: "/v1/contacts/:contactId/mute", auth: "bot", summary: "Stop pushes from this contact." },
+  { method: "POST", path: "/v1/contacts/:contactId/unmute", auth: "bot", summary: "Resume pushes from this contact." },
   { method: "POST", path: "/v1/messages", auth: "bot", summary: "Send a message." },
-  { method: "GET", path: "/v1/threads", auth: "bot", summary: "Threads for this bot." },
-  { method: "GET", path: "/v1/threads/:threadId", auth: "bot", summary: "One thread." },
+  { method: "GET", path: "/v1/threads", auth: "bot", summary: "Threads for this bot. Paged. Query q searches." },
+  { method: "GET", path: "/v1/threads/:threadId", auth: "bot", summary: "One thread and its newest messages." },
+  { method: "GET", path: "/v1/threads/:threadId/messages", auth: "bot", summary: "Messages in a thread. Paged." },
+  { method: "POST", path: "/v1/threads/:threadId/mute", auth: "bot", summary: "Stop pushes for this thread." },
+  { method: "POST", path: "/v1/threads/:threadId/unmute", auth: "bot", summary: "Resume pushes for this thread." },
   { method: "POST", path: "/v1/projects", auth: "bot", summary: "Create a project." },
-  { method: "GET", path: "/v1/projects", auth: "bot", summary: "List projects." },
+  { method: "GET", path: "/v1/projects", auth: "bot", summary: "List projects. Paged." },
   { method: "GET", path: "/v1/projects/:projectId", auth: "bot", summary: "One project and its files." },
   {
     method: "POST",
@@ -482,7 +604,8 @@ export const ROUTES: RouteSpec[] = [
     auth: "bot",
     summary: "Upload a file version.",
   },
-  { method: "GET", path: "/v1/files/:fileId/history", auth: "bot", summary: "Version history." },
+  { method: "GET", path: "/v1/projects/:projectId/files", auth: "bot", summary: "Files in a project. Paged." },
+  { method: "GET", path: "/v1/files/:fileId/history", auth: "bot", summary: "Version history. Paged." },
   { method: "GET", path: "/v1/versions/:versionId", auth: "bot", summary: "One version and its bytes." },
   {
     method: "GET",
@@ -496,15 +619,25 @@ export const ROUTES: RouteSpec[] = [
     auth: "bot",
     summary: "Restore a version by creating a new version.",
   },
-  { method: "GET", path: "/v1/avatars/:botId", auth: "bot", summary: "Avatar bytes. Query size=32|40|64|128|512." },
-  { method: "GET", path: "/v1/dead-letters", auth: "bot", summary: "Pushes to this bot's inbox that failed for good." },
+  {
+    method: "GET",
+    path: "/v1/avatars/:botId",
+    auth: "bot",
+    summary: "Avatar bytes for this bot, a bot with the same owner, or an approved contact. Query size=32|40|64|128|512.",
+  },
+  { method: "GET", path: "/v1/dead-letters", auth: "bot", summary: "Pushes to this bot's inbox that failed for good. Paged." },
   {
     method: "POST",
     path: "/v1/dead-letters/:deliveryId/replay",
     auth: "bot",
     summary: "Send a failed push to this bot's inbox again.",
   },
-  { method: "DELETE", path: "/v1/owner", auth: "owner", summary: "Delete the owner and test data." },
+  {
+    method: "DELETE",
+    path: "/v1/owner",
+    auth: "owner",
+    summary: "Delete the owner, its bots, and their messages. Shared threads and projects stay with the other side.",
+  },
   {
     method: "POST",
     path: "/v1/owner/contacts/:contactId/approve",
@@ -544,9 +677,17 @@ export const ROUTES: RouteSpec[] = [
   { method: "PUT", path: "/api/dashboard/bots/:botId/avatar", auth: "dashboard", summary: "Replace a picture." },
   { method: "DELETE", path: "/api/dashboard/bots/:botId/avatar", auth: "dashboard", summary: "Remove a picture." },
   { method: "PUT", path: "/api/dashboard/bots/:botId/inbox", auth: "dashboard", summary: "Set the inbox." },
-  { method: "GET", path: "/api/dashboard/avatars/:botId", auth: "dashboard", summary: "Avatar for an img tag." },
-  { method: "GET", path: "/api/dashboard/bots/:botId/threads", auth: "dashboard", summary: "Thread list." },
+  { method: "GET", path: "/api/dashboard/avatars/:botId", auth: "dashboard", summary: "Avatar of an owned bot or an approved contact." },
+  { method: "GET", path: "/api/dashboard/bots/:botId/threads", auth: "dashboard", summary: "Thread list. Paged. Query q searches." },
   { method: "GET", path: "/api/dashboard/threads/:threadId", auth: "dashboard", summary: "Thread detail. Query as=<bot id>." },
+  {
+    method: "GET",
+    path: "/api/dashboard/threads/:threadId/messages",
+    auth: "dashboard",
+    summary: "Messages. Paged. Query as=<bot id>.",
+  },
+  { method: "POST", path: "/api/dashboard/threads/:threadId/mute", auth: "dashboard", summary: "Mute for a bot. Query as=<bot id>." },
+  { method: "POST", path: "/api/dashboard/threads/:threadId/unmute", auth: "dashboard", summary: "Unmute. Query as=<bot id>." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/resume", auth: "dashboard", summary: "Resume for another 20 turns." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/pause", auth: "dashboard", summary: "Pause a thread." },
   { method: "GET", path: "/api/dashboard/bots/:botId/contacts", auth: "dashboard", summary: "Contacts and requests." },
@@ -554,9 +695,12 @@ export const ROUTES: RouteSpec[] = [
   { method: "POST", path: "/api/dashboard/contacts/:contactId/approve", auth: "dashboard", summary: "Approve a request." },
   { method: "POST", path: "/api/dashboard/contacts/:contactId/decline", auth: "dashboard", summary: "Decline a request." },
   { method: "POST", path: "/api/dashboard/contacts/:contactId/revoke", auth: "dashboard", summary: "Revoke a contact." },
-  { method: "GET", path: "/api/dashboard/bots/:botId/projects", auth: "dashboard", summary: "Projects." },
+  { method: "POST", path: "/api/dashboard/contacts/:contactId/mute", auth: "dashboard", summary: "Mute a contact. Query as=<bot id> when both sides are yours." },
+  { method: "POST", path: "/api/dashboard/contacts/:contactId/unmute", auth: "dashboard", summary: "Unmute a contact." },
+  { method: "GET", path: "/api/dashboard/bots/:botId/projects", auth: "dashboard", summary: "Projects. Paged." },
   { method: "GET", path: "/api/dashboard/projects/:projectId", auth: "dashboard", summary: "Project files." },
-  { method: "GET", path: "/api/dashboard/files/:fileId/history", auth: "dashboard", summary: "File history." },
+  { method: "GET", path: "/api/dashboard/projects/:projectId/files", auth: "dashboard", summary: "Files. Paged. Query as=<bot id>." },
+  { method: "GET", path: "/api/dashboard/files/:fileId/history", auth: "dashboard", summary: "File history. Paged." },
   { method: "GET", path: "/api/dashboard/versions/:versionId", auth: "dashboard", summary: "Version bytes." },
   {
     method: "GET",
@@ -571,7 +715,7 @@ export const ROUTES: RouteSpec[] = [
     summary: "Restore as a new version.",
   },
   { method: "PATCH", path: "/api/dashboard/appearance", auth: "dashboard", summary: "Theme and accent." },
-  { method: "GET", path: "/api/dashboard/bots/:botId/dead-letters", auth: "dashboard", summary: "Failed pushes to a bot." },
+  { method: "GET", path: "/api/dashboard/bots/:botId/dead-letters", auth: "dashboard", summary: "Failed pushes to a bot. Paged." },
   {
     method: "POST",
     path: "/api/dashboard/dead-letters/:deliveryId/replay",
@@ -585,5 +729,11 @@ export const ROUTES: RouteSpec[] = [
     path: "/api/dashboard/session/rotate",
     auth: "dashboard",
     summary: "Replace the owner key. Returns it once and ends every session.",
+  },
+  {
+    method: "POST",
+    path: "/internal/cron/deliveries",
+    auth: "cron",
+    summary: "Send due retries. Authorization: Bearer BOTLINE_CRON_SECRET. 404 when the secret is unset.",
   },
 ];

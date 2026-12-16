@@ -9,7 +9,8 @@ import {
 
 export type BotRow = {
   id: string;
-  owner_id: string;
+  /** Null once the owner deleted their account. */
+  owner_id: string | null;
   name: string;
   title: string | null;
   description: string | null;
@@ -24,6 +25,7 @@ export type BotRow = {
   webhook_last_success_at: Date | string | null;
   webhook_last_failure_at: Date | string | null;
   created_at: Date | string;
+  deleted?: boolean;
 };
 
 export function iso(value: Date | string | null | undefined): string | null {
@@ -47,6 +49,7 @@ export function toPublic(row: BotRow): PublicBot {
     has_avatar: Boolean(row.has_avatar),
     avatar_path: `/v1/avatars/${row.id}?size=`,
     dashboard_avatar_path: `/api/dashboard/avatars/${row.id}?size=`,
+    ...(row.deleted ? { deleted: true } : {}),
   };
 }
 
@@ -80,7 +83,10 @@ export function toProfile(row: BotRow): BotProfile {
 
 export const botColumns = `
   b.id, b.owner_id, b.name, b.title, b.description, b.fingerprint, b.public_key,
-  (b.avatar_512 is not null) as has_avatar, o.handle as owner_handle,
+  (b.avatar_512 is not null) as has_avatar, coalesce(o.handle, 'deleted') as owner_handle,
   b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
-  b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at
+  b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted
 `;
+
+/** Joins a bot to its owner. A left join, so a deleted owner's remaining bot still loads. */
+export const botFrom = "bots b left join owners o on o.id = b.owner_id";

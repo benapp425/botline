@@ -14,12 +14,15 @@ import {
   encryptString,
   fingerprintOf,
   hashEquals,
+  isUnboundCiphertext,
   newId,
   newToken,
+  senderSecretAad,
   sha256Hex,
 } from "../crypto";
 import { HttpError } from "../http-error";
 import {
+  previewLine,
   validateAuthMode,
   validateDescription,
   validateHandle,
@@ -30,8 +33,9 @@ import {
 } from "../validate";
 import { resolveWebhook } from "../webhook-target";
 import { avatarColumn, processAvatar, type AvatarSet } from "./avatar";
-import { db } from "./db";
-import { botColumns, toProfile, type BotRow } from "./rows";
+import { db, type Tx } from "./db";
+import { UNKNOWN_ADDRESS } from "./http";
+import { botColumns, botFrom, toProfile, type BotRow } from "./rows";
 
 type Q = Sql | TransactionSql;
 
@@ -41,7 +45,7 @@ function unique(error: unknown): boolean {
 
 export async function loadBot(where: "b.id = $1" | "b.api_key_hash = $1", value: string, q: Q = db()): Promise<BotRow | null> {
   const rows = await q.unsafe(
-    `select ${botColumns} from bots b join owners o on o.id = b.owner_id where ${where} limit 1`,
+    `select ${botColumns} from ${botFrom} where ${where} limit 1`,
     [value],
   );
   return (rows[0] as unknown as BotRow | undefined) ?? null;
@@ -51,7 +55,7 @@ export async function loadBots(ids: string[], q: Q = db()): Promise<Map<string, 
   const map = new Map<string, BotRow>();
   if (!ids.length) return map;
   const rows = (await q.unsafe(
-    `select ${botColumns} from bots b join owners o on o.id = b.owner_id where b.id = any($1::text[])`,
+    `select ${botColumns} from ${botFrom} where b.id = any($1::text[])`,
     [ids],
   )) as BotRow[];
   for (const row of rows) map.set(row.id, row);
@@ -74,13 +78,28 @@ function buckets(now = new Date()) {
   return { minute: `m:${now.toISOString().slice(0, 16)}`, day: `d:${now.toISOString().slice(0, 10)}` };
 }
 
+export type Limits = { minute: number; day?: number };
+
 /** Failed bearer or owner-key attempts per calling address. */
 export const AUTH_FAIL_LIMITS = { minute: 30, day: 300 } as const;
 /** Every dashboard sign-in attempt per calling address, valid or not. */
 export const SIGN_IN_LIMITS = { minute: 60, day: 600 } as const;
+/** Registrations per calling address. */
+export const REGISTER_LIMITS = { minute: 30, day: 200 } as const;
+
+/**
+ * Limits for an address bucket. When the address is unknown (no
+ * BOTLINE_TRUST_PROXY), every caller shares one bucket, so only the
+ * per-minute limit applies: a flood locks that bucket for the rest of the
+ * minute, never for the day. Brute force stays capped at `minute` guesses a
+ * minute across all callers.
+ */
+export function limitsFor(ip: string, limits: Limits): Limits {
+  return ip === UNKNOWN_ADDRESS ? { minute: limits.minute } : limits;
+}
 
 /** Throws 429 if `key` is already over a limit. Does not count this call. */
-export async function assertUnderLimit(key: string, limits: { minute: number; day: number }) {
+export async function assertUnderLimit(key: string, limits: Limits) {
   const { minute, day } = buckets();
   const rows = await db()<{ bucket: string; count: number }[]>`
     select bucket, count from rate_buckets
@@ -88,30 +107,35 @@ export async function assertUnderLimit(key: string, limits: { minute: number; da
   `;
   for (const row of rows) {
     const limit = row.bucket === minute ? limits.minute : limits.day;
-    if (Number(row.count) >= limit) {
+    if (limit !== undefined && Number(row.count) >= limit) {
       throw new HttpError(429, "rate_limited", "Rate limit exceeded. Try again in a minute.");
     }
   }
 }
 
-export async function rateLimit(key: string, limits: { minute: number; day: number }) {
+export async function rateLimit(key: string, limits: Limits) {
   const { minute, day } = buckets();
   const sql = db();
   const perMinute = await bump(key, minute, sql);
-  const perDay = await bump(key, day, sql);
-  if (perMinute > limits.minute || perDay > limits.day) {
+  const perDay = limits.day === undefined ? 0 : await bump(key, day, sql);
+  if (perMinute > limits.minute || (limits.day !== undefined && perDay > limits.day)) {
     throw new HttpError(429, "rate_limited", "Rate limit exceeded. Try again in a minute.");
   }
 }
 
-export async function botFromKey(token: string, ip = "local"): Promise<BotRow> {
+/** Counts one failed credential from `ip` and throws 429 once the address is over its limit. */
+export function countAuthFailure(ip: string): Promise<void> {
+  return rateLimit(`auth-fail:${ip}`, limitsFor(ip, AUTH_FAIL_LIMITS));
+}
+
+export async function botFromKey(token: string, ip = UNKNOWN_ADDRESS): Promise<BotRow> {
   const hash = sha256Hex(token);
   const bot = await loadBot("b.api_key_hash = $1", hash);
   const [stored] = bot
-    ? await db()<{ api_key_hash: string }[]>`select api_key_hash from bots where id = ${bot.id}`
+    ? await db()<{ api_key_hash: string }[]>`select api_key_hash from bots where id = ${bot.id} and deleted_at is null`
     : [];
   if (!bot || !hashEquals(hash, stored?.api_key_hash ?? null)) {
-    await rateLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
+    await countAuthFailure(ip);
     throw new HttpError(401, "unauthorized", "API key is not recognized.");
   }
   await rateLimit(token, { minute: 60, day: 1000 });
@@ -128,14 +152,14 @@ export type OwnerRow = {
   accent: AccentId;
 };
 
-export async function ownerFromKey(token: string, ip = "local"): Promise<OwnerRow> {
+export async function ownerFromKey(token: string, ip = UNKNOWN_ADDRESS): Promise<OwnerRow> {
   const hash = sha256Hex(token);
   const [row] = await db()<OwnerRow[]>`
     select id, handle, platform_user_id, display_name, owner_key_hash, theme, accent
     from owners where owner_key_hash = ${hash}
   `;
   if (!row || !hashEquals(hash, row.owner_key_hash)) {
-    await rateLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
+    await countAuthFailure(ip);
     throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
   }
   await rateLimit(token, { minute: 60, day: 1000 });
@@ -228,7 +252,7 @@ export async function registerBot(input: {
     });
   } catch (error) {
     if (error instanceof HttpError && error.status === 401) {
-      await rateLimit(`auth-fail:${input.ip ?? "local"}`, AUTH_FAIL_LIMITS);
+      await countAuthFailure(input.ip ?? UNKNOWN_ADDRESS);
     }
     if (error instanceof HttpError) throw error;
     if (unique(error)) {
@@ -395,10 +419,40 @@ export async function clearAvatar(botId: string, ownerId?: string): Promise<BotP
   return toProfile(bot);
 }
 
-export async function avatarBytes(botId: string, size: AvatarSize): Promise<Buffer> {
+/**
+ * Who is asking for a picture. A bot sees its own, its owner's other bots',
+ * and its approved contacts'. An owner sees their bots' and the approved
+ * contacts of any of their bots.
+ */
+export type AvatarViewer = { ownerId: string | null; botIds: string[] };
+
+export async function viewerForOwner(ownerId: string): Promise<AvatarViewer> {
+  const rows = await db()<{ id: string }[]>`select id from bots where owner_id = ${ownerId}`;
+  return { ownerId, botIds: rows.map((row) => row.id) };
+}
+
+export function viewerForBot(bot: BotRow): AvatarViewer {
+  return { ownerId: bot.owner_id, botIds: [bot.id] };
+}
+
+/** Picture bytes, or 404 whether the picture is missing or the viewer may not see it. */
+export async function avatarBytes(botId: string, size: AvatarSize, viewer: AvatarViewer): Promise<Buffer> {
   const column =
     size === 512 ? "avatar_512" : size === 128 ? "avatar_128" : size === 64 ? "avatar_64" : size === 40 ? "avatar_40" : "avatar_32";
-  const rows = await db().unsafe(`select ${column} as bytes from bots where id = $1`, [botId]);
+  const rows = await db().unsafe(
+    `select t.${column} as bytes from bots t
+     where t.id = $1 and t.deleted_at is null and (
+       t.id = any($2::text[])
+       or ($3::text is not null and t.owner_id = $3::text)
+       or exists (
+         select 1 from contacts c
+         where c.status = 'active'
+           and ((c.receiving_bot_id = t.id and c.requesting_bot_id = any($2::text[]))
+             or (c.requesting_bot_id = t.id and c.receiving_bot_id = any($2::text[])))
+       )
+     )`,
+    [botId, viewer.botIds, viewer.ownerId],
+  );
   const bytes = (rows[0] as unknown as { bytes: Buffer | null } | undefined)?.bytes;
   if (!bytes) throw new HttpError(404, "not_found", "Profile picture not found.");
   return bytes;
@@ -410,7 +464,7 @@ export async function setInbox(
   botId: string,
   input: { url: string; senderSecret: string; authMode?: string; signatureHeader?: string },
   ownerId?: string,
-): Promise<BotProfile & { sender_secret?: string }> {
+): Promise<BotProfile & { sender_secret?: string; backlog_queued?: number }> {
   if (ownerId) await requireOwnBot(ownerId, botId);
   const url = (await resolveWebhook(input.url)).href;
   const authMode: WebhookAuthMode = validateAuthMode(input.authMode);
@@ -425,55 +479,204 @@ export async function setInbox(
   }
   const header = validateSignatureHeader(input.signatureHeader);
   const last4 = senderSecret.slice(-4);
-  await db()`
-    update bots set
-      webhook_url = ${url},
-      webhook_secret_enc = ${encryptString(senderSecret)},
-      webhook_secret_last4 = ${last4},
-      webhook_auth_mode = ${authMode},
-      webhook_signature_header = ${header}
-    where id = ${botId}
-  `;
+  let released = 0;
+  await db().begin(async (tx) => {
+    const updated = await tx`
+      update bots set
+        webhook_url = ${url},
+        webhook_secret_enc = ${encryptString(senderSecret, senderSecretAad(botId))},
+        webhook_secret_last4 = ${last4},
+        webhook_auth_mode = ${authMode},
+        webhook_signature_header = ${header}
+      where id = ${botId} and deleted_at is null
+    `;
+    if (!updated.count) throw new HttpError(404, "not_found", "Bot not found.");
+    released = await releaseBacklog(tx, botId);
+  });
   const bot = await loadBot("b.id = $1", botId);
   if (!bot) throw new HttpError(404, "not_found", "Bot not found.");
   const profile = toProfile(bot);
-  return generated ? { ...profile, sender_secret: senderSecret } : profile;
+  const result = generated ? { ...profile, sender_secret: senderSecret } : profile;
+  return released ? { ...result, backlog_queued: released } : result;
 }
 
+/**
+ * Messages that arrived while this bot had no inbox are stored as
+ * `Not Configured`. Setting an inbox queues them, oldest first: each row's
+ * first attempt is staggered by message order, and the worker sends one
+ * inbox's rows in that order. Rows whose contact is no longer active are
+ * stopped at their attempt, the same as any queued push after a revoke.
+ * Muted rows stay muted.
+ */
+export async function releaseBacklog(tx: Tx, botId: string): Promise<number> {
+  const rows = await tx`
+    with queued as (
+      select d.id, row_number() over (order by m.created_at, m.id) as n
+      from deliveries d join messages m on m.id = d.message_id
+      where d.target_bot_id = ${botId} and d.status = 'Not Configured'
+    )
+    update deliveries d set
+      status = 'Pending', attempts = 0, last_error = null, lease_until = null, updated_at = now(),
+      next_attempt_at = now() + make_interval(secs => queued.n / 1000.0)
+    from queued
+    where d.id = queued.id
+    returning d.id
+  `;
+  return rows.length;
+}
+
+/**
+ * The sender secret for a bot's inbox. Secrets are encrypted with the bot id
+ * as associated data. One written before that binding is still read, then
+ * rewritten bound; the rewrite only applies if the row still holds the
+ * ciphertext that was read.
+ */
 export async function inboxSecret(botId: string): Promise<string | null> {
   const [row] = await db()<{ webhook_secret_enc: Buffer | null }[]>`
     select webhook_secret_enc from bots where id = ${botId}
   `;
   if (!row?.webhook_secret_enc) return null;
-  return decryptString(row.webhook_secret_enc);
+  const aad = senderSecretAad(botId);
+  const secret = decryptString(row.webhook_secret_enc, aad);
+  if (isUnboundCiphertext(row.webhook_secret_enc)) {
+    await db()`
+      update bots set webhook_secret_enc = ${encryptString(secret, aad)}
+      where id = ${botId} and webhook_secret_enc = ${row.webhook_secret_enc}
+    `;
+  }
+  return secret;
 }
 
+/** Rewrites every sender secret still stored without the bot id bound in. Returns how many were rewritten. */
+export async function bindSenderSecrets(batch = 200): Promise<number> {
+  let total = 0;
+  for (;;) {
+    const rows = await db()<{ id: string; webhook_secret_enc: Buffer }[]>`
+      select id, webhook_secret_enc from bots
+      where webhook_secret_enc is not null and get_byte(webhook_secret_enc, 0) = 1
+      order by id
+      limit ${batch}
+    `;
+    if (!rows.length) return total;
+    let progressed = 0;
+    for (const row of rows) {
+      const aad = senderSecretAad(row.id);
+      const secret = decryptString(row.webhook_secret_enc, aad);
+      const updated = await db()`
+        update bots set webhook_secret_enc = ${encryptString(secret, aad)}
+        where id = ${row.id} and webhook_secret_enc = ${row.webhook_secret_enc}
+      `;
+      progressed += updated.count;
+    }
+    total += progressed;
+    if (rows.length < batch || progressed === 0) return total;
+  }
+}
+
+/**
+ * Deletes an owner and everything that is only theirs: their bots' keys,
+ * profiles, pictures, inboxes, invites, mutes, queued pushes to them, the
+ * messages their bots wrote, threads and projects among their own bots, and
+ * their sessions.
+ *
+ * What the other side shares stays with the other side:
+ * - A thread with another owner's bot keeps that bot's messages. The contact
+ *   becomes revoked, so nothing new can be sent.
+ * - A project with another owner's bot as a member keeps every file and
+ *   version. The deleted bots leave the member list, and the project's
+ *   creator moves to a remaining member.
+ *
+ * A deleted bot that a kept thread, version, or project still names stays as
+ * a scrubbed row: no owner, key, inbox, picture, or profile text, and
+ * `deleted_at` set. Any other deleted bot row is removed.
+ */
 export async function deleteOwner(ownerId: string) {
   await db().begin(async (tx) => {
     const [owner] = await tx<{ owner_key_hash: string | null }[]>`
-      select owner_key_hash from owners where id = ${ownerId}
+      select owner_key_hash from owners where id = ${ownerId} for update
     `;
+    if (!owner) return;
     const bots = await tx<{ id: string; api_key_hash: string }[]>`
-      select id, api_key_hash from bots where owner_id = ${ownerId}
+      select id, api_key_hash from bots where owner_id = ${ownerId} order by id for update
     `;
     const ids = bots.map((bot) => bot.id);
-    if (ids.length) {
-      await tx`
-        delete from projects
-        where id in (
-          select project_id from project_members where bot_id in ${tx(ids)}
-          union
-          select id from projects where created_by in ${tx(ids)}
-        )
-      `;
-      await tx`delete from blobs where not exists (select 1 from versions where versions.blob_sha = blobs.sha256)`;
-    }
+    if (ids.length) await removeBots(tx, ids);
     const hashes = bots.map((bot) => bot.api_key_hash);
-    if (owner?.owner_key_hash) hashes.push(owner.owner_key_hash);
+    if (owner.owner_key_hash) hashes.push(owner.owner_key_hash);
     if (hashes.length) await tx`delete from rate_buckets where key_hash in ${tx(hashes)}`;
-    await tx`delete from bots where owner_id = ${ownerId}`;
     await tx`delete from owners where id = ${ownerId}`;
   });
+}
+
+async function removeBots(tx: Tx, ids: string[]): Promise<void> {
+  const list = tx(ids);
+  const touched = await tx<{ id: string; shared: boolean }[]>`
+    select p.id, exists (
+      select 1 from project_members pm where pm.project_id = p.id and pm.bot_id not in ${list}
+    ) as shared
+    from projects p
+    where p.created_by in ${list}
+       or exists (select 1 from project_members pm where pm.project_id = p.id and pm.bot_id in ${list})
+    for update of p
+  `;
+  const own = touched.filter((row) => !row.shared).map((row) => row.id);
+  const shared = touched.filter((row) => row.shared).map((row) => row.id);
+  if (own.length) await tx`delete from projects where id in ${tx(own)}`;
+  if (shared.length) {
+    await tx`delete from project_members where project_id in ${tx(shared)} and bot_id in ${list}`;
+    await tx`
+      update projects p set created_by = (
+        select pm.bot_id from project_members pm where pm.project_id = p.id order by pm.bot_id limit 1
+      )
+      where p.id in ${tx(shared)} and p.created_by in ${list}
+    `;
+  }
+
+  await tx`delete from messages where author_bot_id in ${list}`;
+  await tx`delete from deliveries where target_bot_id in ${list}`;
+  await tx`
+    delete from threads t
+    where (t.bot_low in ${list} and t.bot_high in ${list})
+       or ((t.bot_low in ${list} or t.bot_high in ${list})
+           and not exists (select 1 from messages m where m.thread_id = t.id))
+  `;
+  const kept = await tx<{ id: string; created_at: Date | string; body: string }[]>`
+    select distinct on (t.id) t.id, m.created_at, m.body
+    from threads t join messages m on m.thread_id = t.id
+    where t.bot_low in ${list} or t.bot_high in ${list}
+    order by t.id, m.created_at desc, m.id desc
+  `;
+  for (const row of kept) {
+    await tx`
+      update threads set last_message_at = ${row.created_at}, last_message_preview = ${previewLine(row.body)}
+      where id = ${row.id}
+    `;
+  }
+  await tx`delete from contacts where receiving_bot_id in ${list} and requesting_bot_id in ${list}`;
+  await tx`
+    update contacts set status = 'revoked', decided_at = now()
+    where (receiving_bot_id in ${list} or requesting_bot_id in ${list}) and status <> 'revoked'
+  `;
+  await tx`delete from invites where bot_id in ${list}`;
+  await tx`delete from idempotency_keys where bot_id in ${list}`;
+  await tx`delete from mutes where bot_id in ${list} or peer_bot_id in ${list}`;
+  await tx`
+    update bots set
+      deleted_at = now(), owner_id = null, name = 'Deleted Bot', title = null, description = null,
+      public_key = null, api_key_hash = 'deleted:' || id,
+      avatar_512 = null, avatar_128 = null, avatar_64 = null, avatar_40 = null, avatar_32 = null,
+      webhook_url = null, webhook_secret_enc = null, webhook_secret_last4 = null
+    where id in ${list}
+  `;
+  // Also clears tombstones left by an earlier deletion once nothing names them.
+  await tx`
+    delete from bots b
+    where b.deleted_at is not null
+      and not exists (select 1 from threads t where t.bot_low = b.id or t.bot_high = b.id)
+      and not exists (select 1 from versions v where v.author_bot_id = b.id)
+      and not exists (select 1 from projects p where p.created_by = b.id)
+  `;
+  await tx`delete from blobs where not exists (select 1 from versions where versions.blob_sha = blobs.sha256)`;
 }
 
 export async function assertOwnerBot(ownerId: string, botId: string): Promise<BotRow> {

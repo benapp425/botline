@@ -3,7 +3,7 @@ import { CSRF_COOKIE, readCookie, SESSION_COOKIE, sessionClearCookies, sessionSe
 import { COPY } from "../contract";
 import { hashEquals, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
-import { assertUnderLimit, AUTH_FAIL_LIMITS, rateLimit, SIGN_IN_LIMITS } from "./accounts";
+import { assertUnderLimit, AUTH_FAIL_LIMITS, countAuthFailure, limitsFor, rateLimit, SIGN_IN_LIMITS } from "./accounts";
 import { BODY_LIMITS, readForm } from "./body";
 import { db } from "./db";
 import { clientIp } from "./http";
@@ -102,18 +102,23 @@ export async function assertDashboardCsrf(req: Request, session: OwnerSession): 
  * Order matters. The address is checked against the failure bucket before the
  * key is looked at, so once an address is over the limit even a correct key
  * gets 429. Every attempt also counts toward a wider sign-in bucket.
+ *
+ * With a known address (BOTLINE_TRUST_PROXY=1 behind a proxy that sets
+ * X-Forwarded-For) both buckets have minute and day limits. Without it every
+ * caller shares one address, so only the minute limits apply: a flood of bad
+ * keys blocks sign-in until the minute ends, not for the day.
  */
 export async function signInWithOwnerKey(req: Request, ownerKey: string): Promise<Response> {
   if (!originAllowed(req)) throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
   const ip = clientIp(req);
-  await assertUnderLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
-  await rateLimit(`sign-in:${ip}`, SIGN_IN_LIMITS);
+  await assertUnderLimit(`auth-fail:${ip}`, limitsFor(ip, AUTH_FAIL_LIMITS));
+  await rateLimit(`sign-in:${ip}`, limitsFor(ip, SIGN_IN_LIMITS));
   const hash = sha256Hex(ownerKey);
   const [owner] = await db()<{ id: string; owner_key_hash: string | null }[]>`
     select id, owner_key_hash from owners where owner_key_hash = ${hash}
   `;
   if (!owner || !hashEquals(hash, owner.owner_key_hash)) {
-    await rateLimit(`auth-fail:${ip}`, AUTH_FAIL_LIMITS);
+    await countAuthFailure(ip);
     throw new HttpError(401, "unauthorized", "Owner key is not recognized.");
   }
   const sessionId = randomBytes(32).toString("base64url");

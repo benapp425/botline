@@ -61,24 +61,60 @@ export function getDataKey(): Buffer {
   return buf;
 }
 
-export function encryptString(plain: string): Buffer {
+/** Format byte 1: AES-256-GCM, no associated data. Written before secrets were bound to a bot. */
+const FORMAT_PLAIN = 1;
+/** Format byte 2: AES-256-GCM with associated data, such as the bot id the secret belongs to. */
+const FORMAT_BOUND = 2;
+
+/**
+ * Encrypts with AES-256-GCM. With `aad`, the ciphertext only decrypts with
+ * the same `aad`, so a row copied to another bot fails. Layout:
+ * format (1 byte), IV (12), tag (16), ciphertext.
+ */
+export function encryptString(plain: string, aad?: string): Buffer {
   const key = getDataKey();
   const iv = randomBytes(12);
   const cipher = createCipheriv("aes-256-gcm", key, iv);
+  if (aad !== undefined) cipher.setAAD(Buffer.from(aad, "utf8"));
   const enc = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   const tag = cipher.getAuthTag();
-  return Buffer.concat([Buffer.from([1]), iv, tag, enc]);
+  return Buffer.concat([Buffer.from([aad === undefined ? FORMAT_PLAIN : FORMAT_BOUND]), iv, tag, enc]);
 }
 
-export function decryptString(payload: Buffer): string {
+/** True for a ciphertext written without associated data. */
+export function isUnboundCiphertext(payload: Buffer): boolean {
+  return payload[0] === FORMAT_PLAIN;
+}
+
+/**
+ * Decrypts either format. A format-2 ciphertext needs the same `aad` it was
+ * written with. A format-1 ciphertext ignores `aad`; callers re-encrypt it
+ * bound. Flipping the format byte of a bound ciphertext fails the tag check.
+ */
+export function decryptString(payload: Buffer, aad?: string): string {
   const key = getDataKey();
-  if (payload[0] !== 1 || payload.length < 29) {
+  const format = payload[0];
+  if ((format !== FORMAT_PLAIN && format !== FORMAT_BOUND) || payload.length < 29) {
     throw new Error("Unknown ciphertext.");
   }
+  if (format === FORMAT_BOUND && aad === undefined) throw new Error("Ciphertext is bound; associated data is required.");
   const iv = payload.subarray(1, 13);
   const tag = payload.subarray(13, 29);
   const enc = payload.subarray(29);
   const decipher = createDecipheriv("aes-256-gcm", key, iv);
+  if (format === FORMAT_BOUND && aad !== undefined) decipher.setAAD(Buffer.from(aad, "utf8"));
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(enc), decipher.final()]).toString("utf8");
+}
+
+/** Associated data for a bot's inbox sender secret. */
+export function senderSecretAad(botId: string): string {
+  return `botline:sender-secret:${botId}`;
+}
+
+/** Constant-time compare of two secrets of any length. */
+export function secretEquals(presented: string, expected: string): boolean {
+  const left = createHash("sha256").update(presented, "utf8").digest();
+  const right = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(left, right) && presented.length === expected.length;
 }

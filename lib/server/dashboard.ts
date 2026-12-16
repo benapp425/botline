@@ -1,4 +1,4 @@
-import { ACCENTS, COPY, LIMITS, THEMES, type AccentId, type Theme } from "../contract";
+import { ACCENTS, COPY, LIMITS, NEXT_CURSOR_HEADER, THEMES, type AccentId, type Theme } from "../contract";
 import { HttpError } from "../http-error";
 import { optString, reqString } from "../validate";
 import {
@@ -10,27 +10,32 @@ import {
   ownerById,
   setAppearance,
   setAvatar,
-  setInbox,
   updateProfile,
+  viewerForOwner,
   type OwnerRow,
 } from "./accounts";
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
-import { listDeadLetters, replayDeadLetter } from "./delivery";
-import { diffVersions, getProject, history, listProjects, readVersion, restoreVersion } from "./files";
-import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, readJson } from "./http";
+import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
+import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
+import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
+import { readLimit, readPage } from "./page";
 import { toProfile, type BotRow } from "./rows";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
   approveContact,
+  contactSideForOwner,
   createInvite,
   declineContact,
   getThreadForOwner,
   listContacts,
+  listThreadMessages,
   listThreads,
   pauseThread,
   resumeThread,
   revokeContact,
+  setContactMute,
+  setThreadMute,
 } from "./relay";
 
 function avatarFromBase64(encoded: string): Buffer {
@@ -39,6 +44,10 @@ function avatarFromBase64(encoded: string): Buffer {
   } catch {
     throw avatarTooLarge();
   }
+}
+
+function listed<T extends { next_cursor: string | null }>(body: T): Response {
+  return json(body, 200, body.next_cursor ? { [NEXT_CURSOR_HEADER]: body.next_cursor } : undefined);
 }
 
 function mutation(method: string): boolean {
@@ -50,6 +59,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     assertSurface("dashboard");
     const method = req.method;
     const path = decodePath(parts);
+    const params = new URL(req.url).searchParams;
     if (method === "POST" && path[0] === "session" && path[1] === "sign-out") return signOut(req);
     if (method === "POST" && path[0] === "session" && path[1] === "revoke") return revokeOwnerSessions(req);
     if (method === "POST" && path[0] === "session" && path[1] === "rotate") return rotateOwnerKey(req);
@@ -57,6 +67,12 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (mutation(method)) await assertDashboardCsrf(req, session);
     const owner = await ownerById(session.ownerId);
     if (!owner) throw new HttpError(401, "sign_in_required", COPY.ownerSignIn);
+    /** The owned bot named by `as`. Required where the owner could act as either side. */
+    const asBot = async () => {
+      const botId = params.get("as");
+      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
+      return assertOwnerBot(owner.id, botId);
+    };
     if (method === "GET" && path.length === 1 && path[0] === "session") {
       return json({
         platform_user: null,
@@ -135,7 +151,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (path[0] === "bots" && path[2] === "inbox" && path.length === 3 && method === "PUT") {
       const body = await readJson(req);
       return json(
-        await setInbox(
+        await setInboxAndRelease(
           path[1] ?? "",
           {
             url: reqString(body.url, "URL"),
@@ -149,11 +165,15 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     }
     if (path[0] === "bots" && path[2] === "threads" && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");
-      return json(await listThreads(path[1] ?? ""));
+      const { threads, next_cursor } = await listThreads(path[1] ?? "", {
+        page: readPage(params, "threads", ["string", "string"]),
+        q: params.get("q"),
+      });
+      return page(threads, next_cursor);
     }
     if (path[0] === "bots" && path[2] === "contacts" && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");
-      return json(await listContacts(path[1] ?? ""));
+      return listed(await listContacts(path[1] ?? "", readPage(params, "contacts", ["string", "string"])));
     }
     if (path[0] === "bots" && path[2] === "invites" && method === "POST") {
       await assertOwnerBot(owner.id, path[1] ?? "");
@@ -161,7 +181,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     }
     if (path[0] === "bots" && path[2] === "dead-letters" && path.length === 3 && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");
-      return json(await listDeadLetters(path[1] ?? ""));
+      return listed(await listDeadLetters(path[1] ?? "", readPage(params, "dead-letters", ["string", "string"])));
     }
     if (path[0] === "dead-letters" && path[2] === "replay" && path.length === 3 && method === "POST") {
       const [row] = await db()<{ target_bot_id: string }[]>`
@@ -173,19 +193,32 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     }
     if (path[0] === "bots" && path[2] === "projects" && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");
-      return json(await listProjects(path[1] ?? ""));
+      const { projects, next_cursor } = await listProjects(path[1] ?? "", readPage(params, "projects", ["string", "string"]));
+      return page(projects, next_cursor);
     }
     if (path[0] === "avatars" && path.length === 2 && method === "GET") {
-      const size = avatarColumn(Number(new URL(req.url).searchParams.get("size") ?? "128"));
-      const bytes = await avatarBytes(path[1] ?? "", size);
+      const size = avatarColumn(Number(params.get("size") ?? "128"));
+      const bytes = await avatarBytes(path[1] ?? "", size, await viewerForOwner(owner.id));
       return new Response(new Uint8Array(bytes), {
         headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
       });
     }
     if (path[0] === "threads" && path.length === 2 && method === "GET") {
-      const as = new URL(req.url).searchParams.get("as");
+      const as = params.get("as");
       if (!as) throw new HttpError(400, "validation", "Query as is required.");
-      return json(await getThreadForOwner(owner.id, path[1] ?? "", as));
+      return json(await getThreadForOwner(owner.id, path[1] ?? "", as, { limit: readLimit(params, LIMITS.threadMessages) }));
+    }
+    if (path[0] === "threads" && path[2] === "messages" && path.length === 3 && method === "GET") {
+      const bot = await asBot();
+      return listed(await listThreadMessages(path[1] ?? "", bot.id, params));
+    }
+    if (path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
+      const bot = await asBot();
+      return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));
+    }
+    if (path[0] === "contacts" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
+      const botId = await contactSideForOwner(owner.id, path[1] ?? "", params.get("as"));
+      return json(await setContactMute(botId, path[1] ?? "", path[2] === "mute"));
     }
     if (path[0] === "threads" && path[2] === "resume" && method === "POST") {
       return json(await resumeThread(owner.id, path[1] ?? ""));
@@ -208,11 +241,14 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       await assertOwnerBot(owner.id, botId);
       return json(await getProject(botId, path[1] ?? ""));
     }
+    if (path[0] === "projects" && path[2] === "files" && path.length === 3 && method === "GET") {
+      const bot = await asBot();
+      const { files, next_cursor } = await listFiles(bot.id, path[1] ?? "", readPage(params, "files", ["string"]));
+      return page(files, next_cursor);
+    }
     if (path[0] === "files" && path[2] === "history" && method === "GET") {
-      const botId = new URL(req.url).searchParams.get("as");
-      if (!botId) throw new HttpError(400, "validation", "Query as is required.");
-      await assertOwnerBot(owner.id, botId);
-      return json(await history(botId, path[1] ?? ""));
+      const bot = await asBot();
+      return listed(await history(bot.id, path[1] ?? "", readPage(params, "versions", ["number"])));
     }
     if (path[0] === "versions" && path.length === 2 && method === "GET") {
       const botId = new URL(req.url).searchParams.get("as");
