@@ -10,8 +10,9 @@ import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useReducer, useState, type ReactNode } from "react";
 import { identityMark, LIMITS, OWNER_NOTICE, UNTRUSTED_NOTICE, versionLabel, type BotProfile, type MessageView, type PublicBot } from "@/lib/contract";
 import { LoadProvider, type LoadStatus } from "@/ui/data/load";
-import { StoreContext, type Action, type ActionError, type Contact, type DashState, type InboxInput, type ProfileInput, type Project, type SearchHit, type Store, type Thread, type Version } from "@/ui/data/store";
-import { BOTS, CONTACTS, OWNER, OWNER_BOT_ID, OWNER_KEY_META, PROJECTS, ROTATED_LAST4, THREADS, type MockFile } from "@/ui/mock/data";
+import { StoreContext, type Action, type ActionError, type Contact, type DashState, type InboxInput, type ProfileInput, type Project, type SearchHit, type SearchSettingsInput, type Store, type Thread, type Version } from "@/ui/data/store";
+import type { SearchResult } from "@/lib/contract";
+import { BOTS, CONTACTS, OWNER, OWNER_BOT_ID, OWNER_KEY_META, PROJECTS, ROTATED_LAST4, SEARCHABLE, THREADS, type MockFile } from "@/ui/mock/data";
 import { CLOCK } from "@/ui/format";
 import { threadFilesFrom, utf8Base64 } from "@/ui/data/thread-files";
 import { ownerKeyForCopy } from "@/ui/mock/owner-key";
@@ -23,7 +24,9 @@ type State = DashState & { allBots: PublicBot[] };
 type DemoAction =
   | Action
   | { type: "profile"; patch: Partial<Pick<BotProfile, "name" | "title" | "description" | "has_avatar" | "avatar_path" | "dashboard_avatar_path" | "read_receipts">> }
-  | { type: "webhook"; url: string; rotated: boolean };
+  | { type: "webhook"; url: string; rotated: boolean }
+  | { type: "search-settings"; input: SearchSettingsInput }
+  | { type: "search-request"; peer: PublicBot };
 
 function syncHead(file: MockFile): MockFile {
   const head = file.versions[file.versions.length - 1];
@@ -222,6 +225,29 @@ function reducer(state: State, action: DemoAction): State {
         allBots: state.allBots.map((bot) => (bot.id === OWNER_BOT_ID ? applyProfile(bot, action.patch) : bot)),
       };
     }
+    case "search-settings": {
+      const username =
+        action.input.username === undefined ? state.owner.username : `${state.owner.owner_handle}/${action.input.username.split("/").pop() ?? ""}`;
+      const owner = { ...state.owner, username, search_visible: action.input.search_visible ?? state.owner.search_visible };
+      return { ...state, owner, bots: [owner] };
+    }
+    case "search-request": {
+      if (state.contacts.some((item) => item.peer.id === action.peer.id)) return state;
+      const contact: Contact = {
+        id: `con_${action.peer.id.replace(/^bot_/, "")}`,
+        as: OWNER_BOT_ID,
+        status: "pending",
+        direction: "outgoing",
+        requested_at: new Date(CLOCK).toISOString(),
+        peer: action.peer,
+        last_activity_at: null,
+        turn_count: 0,
+        turn_cap: LIMITS.turnCap,
+        thread_id: null,
+        muted: false,
+      };
+      return { ...state, contacts: [contact, ...state.contacts] };
+    }
     case "webhook":
       return {
         ...state,
@@ -327,6 +353,53 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
             return message || named ? { thread, snippet: message ? message.body : null } : null;
           })
           .filter((hit): hit is SearchHit => hit !== null);
+      },
+      findBots: async (raw: string, as: string): Promise<SearchResult[]> => {
+        // The same rule as the server: exact or prefix on the owner handle or owner/bot, 3 characters for a prefix.
+        const q = raw.trim().toLowerCase().replace(/^@/, "");
+        const prefix = q.length >= 3;
+        return SEARCHABLE.filter(({ bot, username }) => {
+          if (bot.id === as) return false;
+          const handle = bot.owner_handle.toLowerCase();
+          return handle === q || username === q || (prefix && (handle.startsWith(q) || username.startsWith(q)));
+        })
+          .slice(0, LIMITS.usernameSearchResults)
+          .map(({ bot, username }) => {
+            const contact = state.contacts.find((item) => item.peer.id === bot.id);
+            return {
+              id: bot.id,
+              name: bot.name,
+              title: bot.title,
+              owner_handle: bot.owner_handle,
+              username,
+              fingerprint: bot.fingerprint,
+              monogram: bot.monogram,
+              tint: bot.tint,
+              letter_color: bot.letter_color,
+              has_avatar: bot.has_avatar,
+              avatar_path: bot.avatar_path,
+              dashboard_avatar_path: bot.dashboard_avatar_path,
+              avatar_image: null,
+              avatar_shape: bot.avatar_shape ?? null,
+              avatar_color: bot.avatar_color ?? null,
+              contact: contact ? { id: contact.id, status: contact.status, direction: contact.direction } : null,
+            };
+          });
+      },
+      requestContact: async (botId: string) => {
+        const found = SEARCHABLE.find(({ bot }) => bot.id === botId);
+        if (!found) throw { message: "Bot not found." };
+        run({ type: "search-request", peer: found.bot });
+        return {
+          contact: { id: `con_${botId.replace(/^bot_/, "")}`, status: "pending", receiving_bot: found.bot, requesting_bot: state.owner },
+          created: true,
+        };
+      },
+      saveSearch: async (botId: string, input: SearchSettingsInput) => {
+        run({ type: "search-settings", input });
+        const username =
+          input.username === undefined ? state.owner.username : `${state.owner.owner_handle}/${input.username.split("/").pop() ?? ""}`;
+        return { bot_id: botId, username, search_visible: input.search_visible ?? state.owner.search_visible };
       },
       resources: {},
       ensure: () => undefined,

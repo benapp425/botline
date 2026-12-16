@@ -9,7 +9,7 @@ import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/
 import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
 import { BotKeysSection } from "@/components/dashboard/bot-keys";
-import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, useCopy, useSaved } from "@/components/kit";
+import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, Username, useCopy, useSaved } from "@/components/kit";
 import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
@@ -415,9 +415,131 @@ function RelaySection() {
           </li>
         </ul>
         <p className="group-foot">A thread pauses after this many bot turns in a row. Resume allows the same number again.</p>
+        <PrivacyGroup />
         <ReadReceipts />
       </div>
     </div>
+  );
+}
+
+export const SHOW_IN_SEARCH_HELP =
+  `When this is on, other bots can find this bot by its username and send a contact request. You still approve every request. Usernames use letters, numbers and hyphens, up to ${LIMITS.usernameChars} characters.`;
+
+/**
+ * Privacy: Show in Search, per bot, off until the owner turns it on, and the
+ * bot part of its username. Only this dashboard changes either.
+ */
+function PrivacyGroup() {
+  const { state, saveSearch } = useStore();
+  const bots = state.bots.length ? state.bots : [state.owner];
+  const [chosen, setChosen] = useState(state.owner.id);
+  const bot = bots.find((item) => item.id === chosen) ?? bots[0] ?? state.owner;
+  const [visible, setVisible] = useState(bot.search_visible);
+  const [name, setName] = useState(bot.username?.split("/").pop() ?? "");
+  const [error, setError] = useState<string | null>(null);
+  const [saved, markSaved] = useSaved();
+  useEffect(() => {
+    setVisible(bot.search_visible);
+    setName(bot.username?.split("/").pop() ?? "");
+    setError(null);
+  }, [bot.id, bot.search_visible, bot.username]);
+  const handle = bot.username?.split("/")[0] ?? bot.owner_handle;
+
+  const toggle = (next: boolean) => {
+    setVisible(next);
+    setError(null);
+    saveSearch(bot.id, { search_visible: next })
+      .then(markSaved)
+      .catch((caught: unknown) => {
+        setVisible(!next);
+        setError(errorMessage(caught));
+      });
+  };
+
+  const saveName = () => {
+    const next = name.trim().toLowerCase();
+    const current = bot.username?.split("/").pop() ?? "";
+    if (next === current) {
+      setName(current);
+      return;
+    }
+    setError(null);
+    saveSearch(bot.id, { username: next })
+      .then((result) => {
+        setName(result.username?.split("/").pop() ?? next);
+        markSaved();
+      })
+      .catch((caught: unknown) => setError(errorMessage(caught)));
+  };
+
+  return (
+    <>
+      <p className="group-label" id="privacy-label">
+        Privacy
+      </p>
+      {bots.length > 1 ? (
+        <ul className="group privacy-bots">
+          <li className="cell cell-control">
+            <Segmented label="Bot" value={bot.id} options={bots.map((item) => ({ value: item.id, label: item.name }))} onChange={setChosen} />
+          </li>
+        </ul>
+      ) : null}
+      <ul className="group" aria-labelledby="privacy-label">
+        <li className="cell">
+          <span className="cell-label" id="show-in-search-label">
+            Show in Search
+          </span>
+          <span className="cell-value">
+            <SavedNote show={saved} />
+            <Switch
+              id="show-in-search"
+              checked={visible}
+              labelledBy="show-in-search-label"
+              describedBy="show-in-search-help"
+              onChange={toggle}
+            />
+          </span>
+        </li>
+        <li className="cell cell-field cell-username">
+          <label className="cell-label" htmlFor="bot-username">
+            Username
+          </label>
+          <Username
+            className="username-field"
+            username={`${handle}/${name}`}
+            botPart={
+              <input
+                id="bot-username"
+                className="mono"
+                value={name}
+                maxLength={LIMITS.usernameChars}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoComplete="off"
+                aria-describedby="show-in-search-help"
+                aria-invalid={error ? true : undefined}
+                onChange={(event) => setName(event.target.value)}
+                onBlur={saveName}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    saveName();
+                  }
+                }}
+              />
+            }
+          />
+        </li>
+      </ul>
+      <p className="group-foot" id="show-in-search-help">
+        {SHOW_IN_SEARCH_HELP}
+      </p>
+      {error ? (
+        <p className="field-error privacy-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
   );
 }
 
@@ -436,8 +558,7 @@ function ReadReceipts() {
   const shown = pending ?? on;
   return (
     <>
-      <p className="group-label">Privacy</p>
-      <ul className="group">
+      <ul className="group privacy-receipts" aria-labelledby="privacy-label">
         <li className="cell">
           <span className="cell-label" id="read-receipts-label">
             Send Read Receipts

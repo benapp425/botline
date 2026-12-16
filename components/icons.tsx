@@ -32,7 +32,8 @@ export type IconName =
   | "minus"
   | "plus"
   | "pause"
-  | "warning";
+  | "warning"
+  | "search";
 
 const PATHS: Record<IconName, string> = {
   threads: "M4.5 6.5a2 2 0 0 1 2-2h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H11l-4.5 3.5V16.5h0a2 2 0 0 1-2-2z",
@@ -68,6 +69,8 @@ const PATHS: Record<IconName, string> = {
   plus: "M12 6v12M6 12h12",
   pause: "M9.5 6.5v11M14.5 6.5v11",
   warning: "M12 4 3.5 19h17zM12 10v4M12 16.8h.01",
+  // A magnifier: a lens and a short handle, for search fields.
+  search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13zM15.3 15.3 20 20",
 };
 
 export function Icon({ name, size = 20, ...rest }: { name: IconName; size?: number } & SVGProps<SVGSVGElement>) {

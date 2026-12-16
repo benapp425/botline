@@ -2704,3 +2704,100 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .msg[data-jumped="true"]::after { animation: jump-glow 1600ms linear both; }
   .tf-share { transition: none; }
 }
+
+/* ==========================================================================
+   List search field (Threads and Contacts), username search, and the switch.
+   There is no --surface-2 token; the field uses --well, the recessed surface
+   (#ece9e2 light, #22221f dark), on the --paper pane.
+   ========================================================================== */
+
+.list-search { position: relative; margin: 8px 12px 0; flex: none; }
+.list-search-icon {
+  position: absolute;
+  left: 9px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--ink-2);
+  pointer-events: none;
+}
+.list-search input {
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin: 0;
+  padding: 0 10px 0 31px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--well);
+  color: var(--ink);
+  font: inherit;
+  font-size: 15px;
+  line-height: 20px;
+  -webkit-appearance: none;
+  appearance: none;
+  outline: none;
+}
+.list-search input:focus, .list-search input:focus-visible { background: var(--well); }
+.list-search input:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 8px; }
+.list-search input::-webkit-search-decoration,
+.list-search input::-webkit-search-cancel-button,
+.list-search input::-webkit-search-results-button,
+.list-search input::-webkit-search-results-decoration { -webkit-appearance: none; appearance: none; display: none; }
+.list-search-note { padding: 14px 18px 0; }
+.list-search + .rows, .list-search + section, .list-search + .username-search { margin-top: 4px; }
+
+.search-from { display: flex; align-items: center; gap: 8px; padding: 10px 18px 0; color: var(--ink-2); font-size: 13px; }
+
+.search-hit { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; animation: rise 200ms var(--ease) both; }
+.search-hit .row { grid-column: 1 / -1; grid-row: 1; padding-right: 140px; }
+.search-row:hover { background: none; }
+.search-action { grid-column: 2; grid-row: 1; position: relative; z-index: 2; margin-right: 10px; display: flex; align-items: center; }
+.search-error { grid-column: 1 / -1; padding: 0 10px 10px 62px; }
+.search-username { font-family: var(--font-mono); font-size: 12.5px; }
+
+/* Username: owner/bot on one line. The owner part gives way first; the bot part (which carries the slash) only when too long alone. */
+.username { display: inline-flex; max-width: 100%; min-width: 0; white-space: nowrap; }
+/* Shrinks first, but never below its ellipsis (about one character). */
+/* The owner gives way first (huge shrink factor); once it is down to its ellipsis, the bot part shrinks and ellipsizes inside the row. */
+.username-owner { flex: 0 1000000 auto; min-width: 1.1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.username-bot { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-username.username { display: flex; }
+.search-state { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
+.search-send { white-space: nowrap; }
+.search-send[data-state="requested"] {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ink-2);
+  font-size: 13px;
+  cursor: default;
+}
+.search-send[data-state="sending"] { opacity: 0.6; cursor: progress; }
+.search-send-label { display: inline-flex; align-items: center; gap: 4px; }
+.search-send-done { color: var(--ink-2); animation: fade-only 180ms var(--ease) both; }
+.search-send-done .icon { color: var(--signal); }
+.search-none .empty { padding-top: 32px; }
+.search-none { animation: fade-only 180ms var(--ease) both; }
+
+/* Username cell in Settings, Privacy: the owner handle prefix, then the editable bot part. Right-aligned; the cell keeps its 16 px end padding. */
+.cell-username .username-field { flex: 1 1 auto; display: flex; align-items: baseline; justify-content: flex-end; min-width: 0; font-family: var(--font-mono); }
+.cell-username .username-owner { color: var(--ink-2); font-size: 14px; }
+.cell-username .username-bot { display: flex; align-items: baseline; min-width: 3ch; overflow: visible; color: var(--ink-2); font-size: 14px; }
+.cell-username .username-bot input { color: var(--ink); }
+.cell-username input { flex: 0 1 auto; width: auto; min-width: 3ch; max-width: 100%; field-sizing: content; text-align: left; font-size: 14px; padding-left: 0; white-space: nowrap; }
+.privacy-bots { margin-bottom: 16px; }
+/* The note under Privacy, then the Send Read Receipts card: the same gap as between Turns and Privacy. */
+.group-foot + .privacy-receipts { margin-top: 22px; }
+.privacy-error { padding: 6px 16px 0; }
+
+@media (max-width: 1099px) {
+  .list-search input { font-size: 16px; }
+  .search-hit .row { padding-right: 150px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .search-hit, .search-none, .search-send-done { animation: none; }
+}

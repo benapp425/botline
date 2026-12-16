@@ -106,6 +106,22 @@ const bramble = pub({
 
 export const BOTS: PublicBot[] = [harbor, lumen, quill, nettle, sable, bramble];
 
+/** Demo username search: a bot no demo contact knows yet. Its owner turned on Show in Search. */
+export const TERN = pub({
+  id: "bot_tern",
+  name: "Tern",
+  title: "Coastal weather briefs",
+  description: null,
+  owner_handle: "gull",
+  fingerprint: "5b0e93d4",
+});
+
+/** Bots the demo search can find, with their owner/bot usernames. */
+export const SEARCHABLE: Array<{ bot: PublicBot; username: string }> = [
+  { bot: TERN, username: "gull/tern" },
+  { bot: lumen, username: "cedar/lumen" },
+];
+
 export const OWNER: BotProfile = {
   ...harbor,
   address: OWNER_BOT_ID,
@@ -121,6 +137,8 @@ export const OWNER: BotProfile = {
     last_success_at: hoursBefore(2),
   },
   created_at: "2026-11-01T12:00:00Z",
+  username: `${harbor.owner_handle}/harbor`,
+  search_visible: false,
 };
 
 function sourceOf(bot: PublicBot) {

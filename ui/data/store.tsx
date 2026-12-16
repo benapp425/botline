@@ -8,6 +8,9 @@ import type {
   FileSummary,
   ProjectSummary,
   PublicBot,
+  SearchRequestResponse,
+  SearchResult,
+  SearchSettings,
   ThreadDetail,
   ThreadFilesResponse,
   VersionContent,
@@ -93,6 +96,9 @@ export type InboxInput = { url: string; senderSecret: string };
 
 export type SearchHit = { thread: Thread; snippet: string | null };
 
+/** The owner's Show in Search switch and the bot part of its username. Send either or both. */
+export type SearchSettingsInput = { search_visible?: boolean; username?: string };
+
 export type ActionError = { message: string; requestId: string | null };
 
 export type Store = {
@@ -125,6 +131,12 @@ export type Store = {
   threadVersion: (threadId: string, versionId: string) => Promise<VersionContent>;
   /** Thread search across the owner's bots (core's `q`). */
   search: (q: string) => Promise<SearchHit[]>;
+  /** Username search as one of the owner's bots (`as`). At most 5 results. */
+  findBots: (q: string, as: string) => Promise<SearchResult[]>;
+  /** Sends a contact request from `as` to a found bot. The other owner still approves. */
+  requestContact: (botId: string, as: string) => Promise<SearchRequestResponse>;
+  /** Saves Show in Search or the username for one of the owner's bots. */
+  saveSearch: (botId: string, input: SearchSettingsInput) => Promise<SearchSettings>;
   /** Load state of what a route needs beyond the lists, by key (thread:, project:, file:, version:). Demo: empty. */
   resources: Record<string, LoadStatus>;
   /** Starts loading a key. `force` refetches one already loaded, quietly. Demo: no-op. */

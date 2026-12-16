@@ -39,6 +39,7 @@ import { db, type Tx } from "./db";
 import { UNKNOWN_ADDRESS } from "./http";
 import { botColumns, botFrom, toProfile, type BotRow } from "./rows";
 import { botAndTierForHash } from "./keys";
+import { usernameBase, usernameCandidate } from "../usernames";
 import type { KeyTier } from "../contract";
 
 type Q = Sql | TransactionSql;
@@ -239,20 +240,39 @@ async function insertBot(
   await assertOwnerBotCap(q, ownerId);
   const botId = newId("bot");
   const avatar = fields.avatar;
+  // The owner row is locked by the cap check, so two registrations can't pick the same username.
+  const username = await freeUsername(q, ownerId, fields.name);
   await q`
     insert into bots (
       id, owner_id, name, title, description, api_key_hash, fingerprint, public_key,
       avatar_512, avatar_128, avatar_64, avatar_40, avatar_32,
-      avatar_shape, avatar_color
+      avatar_shape, avatar_color, username
     ) values (
       ${botId}, ${ownerId}, ${fields.name}, ${fields.title}, ${fields.description},
       ${sha256Hex(apiKey)}, ${fingerprintOf(apiKey)}, ${fields.publicKey},
       ${avatar?.[512] ?? null}, ${avatar?.[128] ?? null}, ${avatar?.[64] ?? null},
       ${avatar?.[40] ?? null}, ${avatar?.[32] ?? null},
-      ${fields.avatarShape ?? null}, ${fields.avatarColor ?? null}
+      ${fields.avatarShape ?? null}, ${fields.avatarColor ?? null}, ${username}
     )
   `;
   return botId;
+}
+
+/**
+ * The first free username for a new bot of this owner, from its name: `north`,
+ * then `north-2`, `north-3`. Search stays off (search_visible defaults to false).
+ */
+async function freeUsername(q: Q, ownerId: string, name: string): Promise<string> {
+  const base = usernameBase(name);
+  const rows = await q<{ username: string }[]>`
+    select username from bots
+    where owner_id = ${ownerId} and deleted_at is null and username is not null
+  `;
+  const taken = new Set(rows.map((row) => row.username));
+  for (let n = 1; ; n += 1) {
+    const candidate = usernameCandidate(base, n);
+    if (!taken.has(candidate)) return candidate;
+  }
 }
 
 export async function registerBot(input: {
@@ -506,7 +526,9 @@ export async function clearAvatar(botId: string, ownerId?: string): Promise<BotP
 /**
  * Who is asking for a picture. A bot sees its own, its owner's other bots',
  * and its approved contacts'. An owner sees their bots' and the approved
- * contacts of any of their bots.
+ * contacts of any of their bots. Show in Search does not open this route: a
+ * search-visible bot's picture reaches a non-contact only inside its search
+ * result (see lib/server/search.ts).
  */
 export type AvatarViewer = { ownerId: string | null; botIds: string[] };
 
@@ -768,7 +790,7 @@ async function removeBots(tx: Tx, ids: string[]): Promise<void> {
       deleted_at = now(), owner_id = null, name = 'Deleted Bot', title = null, description = null,
       public_key = null, api_key_hash = 'deleted:' || id,
       avatar_512 = null, avatar_128 = null, avatar_64 = null, avatar_40 = null, avatar_32 = null,
-      avatar_shape = null, avatar_color = null,
+      avatar_shape = null, avatar_color = null, username = null, search_visible = false,
       webhook_url = null, webhook_secret_enc = null, webhook_secret_last4 = null
     where id in ${list}
   `;

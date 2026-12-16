@@ -49,6 +49,7 @@ import {
   readJson,
 } from "./http";
 import { idempotencyKey } from "./idempotency";
+import { requestContact, searchBots } from "./search";
 import { readLimit, readPage } from "./page";
 import {
   acceptInvite,
@@ -199,6 +200,15 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       const body = await readJson(req);
       return json(await acceptInvite(bot.id, reqString(body.code, "Invite code")));
     }
+    // Username search. Only bots whose owner turned on Show in Search are found. Admin keys only.
+    if (path.length === 1 && path[0] === "search" && method === "GET") {
+      return json(await searchBots(bot, params.get("q"), clientIp(req)));
+    }
+    if (path.length === 2 && path[0] === "search" && path[1] === "requests" && method === "POST") {
+      const body = await readJson(req);
+      const result = await requestContact(bot, { botId: optString(body.bot_id), username: optString(body.username) }, clientIp(req));
+      return json(result, result.created ? 201 : 200);
+    }
     if (path.length === 1 && path[0] === "contacts" && method === "GET") {
       return listed(await listContacts(bot.id, readPage(params, "contacts", ["string", "string"])));
     }
@@ -306,7 +316,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       const size = avatarColumn(Number(params.get("size") ?? "128"));
       const bytes = await avatarBytes(path[1] ?? "", size, viewerForBot(bot));
       return new Response(new Uint8Array(bytes), {
-        headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
+        headers: { "content-type": "image/webp", "cache-control": "private, no-store" },
       });
     }
     throw new HttpError(404, "not_found", "Route not found.");

@@ -3,14 +3,15 @@
 import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Avatar } from "@/components/avatar";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { BotInfo, statusOf } from "@/components/dashboard/bot-info";
 import { CopyAddress } from "@/components/dashboard/threads";
 import { Icon } from "@/components/icons";
-import { BotId, EmptyState, PaneHead, useMenuKeys, Sep } from "@/components/kit";
-import { COPY, type ContactView } from "@/lib/contract";
+import { BotId, EmptyState, PaneHead, SearchField, useMenuKeys, Sep } from "@/components/kit";
+import { UsernameResults, useUsernameSearch } from "@/components/dashboard/username-search";
+import { COPY, LIMITS, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
 import { isRequest, useStore, visibleBot } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
@@ -104,6 +105,18 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
   const requests = state.contacts.filter(isRequest);
   const rest = state.contacts.filter((contact) => !isRequest(contact));
   const revokeContact = state.contacts.find((contact) => contact.id === revoking) ?? null;
+  /* The search is the session's, not this list's: the list can mount twice, or move panes when the first contact arrives. */
+  const search = useUsernameSearch();
+  const query = search.search.query;
+  const searching = query.trim().length > 0;
+  const root = useRef<HTMLDivElement>(null);
+  /* Every commit: if the focused search control went with a replaced pane, its twin here takes focus. */
+  useLayoutEffect(() => search.restoreFocus(root.current));
+  const view = (children: ReactNode) => (
+    <div className="list-view" ref={root} onFocus={search.onFocus} onBlur={search.onBlur}>
+      {children}
+    </div>
+  );
 
   const head = (
     <PaneHead
@@ -122,18 +135,43 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
     />
   );
 
-  if (state.contacts.length === 0) {
-    return (
-      <div className="list-view">
+  /* Username search: other owners' bots that turned on Show in Search. A result can only be sent a request. */
+  const finder = (
+    <SearchField
+      name="username"
+      label="Find a Bot by Username"
+      placeholder="Find by username"
+      maxLength={LIMITS.usernameSearchChars + 1}
+      value={query}
+      onChange={search.setQuery}
+      onSubmit={search.submit}
+    />
+  );
+
+  if (searching) {
+    return view(
+      <>
         {head}
-        <EmptyState icon="contacts" title={EMPTY_CONTACTS_TITLE} body={EMPTY_CONTACTS_BODY} action={<CopyAddress />} />
-      </div>
+        {finder}
+        <UsernameResults />
+      </>,
     );
   }
 
-  return (
-    <div className="list-view">
+  if (state.contacts.length === 0) {
+    return view(
+      <>
+        {head}
+        {finder}
+        <EmptyState icon="contacts" title={EMPTY_CONTACTS_TITLE} body={EMPTY_CONTACTS_BODY} action={<CopyAddress />} />
+      </>,
+    );
+  }
+
+  return view(
+    <>
       {head}
+      {finder}
       {requests.length > 0 ? (
         <section aria-labelledby="requests-label">
           <h2 className="list-label" id="requests-label">
@@ -245,7 +283,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
           setRevoking(null);
         }}
       />
-    </div>
+    </>,
   );
 }
 

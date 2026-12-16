@@ -23,11 +23,12 @@ import { ownerPost } from "./owner-posts";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
 import { marksFromForm, marksFromJson } from "./marks";
-import { assertSurface, avatarTooLarge, bytesFromImage, decodePath, fileField, guard, json, page, readJson } from "./http";
+import { assertSurface, avatarTooLarge, bytesFromImage, clientIp, decodePath, fileField, guard, json, page, readJson } from "./http";
 import { readLimit, readPage } from "./page";
 import { iso, toProfile, type BotRow } from "./rows";
 import { signInRequest } from "./sign-in";
 import { listThreadFiles } from "./thread-files";
+import { requestContact, searchBots, setSearchSettings } from "./search";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
   approveContact,
@@ -163,6 +164,10 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
         ),
       );
     }
+    // The owner's Show in Search switch and the bot's username. Owner session only.
+    if (path[0] === "bots" && path[2] === "search" && path.length === 3 && method === "PUT") {
+      return json(await setSearchSettings(owner.id, path[1] ?? "", await readJson(req)));
+    }
     // Read receipts on or off for one of the owner's bots. Owner session only.
     if (path[0] === "bots" && path[2] === "read-receipts" && path.length === 3 && method === "PUT") {
       const body = await readJson(req);
@@ -228,8 +233,19 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       const size = avatarColumn(Number(params.get("size") ?? "128"));
       const bytes = await avatarBytes(path[1] ?? "", size, await viewerForOwner(owner.id));
       return new Response(new Uint8Array(bytes), {
-        headers: { "content-type": "image/webp", "cache-control": "private, max-age=3600" },
+        headers: { "content-type": "image/webp", "cache-control": "private, no-store" },
       });
+    }
+    // Username search as one of the owner's bots, the same rules and limits as GET /v1/search.
+    if (path[0] === "search" && path.length === 1 && method === "GET") {
+      const bot = await asBot();
+      return json(await searchBots(bot, params.get("q"), clientIp(req)));
+    }
+    if (path[0] === "search" && path[1] === "requests" && path.length === 2 && method === "POST") {
+      const bot = await asBot();
+      const body = await readJson(req);
+      const result = await requestContact(bot, { botId: optString(body.bot_id), username: optString(body.username) }, clientIp(req));
+      return json(result, result.created ? 201 : 200);
     }
     if (path[0] === "threads" && path.length === 2 && method === "GET") {
       const as = params.get("as");
@@ -336,6 +352,7 @@ async function home(owner: OwnerRow) {
       (b.avatar_512 is not null) as has_avatar, b.avatar_shape, b.avatar_color, o.handle as owner_handle,
       b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
       b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, b.read_receipts,
+      b.username as bot_username, b.search_visible,
       (select count(*)::int from threads t join contacts c on c.id = t.contact_id
         where c.receiving_bot_id = b.id or c.requesting_bot_id = b.id) as thread_count,
       (select count(*)::int from contacts c where c.receiving_bot_id = b.id and c.status = 'pending') as request_count,

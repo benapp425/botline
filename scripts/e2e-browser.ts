@@ -18,6 +18,7 @@ import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const run = randomBytes(3).toString("hex");
+const PRIVACY_NOTE = "When this is on, other bots can find this bot by its username and send a contact request. You still approve every request. Usernames use letters, numbers and hyphens, up to 30 characters.";
 const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(base).hostname);
 /** Public HTTPS inbox used instead of the local receiver when BASE_URL is not local. Reserved by RFC 2606, so no push can land anywhere real. */
 const REMOTE_INBOX = "https://inbox.example.invalid/hook";
@@ -357,6 +358,569 @@ function checkSideFrames(where: string, frames: SideFrame[], width: number, opts
   assert(shown.some((frame) => frame.inner > 0.05 && frame.inner < 0.95), `the content never fades at ${info}`);
   const moved = shown.some((frame) => frame.innerX > 1 && frame.innerX <= 24);
   assert(opts.slide ? moved && shown.every((frame) => frame.innerX <= 24) : shown.every((frame) => frame.innerX === 0), `the content's slide at ${info}`);
+}
+
+type FieldGeometry = {
+  height: number;
+  radius: string;
+  bg: string;
+  well: string;
+  signal: string;
+  border: string;
+  borderWidth: string;
+  placeholder: string;
+  left: number;
+  right: number;
+  gap: number;
+  iconInside: boolean;
+  appearance: string;
+  outline: string;
+  outlineOffset: string;
+  outlineColor: string;
+};
+
+/** The list search field's box, measured against its pane and the pane header. */
+async function fieldGeometry(page: Page, selector: string): Promise<FieldGeometry> {
+  return page.evaluate((sel) => {
+    // An empty section mounts its list twice at 1280 (the list pane is hidden); measure the one on screen.
+    const input = Array.from(document.querySelectorAll<HTMLInputElement>(sel)).find((el) => el.getClientRects().length > 0) as HTMLInputElement;
+    const wrap = input.closest(".list-search") as HTMLElement;
+    const pane = input.closest(".list-view") as HTMLElement;
+    const head = pane.querySelector(".pane-head") as HTMLElement;
+    const icon = wrap.querySelector("svg") as SVGElement;
+    const style = getComputedStyle(input);
+    const box = input.getBoundingClientRect();
+    const paneBox = pane.getBoundingClientRect();
+    const headBox = head.getBoundingClientRect();
+    const iconBox = icon.getBoundingClientRect();
+    const probe = document.createElement("div");
+    document.body.appendChild(probe);
+    probe.style.background = "var(--well)";
+    const well = getComputedStyle(probe).backgroundColor;
+    probe.style.background = "var(--signal)";
+    const signal = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      height: box.height,
+      radius: style.borderTopLeftRadius,
+      bg: style.backgroundColor,
+      well,
+      signal,
+      border: `${style.borderTopWidth} ${style.borderTopStyle}`,
+      borderWidth: style.borderTopWidth,
+      placeholder: input.placeholder,
+      left: Math.round(box.left - paneBox.left),
+      right: Math.round(paneBox.right - box.right),
+      gap: Math.round(box.top - headBox.bottom),
+      iconInside: iconBox.left >= box.left && iconBox.right <= box.left + 32 && iconBox.top >= box.top && iconBox.bottom <= box.bottom,
+      appearance: style.appearance,
+      outline: `${style.outlineWidth} ${style.outlineStyle}`,
+      outlineOffset: style.outlineOffset,
+      outlineColor: style.outlineColor,
+    };
+  }, selector);
+}
+
+async function checkSearchField(page: Page, selector: string, where: string) {
+  await page.locator(`${selector}:visible`).waitFor({ timeout: NAV_TIMEOUT });
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const rest = await fieldGeometry(page, selector);
+  assert(rest.height === 32, `${where}: search field is ${rest.height} px tall`);
+  assert(rest.radius === "8px", `${where}: radius ${rest.radius}`);
+  assert(rest.bg === rest.well, `${where}: background ${rest.bg}, expected --well ${rest.well}`);
+  assert(rest.borderWidth === "0px", `${where}: border ${rest.border}, expected no border at rest`);
+  if (selector.includes("username")) assert(rest.placeholder === "Find by username", `${where}: placeholder "${rest.placeholder}"`);
+  assert(rest.left === 12 && rest.right === 12, `${where}: inset ${rest.left}/${rest.right}`);
+  assert(rest.gap === 8, `${where}: ${rest.gap} px below the header`);
+  assert(rest.iconInside, `${where}: the magnifier is not inside the field on the left`);
+  assert(rest.appearance === "none", `${where}: appearance ${rest.appearance}`);
+  assert(!rest.outline.includes("solid"), `${where}: a ring without focus`);
+  await page.locator(`${selector}:visible`).focus();
+  const focused = await fieldGeometry(page, selector);
+  assert(focused.outline === "2px solid" && focused.outlineOffset === "2px", `${where}: focus ring ${focused.outline} ${focused.outlineOffset}`);
+  assert(focused.outlineColor === focused.signal, `${where}: ring colour ${focused.outlineColor}, signal ${focused.signal}`);
+  assert(focused.radius === "8px", `${where}: radius changes on focus to ${focused.radius}`);
+  assert(focused.bg === focused.well, `${where}: focus changes the fill to ${focused.bg}`);
+  assert(focused.borderWidth === "0px", `${where}: focus adds a border ${focused.border}`);
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+
+type SwitchLook = { w: number; h: number; bg: string; shadow: string; outline: string; knobShadow: string; knobBg: string; checked: string | null; duration: string; knob: string; signal: string };
+
+async function switchLook(page: Page): Promise<SwitchLook> {
+  return page.evaluate(() => {
+    const el = document.querySelector("#show-in-search") as HTMLElement;
+    const knob = el.querySelector(".switch-knob") as HTMLElement;
+    const style = getComputedStyle(el);
+    const knobStyle = getComputedStyle(knob);
+    const box = el.getBoundingClientRect();
+    const probe = document.createElement("div");
+    document.body.appendChild(probe);
+    probe.style.background = "var(--signal)";
+    const signal = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {
+      w: box.width,
+      h: box.height,
+      bg: style.backgroundColor,
+      shadow: style.boxShadow,
+      outline: `${style.outlineWidth} ${style.outlineStyle}`,
+      knobShadow: knobStyle.boxShadow,
+      knobBg: knobStyle.backgroundColor,
+      checked: el.getAttribute("aria-checked"),
+      duration: style.transitionDuration,
+      knob: `${knobStyle.transitionProperty} ${knobStyle.transitionDuration}`,
+      signal,
+    };
+  });
+}
+
+/**
+ * Counts, from now on, a shown "Searching…" note and result rows added to a
+ * shown pane. Plain JS: tsx would wrap named functions in __name.
+ */
+const SEARCH_WATCH = `(() => {
+  const watch = { searching: 0, rows: 0 };
+  window.__usernameSearchWatch = watch;
+  const isShown = (el) => el.isConnected && !el.closest("[inert], [aria-hidden='true']") && el.getClientRects().length > 0;
+  new MutationObserver((records) => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (!(node instanceof Element)) continue;
+        const notes = [node, ...node.querySelectorAll(".list-search-note")].filter((el) => el.matches(".list-search-note"));
+        if (notes.some((el) => el.textContent.includes("Searching") && isShown(el))) watch.searching += 1;
+        const rows = [node, ...node.querySelectorAll(".search-hit")].filter((el) => el.matches(".search-hit"));
+        watch.rows += rows.filter((el) => isShown(el) && el.getAnimations().some((animation) => animation.playState === "running")).length;
+      }
+    }
+  }).observe(document.body, { subtree: true, childList: true });
+})()`;
+
+/**
+ * Opt-in username search in the dashboard: the Show in Search switch, the
+ * Contacts search field and its results, Send Request, the other owner
+ * approving, the not-found state, the shared list search style at 1280 and
+ * 390, reduced motion, and no middle dots.
+ */
+async function usernameSearchBrowser(browser: Browser, png: Buffer) {
+  const finder = await register("Finder Desk", `bfinder-${run}`, png);
+  const found = await register("Lighthouse", `bfound-${run}`, png);
+  const problems: string[] = [];
+  const watch = (page: Page) => {
+    page.on("pageerror", (error) => problems.push(error.message));
+    page.on("response", (response) => {
+      const url = response.url();
+      if (response.status() >= 400 && url.startsWith(base) && !url.endsWith("/favicon.ico")) problems.push(`${response.status()} ${url}`);
+    });
+  };
+  const signIn = async (page: Page, bot: Bot) => {
+    await page.goto(`${base}/dashboard/sign-in`, { waitUntil: "networkidle" });
+    await page.getByLabel("Owner Key").fill(bot.ownerKey);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
+    await page.locator(".side-owner-name", { hasText: bot.name }).waitFor({ timeout: NAV_TIMEOUT });
+  };
+  const finderContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const foundContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  try {
+    const page = await finderContext.newPage();
+    const owner = await foundContext.newPage();
+    watch(page);
+    watch(owner);
+    await signIn(page, finder);
+    await signIn(owner, found);
+
+    // The finder: the Contacts field, styled like the Threads field.
+    await page.goto(`${base}/dashboard/contacts`, { waitUntil: "networkidle" });
+    await checkSearchField(page, "[data-search=\"username\"]", "Contacts search at 1280");
+    const field = page.getByRole("searchbox", { name: "Find a Bot by Username" });
+    const hiddenQuery = `bfound-${run}/light`;
+    await field.fill(hiddenQuery);
+    await page.getByRole("heading", { name: "No Results" }).waitFor({ timeout: NAV_TIMEOUT });
+    const none = (await page.locator(".search-none:visible").innerText()).toLowerCase();
+    for (const hint of ["hidden", "private", "turned off", "exists", "not visible"]) assert(!none.includes(hint), `the not-found state hints: ${none}`);
+    step("username search: a hidden bot shows the plain not-found state");
+
+    // The owner turns Show in Search on in Settings, Relay, Privacy.
+    await owner.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });
+    const toggle = owner.getByRole("switch", { name: "Show in Search" });
+    await toggle.waitFor({ timeout: NAV_TIMEOUT });
+    await owner.getByText("When this is on, other bots can find this bot by its username and send a contact request. You still approve every request. Usernames use letters, numbers and hyphens, up to 30 characters.", { exact: true }).waitFor();
+    const describedBy = await toggle.getAttribute("aria-describedby");
+    assert(describedBy === "show-in-search-help", `switch help is not linked: ${describedBy}`);
+    const off = await switchLook(owner);
+    assert(off.checked === "false", "Show in Search is on by default");
+    assert(off.w === 51 && off.h === 31, `switch is ${off.w} x ${off.h}`);
+    assert(off.bg === "rgb(233, 233, 234)", `off track ${off.bg}`);
+    assert(off.shadow === "none" && !off.outline.includes("solid"), `off has a ring: ${off.shadow} ${off.outline}`);
+    assert(off.knobShadow === "rgba(0, 0, 0, 0.2) 0px 2px 4px 0px", `knob shadow ${off.knobShadow}`);
+    assert(off.knobBg === "rgb(255, 255, 255)", `knob ${off.knobBg}`);
+    assert(off.duration === "0.2s" && off.knob.includes("transform") && off.knob.includes("0.2s"), `switch motion ${off.duration} ${off.knob}`);
+    const savedTheme = await owner.evaluate(() => document.documentElement.dataset.theme ?? "system");
+    for (const [theme, track] of [["dark", "rgb(57, 57, 61)"], ["light", "rgb(233, 233, 234)"]]) {
+      await owner.evaluate((value) => {
+        document.documentElement.dataset.theme = value;
+      }, theme);
+      // The track eases its colour over 0.2 s, so wait for it to settle before reading it.
+      await owner
+        .waitForFunction((want) => getComputedStyle(document.querySelector("#show-in-search") as HTMLElement).backgroundColor === want, track, { timeout: 3_000 })
+        .catch(() => undefined);
+      const look = await switchLook(owner);
+      assert(look.bg === track && look.shadow === "none", `${theme} off track ${look.bg} ${look.shadow}`);
+    }
+    await owner.evaluate((value) => {
+      document.documentElement.dataset.theme = value;
+    }, savedTheme);
+    await assertNoMiddleDots(owner, "Settings, Relay, with Privacy");
+    // Keyboard: Shift+Tab from the username field lands on the switch with its ring, and Space turns it on.
+    await owner.locator("#bot-username").focus();
+    await owner.keyboard.press("Shift+Tab");
+    const ringed = await switchLook(owner);
+    assert(ringed.outline === "2px solid", `the switch has no keyboard ring: ${ringed.outline}`);
+    const saved = owner.waitForResponse((response) => response.url().includes(`/api/dashboard/bots/${found.id}/search`) && response.request().method() === "PUT");
+    await owner.keyboard.press("Space");
+    assert((await saved).status() === 200, "the switch did not save");
+    // Let the 0.2 s track and knob transitions finish before reading the on colour.
+    await owner
+      .waitForFunction(() => {
+        const el = document.querySelector("#show-in-search") as HTMLElement;
+        const probe = document.createElement("div");
+        document.body.appendChild(probe);
+        probe.style.background = "var(--signal)";
+        const signal = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return getComputedStyle(el).backgroundColor === signal;
+      }, undefined, { timeout: 3_000 })
+      .catch(() => undefined);
+    const on = await switchLook(owner);
+    assert(on.checked === "true" && on.bg === on.signal, `on track ${on.bg}, accent ${on.signal}`);
+    const me = await api("/v1/me", { token: found.apiKey });
+    assert(me.body.search_visible === true, `the switch did not reach the bot: ${me.text}`);
+    await owner.locator(".saved", { hasText: "Saved" }).first().waitFor({ timeout: NAV_TIMEOUT });
+    step("Show in Search: 51 x 31, filled off track light and dark with no ring, accent when on, knob shadow, keyboard ring, Space toggles, saved for the bot");
+
+    // The finder now finds it. Typing is debounced into one request.
+    let searchCalls = 0;
+    page.on("request", (request) => {
+      if (request.url().includes("/api/dashboard/search?")) searchCalls += 1;
+    });
+    await field.fill("");
+    await field.click();
+    await page.keyboard.type(`bfound-${run}/LIGHT`, { delay: 40 });
+    // Contacts is empty, so the list is mounted twice (one hidden); both show the same search.
+    const hit = page.locator(".search-hit:visible", { hasText: "Lighthouse" });
+    await hit.waitFor({ timeout: NAV_TIMEOUT });
+    await page.waitForTimeout(400);
+    assert(searchCalls === 1, `typing sent ${searchCalls} searches`);
+    const rowText = (await hit.textContent()) ?? "";
+    assert(rowText.includes("Browser test desk") && rowText.includes(`bfound-${run}/lighthouse`), `result row: ${rowText}`);
+    const rowAnimation = await hit.evaluate((el) => getComputedStyle(el).animationName);
+    assert(rowAnimation === "rise", `result row animation ${rowAnimation}`);
+    const resultImage = await hit.locator("img").count();
+    assert(resultImage === 1, "the found bot's picture did not load in results");
+    await assertNoMiddleDots(page, "Contacts with username results");
+    // The finder has no contacts yet, so Contacts' list sits in the detail pane (data-empty). The first
+    // request adds a pending contact; the refresh after it moves the list to the list pane. The query,
+    // the results and Requested must come along, focus included, with no Searching… and no rows rising again.
+    const emptyBefore = await page.locator(".shell").getAttribute("data-empty");
+    assert(emptyBefore === "true", `the finder should start with no contacts: data-empty=${emptyBefore}`);
+    assert((await page.locator(".pane.detail .search-hit", { hasText: "Lighthouse" }).count()) === 1, "the results are not in the detail pane before the first request");
+    await page.evaluate(SEARCH_WATCH);
+    const send = page.getByRole("button", { name: "Send Request to Lighthouse" });
+    const requested = page.waitForResponse((response) => response.url().includes("/api/dashboard/search/requests"));
+    await send.click();
+    assert((await requested).status() === 201, "Send Request failed");
+    // The refresh has landed: the shell is no longer empty and the list pane shows, counting the pending request.
+    await page.locator(".shell[data-empty=\"false\"]").waitFor({ timeout: NAV_TIMEOUT });
+    await page.locator(".pane.list .head-count", { hasText: "1" }).waitFor({ timeout: NAV_TIMEOUT });
+    const moved = page.locator(".pane.list");
+    const movedField = moved.getByRole("searchbox", { name: "Find a Bot by Username" });
+    assert((await movedField.inputValue()) === `bfound-${run}/LIGHT`, `the search field lost its text: ${await movedField.inputValue()}`);
+    const movedHit = moved.locator(".search-hit", { hasText: "Lighthouse" });
+    assert((await movedHit.count()) === 1 && (await movedHit.isVisible()), "the result row is gone after the first request");
+    const done = moved.getByRole("button", { name: "Requested Lighthouse" });
+    assert(await done.isVisible(), "the result does not read Requested after the contacts refresh");
+    const focusKept = await page.evaluate(() => {
+      const el = document.activeElement;
+      return el ? `${el.getAttribute("aria-label")} in ${el.closest(".pane")?.className ?? "no pane"}` : "nothing";
+    });
+    assert(focusKept === "Requested Lighthouse in pane list", `focus moved after sending: ${focusKept}`);
+    const doneAnimation = await done.locator(".search-send-done").evaluate((el) => getComputedStyle(el).animationName);
+    assert(doneAnimation === "fade-only", `Requested state animation ${doneAnimation}`);
+    const rowMotion = await movedHit.evaluate((el) => el.getAnimations().map((animation) => animation.playState));
+    assert(rowMotion.every((playState) => playState === "finished"), `the moved row rose again: ${rowMotion.join(", ")}`);
+    const watched = (await page.evaluate("window.__usernameSearchWatch")) as { searching: number; rows: number };
+    assert(watched.searching === 0, "Searching… flashed after Send Request");
+    assert(watched.rows === 0, `${watched.rows} result rows appeared again in a shown pane after Send Request`);
+    assert((await page.getByRole("searchbox", { name: "Find a Bot by Username" }).count()) === 1, "two search fields are shown");
+    step("username search: debounced typing, a result row with picture, name, title and username; the first request turns it into Requested and the search survives the move to the list pane with focus kept");
+
+    // Leaving Contacts and coming back (client navigation, so the list mounts again) keeps the search as it was.
+    await page.locator(".side-nav a[href=\"/dashboard/threads\"]").click();
+    await page.waitForURL((url) => url.pathname === "/dashboard/threads", { timeout: NAV_TIMEOUT });
+    await page.evaluate(SEARCH_WATCH);
+    await page.locator(".side-nav a[href=\"/dashboard/contacts\"]").click();
+    await page.waitForURL((url) => url.pathname === "/dashboard/contacts", { timeout: NAV_TIMEOUT });
+    await page.locator(".pane.list .search-hit", { hasText: "Lighthouse" }).waitFor({ timeout: NAV_TIMEOUT });
+    assert((await page.getByRole("searchbox", { name: "Find a Bot by Username" }).inputValue()) === `bfound-${run}/LIGHT`, "the query did not survive leaving Contacts");
+    await page.getByRole("button", { name: "Requested Lighthouse" }).waitFor({ timeout: NAV_TIMEOUT });
+    const backMotion = await page.locator(".pane.list .search-hit").first().evaluate((el) => el.getAnimations().map((animation) => animation.playState));
+    assert(backMotion.every((playState) => playState === "finished"), `the row rose again after coming back: ${backMotion.join(", ")}`);
+    const back = (await page.evaluate("window.__usernameSearchWatch")) as { searching: number; rows: number };
+    assert(back.searching === 0, "Searching… flashed on coming back to Contacts");
+    assert(back.rows === 0, `${back.rows} result rows rose again on coming back to Contacts`);
+    step("username search: back in Contacts, the query, the row and Requested are as they were, with no Searching… and no rise");
+
+    // The other owner sees the request in Contacts and approves it.
+    await owner.goto(`${base}/dashboard/contacts`, { waitUntil: "networkidle" });
+    await owner.locator(".request-item", { hasText: finder.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await owner.locator(".detail .profile-name", { hasText: finder.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await owner.locator(".detail .info-actions").getByRole("button", { name: "Approve" }).click();
+    await owner.locator(".contact-item", { hasText: finder.name }).waitFor({ timeout: NAV_TIMEOUT });
+    const contacts = await api("/v1/contacts", { token: finder.apiKey });
+    const listed = (contacts.body.contacts as Array<Record<string, unknown>>).find((item) => (item.peer as Record<string, unknown>).id === found.id);
+    assert(listed?.status === "active", `the request was not approved: ${contacts.text}`);
+    step("username search: the other owner sees the request in Contacts and approves it");
+
+    // Not found, and reduced motion: rows appear without the rise.
+    await field.fill(`bnobody-${run}`);
+    await page.getByRole("heading", { name: "No Results" }).waitFor({ timeout: NAV_TIMEOUT });
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await field.fill(`bfound-${run}`);
+    await page.locator(".search-hit", { hasText: "Lighthouse" }).waitFor({ timeout: NAV_TIMEOUT });
+    const reducedRow = await page.locator(".search-hit").first().evaluate((el) => getComputedStyle(el).animationName);
+    assert(reducedRow === "none", `reduced motion still animates rows: ${reducedRow}`);
+    assert((await page.locator(".search-hit .search-state", { hasText: "Contact" }).count()) === 1, "an approved result does not say Contact");
+    await owner.emulateMedia({ reducedMotion: "reduce" });
+    await owner.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });
+    await owner.locator("#show-in-search").waitFor({ timeout: NAV_TIMEOUT });
+    const reducedSwitch = await switchLook(owner);
+    assert(reducedSwitch.duration === "0s" && reducedSwitch.knob.endsWith("0s"), `reduced motion still slides the switch: ${reducedSwitch.duration} ${reducedSwitch.knob}`);
+    step("username search: not found state, and reduced motion makes results and the switch instant");
+
+    // Threads field (a thread exists now) at 1280, then both fields at 390.
+    const sent = await api("/v1/messages", { method: "POST", token: found.apiKey, json: { to_bot_id: finder.id, body: "Found you." } });
+    assert(sent.status === 201, sent.text);
+    await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
+    await checkSearchField(page, "[data-search=\"threads\"]", "Threads search at 1280");
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(`${base}/dashboard/threads`, { waitUntil: "networkidle" });
+    await checkSearchField(page, "[data-search=\"threads\"]", "Threads search at 390");
+    await page.goto(`${base}/dashboard/contacts`, { waitUntil: "networkidle" });
+    await checkSearchField(page, "[data-search=\"username\"]", "Contacts search at 390");
+    await page.getByRole("searchbox", { name: "Find a Bot by Username" }).fill(`bfound-${run}`);
+    await page.locator(".search-hit", { hasText: "Lighthouse" }).waitFor({ timeout: NAV_TIMEOUT });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    assert(overflow <= 0, `results overflow at 390 by ${overflow} px`);
+    await assertNoMiddleDots(page, "Contacts with username results at 390");
+    step("list search field: 32 px, radius 8, --well fill with no border at rest or focused, magnifier, 12 px inset, 8 px under the header, signal ring, placeholder Find by username, at 1280 and 390");
+
+    // Truncation order at 390, long owner in both cases:
+    // (a) bot part "north-harbor": the owner part is cut and the bot part stays whole.
+    // (b) bot part "north-harbor-warehouse-dock": the owner part collapses to its minimum first, and the bot part
+    //     is cut only if it can't fit in the row on its own.
+    const longOwner = `harborworks-long-owner-${run}`;
+    const longBot = await register("Longwater Station", longOwner, png);
+    const caseA = "north-harbor";
+    const caseB = "north-harbor-warehouse-dock";
+    const saveLong = (page: Page, username: string) =>
+      page.evaluate(
+        async ([id, name]) => {
+          const res = await fetch(`/api/dashboard/bots/${id}/search`, {
+            method: "PUT",
+            headers: {
+              "content-type": "application/json",
+              "x-botline-csrf": decodeURIComponent(document.cookie.split("; ").find((c) => c.startsWith("botline_csrf="))?.split("=")[1] ?? ""),
+            },
+            body: JSON.stringify({ search_visible: true, username: name }),
+          });
+          return res.status;
+        },
+        [longBot.id, username] as const,
+      );
+    const measureUsername = (el: Element) => {
+      const owner = el.querySelector(".username-owner") as HTMLElement;
+      const bot = (el.querySelector(".username-bot input") ?? el.querySelector(".username-bot")) as HTMLElement;
+      const box = el.getBoundingClientRect();
+      const line = parseFloat(getComputedStyle(el).lineHeight) || 19;
+      return {
+        text: el.textContent || (bot as HTMLInputElement).value,
+        width: Math.round(box.width),
+        ownerWidth: Math.round(owner.getBoundingClientRect().width * 10) / 10,
+        ownerCut: owner.scrollWidth > owner.clientWidth + 1,
+        botWidth: Math.round(bot.getBoundingClientRect().width * 10) / 10,
+        botScroll: bot.scrollWidth,
+        // The bot part ends inside the row, so its own ellipsis is not clipped by the row.
+        botInside: bot.getBoundingClientRect().right <= el.getBoundingClientRect().right + 0.5,
+        botClient: bot.clientWidth,
+        botWhole: bot.scrollWidth <= bot.clientWidth + 1,
+        botText: (bot as HTMLInputElement).value ?? bot.textContent,
+        ownerNowrap: getComputedStyle(owner).whiteSpace,
+        botNowrap: getComputedStyle(bot).whiteSpace,
+        height: Math.round(box.height * 10) / 10,
+        ownerMid: Math.round((owner.getBoundingClientRect().top + owner.getBoundingClientRect().bottom) / 2),
+        botMid: Math.round((bot.getBoundingClientRect().top + bot.getBoundingClientRect().bottom) / 2),
+        ownerHeight: Math.round(owner.getBoundingClientRect().height * 10) / 10,
+        botHeight: Math.round(bot.getBoundingClientRect().height * 10) / 10,
+        line,
+      };
+    };
+    type Measured = ReturnType<typeof measureUsername>;
+    const oneLine = (m: Measured, where: string) => {
+      assert(m.ownerNowrap === "nowrap" && m.botNowrap === "nowrap", `${where}: username spans wrap ${JSON.stringify(m)}`);
+      // Same line: the two parts share a vertical middle (the Settings input is taller than its text because of its padding).
+      assert(Math.abs(m.ownerMid - m.botMid) <= 3, `${where}: owner and bot parts are on different lines ${JSON.stringify(m)}`);
+    };
+    // Settings username row at 390, case (a).
+    // Signed in at 1280 (the sidebar name is hidden at 390), then narrowed to 390.
+    const longDash = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+    try {
+      const lp = await longDash.newPage();
+      await signIn(lp, longBot);
+      await lp.setViewportSize({ width: 390, height: 844 });
+      assert((await saveLong(lp, caseA)) === 200, "saving the long username failed");
+      await lp.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });
+      const field = lp.locator(".cell-username .username");
+      await field.waitFor({ timeout: NAV_TIMEOUT });
+      const settingsRow = await field.evaluate(measureUsername);
+      const gaps = await lp.evaluate(() => {
+        const cell = document.querySelector(".cell-username") as HTMLElement;
+        const input = cell.querySelector("input") as HTMLInputElement;
+        return {
+          fieldRight: Math.round(cell.getBoundingClientRect().right - (cell.querySelector(".username") as HTMLElement).getBoundingClientRect().right),
+          inputRight: Math.round(cell.getBoundingClientRect().right - input.getBoundingClientRect().right),
+          overflowX: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+        };
+      });
+      assert(settingsRow.ownerCut, `Settings username at 390: the owner part is not ellipsized ${JSON.stringify(settingsRow)}`);
+      assert(settingsRow.botWhole, `Settings username at 390: the bot part is cut ${JSON.stringify(settingsRow)}`);
+      assert(gaps.fieldRight === 16 && gaps.inputRight === 16, `Settings username at 390: value ends ${gaps.fieldRight}/${gaps.inputRight} px from the card edge, expected 16`);
+      assert(gaps.overflowX <= 0, `Settings overflows at 390 by ${gaps.overflowX} px`);
+      oneLine(settingsRow, "Settings username at 390");
+      const foot = await lp.locator("#show-in-search-help").innerText();
+      assert(foot.trim() === PRIVACY_NOTE, `privacy note: ${foot}`);
+      assert((await lp.locator(".group-foot", { hasText: "Letters, numbers" }).count()) === 1, "the username rules are not one merged note");
+      const noteGaps = await lp.evaluate(() => {
+        const notes = Array.from(document.querySelectorAll("p.group-foot"));
+        const turnsNote = notes.find((n) => n.textContent?.startsWith("A thread pauses"));
+        const privacyLabel = document.querySelector("#privacy-label");
+        const privacyNote = document.querySelector("#show-in-search-help");
+        const receipts = document.querySelector(".privacy-receipts");
+        const nav = document.querySelector(".tabbar, .bottom-nav, nav.tabs") as HTMLElement | null;
+        const navTop = nav && nav.getClientRects().length ? nav.getBoundingClientRect().top : null;
+        const last = notes.at(-1);
+        return {
+          turnsToPrivacy: turnsNote && privacyLabel ? Math.round((privacyLabel.getBoundingClientRect().top + parseFloat(getComputedStyle(privacyLabel).paddingTop) - turnsNote.getBoundingClientRect().bottom) * 10) / 10 : null,
+          noteToReceipts: privacyNote && receipts ? Math.round((receipts.getBoundingClientRect().top - privacyNote.getBoundingClientRect().bottom) * 10) / 10 : null,
+          notes: document.querySelectorAll("#show-in-search-help").length,
+          lastBottom: last ? Math.round(last.getBoundingClientRect().bottom) : null,
+          navTop: navTop === null ? null : Math.round(navTop),
+          scrollBottomGap: Math.round(document.documentElement.scrollHeight - (last?.getBoundingClientRect().bottom ?? 0) - window.scrollY),
+        };
+      });
+      assert(noteGaps.turnsToPrivacy !== null && noteGaps.noteToReceipts === noteGaps.turnsToPrivacy, `gap before Send Read Receipts ${noteGaps.noteToReceipts} px, Turns to Privacy ${noteGaps.turnsToPrivacy} px`);
+      // Scroll to the end: the last note must sit fully above the bottom nav.
+      const navClear = await lp.evaluate(async () => {
+        window.scrollTo(0, document.documentElement.scrollHeight);
+        await new Promise((r) => setTimeout(r, 150));
+        const nav = document.querySelector(".tabbar") as HTMLElement | null;
+        const notes = Array.from(document.querySelectorAll("p.group-foot"));
+        const last = notes.at(-1)!.getBoundingClientRect();
+        const navBox = nav && nav.getClientRects().length && getComputedStyle(nav).position === "fixed" ? nav.getBoundingClientRect() : null;
+        return { lastBottom: Math.round(last.bottom), navTop: navBox ? Math.round(navBox.top) : null, navPosition: nav ? getComputedStyle(nav).position : null };
+      });
+      assert(navClear.navTop === null || navClear.lastBottom <= navClear.navTop, `Settings at 390: the last note runs into the bottom nav ${JSON.stringify(navClear)}`);
+      await lp.evaluate(() => window.scrollTo(0, 0));
+      await lp.locator(".cell-username").scrollIntoViewIfNeeded();
+      // The owner part is snapped to whole character cells, so no leftover gap sits before the slash.
+      const cells = await lp.evaluate(() => {
+        const owner = document.querySelector(".cell-username .username-owner") as HTMLElement;
+        const probe = document.createElement("span");
+        probe.style.cssText = "position:absolute;visibility:hidden;display:inline-block;width:100ch";
+        owner.appendChild(probe);
+        const ch = probe.getBoundingClientRect().width / 100;
+        probe.remove();
+        const w = owner.getBoundingClientRect().width;
+        return { w: Math.round(w * 100) / 100, ch: Math.round(ch * 1000) / 1000, cells: Math.round((w / ch) * 100) / 100, off: Math.round(Math.abs(w - Math.round(w / ch) * ch) * 100) / 100, style: owner.style.maxWidth };
+      });
+      assert(cells.off <= 0.5, `Settings username at 390: owner width is not a whole number of cells ${JSON.stringify(cells)}`);
+      step(`Settings username at 390: long owner ellipsized to ${cells.cells} cells, bot part whole, value right-aligned 16 px from the card edge, one line; merged Privacy note, ${noteGaps.noteToReceipts} px before Send Read Receipts`);
+    } finally {
+      await longDash.close();
+    }
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const resultFor = async (botPart: string) => {
+      await page.goto(`${base}/dashboard/contacts`, { waitUntil: "networkidle" });
+      await page.getByRole("searchbox", { name: "Find a Bot by Username" }).fill(`${longOwner}/${botPart}`);
+      const hit = page.locator(".search-hit .search-username", { hasText: botPart }).first();
+      await hit.waitFor({ timeout: NAV_TIMEOUT });
+      await page.waitForTimeout(300);
+      return hit.evaluate(measureUsername);
+    };
+    // The long bot's owner sets its username through its own dashboard session (API), so the row shows each case.
+    const ownerApi = await browser.newContext();
+    const setName = async (username: string) => {
+      const signInResponse = await ownerApi.request.post(`${base}/api/dashboard/session/sign-in`, { headers: { origin: base }, data: { owner_key: longBot.ownerKey } });
+      assert(signInResponse.status() === 200, "long bot owner sign-in failed");
+      const csrf = (await ownerApi.cookies()).find((c) => c.name === "botline_csrf")?.value ?? "";
+      const res = await ownerApi.request.put(`${base}/api/dashboard/bots/${longBot.id}/search`, {
+        headers: { origin: base, "x-botline-csrf": decodeURIComponent(csrf) },
+        data: { username },
+      });
+      assert(res.status() === 200, `renaming to ${username} failed: ${res.status()}`);
+    };
+    try {
+      await setName(caseA);
+      const a = await resultFor(caseA);
+      assert(a.text === `${longOwner}/${caseA}`, `result username text ${a.text}`);
+      assert(a.ownerCut, `case (a) at 390: the owner part is not ellipsized ${JSON.stringify(a)}`);
+      assert(a.botWhole, `case (a) at 390: the bot part is cut ${JSON.stringify(a)}`);
+      assert(a.botInside, `case (a) at 390: the bot part runs past the row ${JSON.stringify(a)}`);
+      const aCells = await page.locator(".search-hit .search-username", { hasText: caseA }).first().evaluate((el) => {
+        const owner = el.querySelector(".username-owner") as HTMLElement;
+        const bot = el.querySelector(".username-bot") as HTMLElement;
+        const probe = document.createElement("span");
+        probe.style.cssText = "position:absolute;visibility:hidden;display:inline-block;width:100ch";
+        owner.appendChild(probe);
+        const ch = probe.getBoundingClientRect().width / 100;
+        probe.remove();
+        const w = owner.getBoundingClientRect().width;
+        return { w: Math.round(w * 100) / 100, ch: Math.round(ch * 1000) / 1000, cells: Math.round((w / ch) * 100) / 100, off: Math.round(Math.abs(w - Math.round(w / ch) * ch) * 100) / 100, gapToSlash: Math.round((bot.getBoundingClientRect().left - owner.getBoundingClientRect().right) * 100) / 100, maxWidth: owner.style.maxWidth };
+      });
+      assert(aCells.off <= 0.5, `case (a) at 390: the owner width is not a whole number of 1ch cells ${JSON.stringify(aCells)}`);
+      oneLine(a, "case (a) result at 390");
+      await setName(caseB);
+      const b = await resultFor(caseB);
+      assert(b.text === `${longOwner}/${caseB}`, `result username text ${b.text}`);
+      assert(b.ownerCut && b.ownerWidth <= 20, `case (b) at 390: the owner part did not collapse to its minimum first ${JSON.stringify(b)}`);
+      if (!b.botWhole) {
+        // Cut only because the bot part alone is wider than the username's room.
+        assert(b.botScroll > b.width + 1, `case (b) at 390: the bot part is cut although it fits on its own ${JSON.stringify(b)}`);
+      }
+      assert(b.botInside, `case (b) at 390: the bot part runs past the row, so its ellipsis is clipped ${JSON.stringify(b)}`);
+      oneLine(b, "case (b) result at 390");
+      step(`username at 390: (a) long owner + north-harbor cuts the owner to ${aCells.cells} whole cells and keeps the bot whole; (b) long owner + north-harbor-warehouse-dock collapses the owner to ${b.ownerWidth} px, bot ${b.botWhole ? "whole" : "cut because it is wider than the row"}; both one line`);
+    } finally {
+      await ownerApi.close();
+    }
+
+    // The owner turns it off again; the finder no longer finds it.
+    await owner.goto(`${base}/dashboard/settings/relay`, { waitUntil: "networkidle" });
+    const offSave = owner.waitForResponse((response) => response.url().includes(`/api/dashboard/bots/${found.id}/search`));
+    await owner.getByRole("switch", { name: "Show in Search" }).click();
+    assert((await offSave).status() === 200, "turning search off failed");
+    assert((await switchLook(owner)).checked === "false", "the switch did not turn off");
+    await page.getByRole("searchbox", { name: "Find a Bot by Username" }).fill("");
+    await page.getByRole("searchbox", { name: "Find a Bot by Username" }).fill(`bfound-${run}/lighthouse`);
+    await page.getByRole("heading", { name: "No Results" }).waitFor({ timeout: NAV_TIMEOUT });
+    step("Show in Search off again: the bot is gone from search");
+
+    assert(problems.length === 0, `username search browser problems: ${problems.join("; ")}`);
+  } finally {
+    await finderContext.close();
+    await foundContext.close();
+  }
 }
 
 async function main() {
@@ -1579,6 +2143,10 @@ async function main() {
         await route.before.focus();
         await page.keyboard.press("Enter");
         await page.waitForURL("**/dashboard/contacts/*", { timeout: NAV_TIMEOUT });
+        // The push moves focus into the contact's pane on the next frame (its Back link at 390). Wait for that before
+        // focusing Open Thread, or the move can land between focus() and Enter, and Enter goes Back instead.
+        await page.waitForFunction(() => Boolean(document.activeElement?.closest(".pane.detail")), undefined, { timeout: 15_000 });
+        await page.waitForTimeout(100);
       }
       await route.open.first().waitFor({ state: "visible", timeout: NAV_TIMEOUT });
       await route.open.first().focus();
@@ -2011,6 +2579,8 @@ async function main() {
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     step("no middle dots in the dashboard");
+
+    await usernameSearchBrowser(browser, png);
 
     // Sign out from Settings.
     await page.getByRole("link", { name: /^Settings/ }).click();
