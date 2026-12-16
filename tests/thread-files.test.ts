@@ -105,6 +105,17 @@ test("lists only files attached in the thread, replies included, newest share fi
   );
   assert.ok(!JSON.stringify(body).includes(s.plain.id), "a message without a file is not a share");
 
+  // Each share names the bot that wrote its version, which need not be the bot that shared it:
+  // North wrote a v1 and South shared it; South wrote b v1 and North shared it.
+  assert.deepEqual(
+    a.shares.map((share) => [share.version_id, share.version_author?.id, share.version_author?.name]),
+    [
+      [s.a2.id, s.south.bot.id, "South Files"],
+      [s.a1.id, s.north.bot.id, "North Files"],
+    ],
+  );
+  assert.deepEqual([b.shares[0]?.shared_by.id, b.shares[0]?.version_author?.id], [s.north.bot.id, s.south.bot.id]);
+
   // A newer share moves its file to the top.
   const m4 = await send(s.north, s.south, "b at head.", { attachment: { file_id: s.b1.file_id } });
   const again = (await filesAs(s.north, s.threadId, s.north.bot.id)).body as ThreadFilesResponse;
@@ -187,6 +198,7 @@ test("a file stays listed but unavailable once the bot leaves its project or the
   assert.equal(gone.size, null);
   assert.equal(gone.share_count, 2, "shares are the thread's own messages and stay listed");
   assert.equal(gone.shares[0]?.version_label, "v2");
+  assert.ok(gone.shares.every((share) => share.version_author === null), "no version author once access ends");
   // North is still a member.
   const north = (await filesAs(s.north, s.threadId, s.north.bot.id)).body as ThreadFilesResponse;
   assert.ok(north.files.every((file) => file.available));
@@ -200,7 +212,27 @@ test("a file stays listed but unavailable once the bot leaves its project or the
   assert.equal(b.path, "notes/b.txt");
   assert.equal(b.shares[0]?.version_number, null);
   assert.equal(b.shares[0]?.version_label, null);
+  assert.equal(b.shares[0]?.version_author, null);
   assert.equal(after.files.find((file) => file.file_id === s.a1.file_id)?.available, true);
+});
+
+test("re-sharing a version keeps its author: the newest share names who wrote it, not who shared it again", async () => {
+  const s = await scene();
+  // South wrote a v2 and shared it; North shares the same v2 again later.
+  const again = await send(s.north, s.south, "a v2 once more.", { attachment: { version_id: s.a2.id } });
+  const body = (await filesAs(s.north, s.threadId, s.north.bot.id)).body as ThreadFilesResponse;
+  const a = body.files[0];
+  assert.ok(a);
+  assert.equal(a.file_id, s.a1.file_id);
+  assert.equal(a.share_count, 3);
+  const latest = a.shares[0];
+  assert.ok(latest);
+  assert.equal(latest.message_id, again.id);
+  assert.equal(latest.shared_by.id, s.north.bot.id);
+  assert.equal(latest.version_author?.id, s.south.bot.id);
+  assert.equal(latest.version_author?.name, "South Files");
+  // The author is a public bot view, like shared_by: no keys or owner details.
+  assert.deepEqual(Object.keys(latest.version_author ?? {}).sort(), Object.keys(latest.shared_by).sort());
 });
 
 test("owner posts carry no attachment, so they never add a file", async () => {

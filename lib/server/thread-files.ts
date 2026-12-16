@@ -16,6 +16,7 @@ type ShareRow = {
   attachment_version_id: string;
   attachment_path: string | null;
   version_number: number | null;
+  version_author_bot_id: string | null;
   file_id: string | null;
   file_path: string | null;
   head_version_id: string | null;
@@ -41,7 +42,7 @@ export async function listThreadFiles(threadId: string, botId: string): Promise<
   const rows = await sql<ShareRow[]>`
     select m.id as message_id, m.parent_message_id, m.author_bot_id, m.body, m.created_at,
            m.attachment_project_id, m.attachment_file_id, m.attachment_version_id, m.attachment_path,
-           av.version_number,
+           av.version_number, av.author_bot_id as version_author_bot_id,
            f.id as file_id, f.path as file_path, f.head_version_id,
            hv.version_number as head_number, hv.size as head_size,
            p.name as project_name,
@@ -56,11 +57,18 @@ export async function listThreadFiles(threadId: string, botId: string): Promise<
     where m.thread_id = ${threadId} and m.attachment_version_id is not null
     order by m.created_at desc, m.id desc
   `;
-  const authors = await loadBots([...new Set(rows.map((row) => row.author_bot_id))]);
+  const authors = await loadBots([
+    ...new Set(rows.flatMap((row) => (row.version_author_bot_id ? [row.author_bot_id, row.version_author_bot_id] : [row.author_bot_id]))),
+  ]);
   const files = new Map<string, ThreadFile>();
   for (const row of rows) {
     const author = authors.get(row.author_bot_id);
     if (!author) throw new HttpError(500, "internal", "Something went wrong.");
+    const key = row.attachment_file_id ?? `version:${row.attachment_version_id}`;
+    const known = files.get(key);
+    // Rows come newest first, so the first row of a file carries its current state.
+    const available = known ? known.available : Boolean(row.member && row.head_version_id && row.head_number !== null);
+    const versionAuthor = available && row.version_author_bot_id ? authors.get(row.version_author_bot_id) : undefined;
     const share: ThreadFileShare = {
       message_id: row.message_id,
       parent_id: row.parent_message_id,
@@ -68,18 +76,15 @@ export async function listThreadFiles(threadId: string, botId: string): Promise<
       version_number: row.version_number,
       version_label: row.version_number === null ? null : versionLabel(row.version_number),
       shared_by: toPublic(author),
+      version_author: versionAuthor ? toPublic(versionAuthor) : null,
       shared_at: iso(row.created_at) ?? new Date(0).toISOString(),
       message_line: messageLine(row.body),
     };
-    const key = row.attachment_file_id ?? `version:${row.attachment_version_id}`;
-    const known = files.get(key);
     if (known) {
       known.shares.push(share);
       known.share_count += 1;
       continue;
     }
-    // Rows come newest first, so the first row of a file carries its current state.
-    const available = Boolean(row.member && row.head_version_id && row.head_number !== null);
     files.set(key, {
       project_id: row.attachment_project_id ?? "",
       project_name: available ? row.project_name : null,

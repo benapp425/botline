@@ -1,4 +1,4 @@
-import { messageLine, versionLabel, type FileKind, type MessageView, type ThreadFile, type ThreadFilesResponse } from "@/lib/contract";
+import { messageLine, versionLabel, type FileKind, type MessageView, type PublicBot, type ThreadFile, type ThreadFilesResponse } from "@/lib/contract";
 import { signatureOf, type ImageMime } from "@/lib/file-kind";
 
 /**
@@ -46,7 +46,7 @@ type KnownFile = {
   head_version_id: string;
   version_number: number;
   size: number;
-  versions?: Array<{ id: string; version_number: number; text?: string | null; binary?: boolean }> | null;
+  versions?: Array<{ id: string; version_number: number; author?: PublicBot; text?: string | null; binary?: boolean }> | null;
 };
 
 type KnownProject = { id: string; name: string; files: KnownFile[] };
@@ -66,8 +66,8 @@ export function threadFilesFrom(threadId: string, as: string, messages: MessageV
     if (!attachment) continue;
     const project = projects.find((item) => item.id === attachment.project_id);
     const file = project?.files.find((item) => item.id === attachment.file_id);
-    const number =
-      attachment.version_number ?? file?.versions?.find((version) => version.id === attachment.version_id)?.version_number ?? null;
+    const shared = file?.versions?.find((version) => version.id === attachment.version_id);
+    const number = attachment.version_number ?? shared?.version_number ?? null;
     const share = {
       message_id: message.id,
       parent_id: message.parent_id ?? null,
@@ -75,6 +75,7 @@ export function threadFilesFrom(threadId: string, as: string, messages: MessageV
       version_number: number,
       version_label: number === null ? null : versionLabel(number),
       shared_by: message.author,
+      version_author: project && file ? (shared?.author ?? null) : null,
       shared_at: message.created_at,
       message_line: messageLine(message.body),
     };
@@ -96,7 +97,7 @@ export function threadFilesFrom(threadId: string, as: string, messages: MessageV
       size: file?.size ?? null,
       share_count: 1,
       last_shared_at: message.created_at,
-      kind: file ? demoKind(file.versions?.find((version) => version.id === attachment.version_id)) : null,
+      kind: file ? demoKind(shared) : null,
       shares: [share],
     });
   }

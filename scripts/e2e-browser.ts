@@ -185,6 +185,113 @@ async function assertNoMiddleDots(page: Page, where: string) {
   assert(hits.length === 0, `middle dots rendered on ${where}: ${JSON.stringify(hits)}`);
 }
 
+/** One animation frame of the side pane while it opens or closes. */
+type SideFrame = {
+  t: number;
+  visible: boolean;
+  /** The pane's own opacity times every ancestor's: 1 means nothing under it shows through. */
+  paneOpacity: number;
+  bgAlpha: number;
+  inner: number;
+  innerX: number;
+  info: { left: number; right: number; top: number; bottom: number };
+  detailRight: number;
+  sideW: number;
+  closing: boolean;
+};
+
+/**
+ * Runs in the page: pushes a SideFrame onto window.__side on every animation
+ * frame until window.__sideStop. Plain JS in a string, so tsx adds no helpers.
+ */
+const SIDE_SAMPLER = `(() => {
+  window.__side = [];
+  window.__sideStop = false;
+  const start = performance.now();
+  const alpha = (color) => {
+    const match = /rgba?\\(([^)]+)\\)/.exec(color);
+    if (!match) return color === "transparent" ? 0 : 1;
+    const parts = match[1].split(/[ ,/]+/).filter(Boolean);
+    return parts.length > 3 ? Number(parts[3]) : 1;
+  };
+  const tick = () => {
+    if (window.__sideStop) return;
+    const info = document.querySelector(".pane.info");
+    const inner = document.querySelector(".info-inner");
+    const detail = document.querySelector(".pane.detail");
+    const sidebar = document.querySelector(".sidebar");
+    const style = getComputedStyle(info);
+    let opacity = 1;
+    for (let node = info; node; node = node.parentElement) opacity *= Number(getComputedStyle(node).opacity);
+    const box = info.getBoundingClientRect();
+    const transform = getComputedStyle(inner).transform;
+    const matrix = new DOMMatrixReadOnly(transform === "none" ? undefined : transform);
+    window.__side.push({
+      t: Math.round(performance.now() - start),
+      visible: style.visibility === "visible" && style.display !== "none" && box.width > 0,
+      paneOpacity: Math.round(opacity * 1000) / 1000,
+      bgAlpha: alpha(style.backgroundColor),
+      inner: Math.round(Number(getComputedStyle(inner).opacity) * 1000) / 1000,
+      innerX: Math.round(matrix.m41 * 10) / 10,
+      info: { left: Math.round(box.left), right: Math.round(box.right), top: Math.round(box.top), bottom: Math.round(box.bottom) },
+      detailRight: Math.round(detail.getBoundingClientRect().right),
+      sideW: sidebar ? Math.round(sidebar.getBoundingClientRect().width) : 0,
+      closing: document.querySelector(".shell").dataset.closing === "true",
+    });
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+})()`;
+
+/**
+ * Records the side pane on every animation frame while `act` opens or closes
+ * it, until it has been still for a while. Returns the frames and the content's
+ * transition at the start.
+ */
+async function sampleSide(page: Page, act: () => Promise<void>, ms = 520) {
+  await page.evaluate(SIDE_SAMPLER);
+  await act();
+  const transition = await page.evaluate(() => {
+    const inner = getComputedStyle(document.querySelector(".info-inner")!);
+    const shell = getComputedStyle(document.querySelector(".shell")!);
+    return {
+      property: inner.transitionProperty,
+      duration: inner.transitionDuration,
+      easing: inner.transitionTimingFunction,
+      shellDuration: shell.transitionDuration,
+      shellEasing: shell.transitionTimingFunction,
+    };
+  });
+  await page.waitForTimeout(ms);
+  const frames = await page.evaluate(() => {
+    const w = window as unknown as { __side: SideFrame[]; __sideStop: boolean };
+    w.__sideStop = true;
+    return w.__side;
+  });
+  return { frames, transition };
+}
+
+/**
+ * The side pane on every frame of a motion: while it shows, it is opaque (no
+ * fade of the pane or its background), so nothing under it shows through; at
+ * 1280 it never overlaps the thread; at 390 it covers the whole screen. Its
+ * content does move: some frame catches it part-faded.
+ */
+function checkSideFrames(where: string, frames: SideFrame[], width: number, opts: { slide: boolean }) {
+  const shown = frames.filter((frame) => frame.visible);
+  const info = `${where}: ${JSON.stringify(frames.filter((_, i) => i % 2 === 0).slice(0, 24))}`;
+  assert(shown.length >= 3, `too few frames with the pane shown at ${info}`);
+  assert(shown.every((frame) => frame.paneOpacity === 1 && frame.bgAlpha === 1), `the side pane is see-through on a frame at ${info}`);
+  if (width >= 1100) {
+    assert(shown.every((frame) => frame.info.left >= frame.detailRight - 1), `the side pane overlaps the thread on a frame at ${info}`);
+  } else {
+    assert(shown.every((frame) => frame.info.left === 0 && frame.info.right === width && frame.info.top === 0), `the side pane does not cover the thread on a frame at ${info}`);
+  }
+  assert(shown.some((frame) => frame.inner > 0.05 && frame.inner < 0.95), `the content never fades at ${info}`);
+  const moved = shown.some((frame) => frame.innerX > 1 && frame.innerX <= 24);
+  assert(opts.slide ? moved && shown.every((frame) => frame.innerX <= 24) : shown.every((frame) => frame.innerX === 0), `the content's slide at ${info}`);
+}
+
 async function main() {
   const health = await api("/v1/health").catch(() => null);
   assert(health?.status === 200, `Backchannel is not up at ${base}`);
@@ -678,6 +785,9 @@ async function main() {
       assert(made.status === 201, made.text);
       return { versionId: String(made.body.id), fileId: String(made.body.file_id) };
     };
+    // North shares South's v2 of notes/tide.txt again: the row must still name South, who wrote v2.
+    const tideAgain = await api("/v1/messages", { method: "POST", token: north.apiKey, json: { to_bot_id: south.id, body: `Tide v2 again ${run}.`, attachment: { version_id: v2Id } } });
+    assert(tideAgain.status === 201, tideAgain.text);
     const chartPng = await sharp({ create: { width: 48, height: 32, channels: 3, background: { r: 200, g: 120, b: 40 } } }).png().toBuffer();
     const pdfBytes = Buffer.from(
       "%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n",
@@ -719,7 +829,68 @@ async function main() {
     await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
     await page.locator(".msg-body", { hasText: `Berth plan, revised ${run}.` }).waitFor({ timeout: NAV_TIMEOUT });
     const filesPane = page.locator("#files-pane");
+    // The gap under each section label: from the label's text to the first row's text, and to the first row.
+    const readGaps = () =>
+      filesPane.locator(".tf-detail").evaluate((detail) => {
+        const range = document.createRange();
+        return Array.from(detail.querySelectorAll<HTMLElement>(".tf-history, .tf-section")).map((section) => {
+          const label = section.querySelector<HTMLElement>(".tf-label")!;
+          const row = section.querySelector<HTMLElement>(".version-row, .tf-share")!;
+          const [labelText, rowText] = [label, row.querySelector<HTMLElement>(".version-label, .tf-share-who")!].map((node) => {
+            range.selectNodeContents(node);
+            return range.getBoundingClientRect();
+          });
+          // The first thing drawn under the label: a current row's tint, else the row's text.
+          const tinted = getComputedStyle(row).backgroundColor !== "rgba(0, 0, 0, 0)";
+          const first = tinted ? row.getBoundingClientRect().top : rowText!.top;
+          return {
+            label: label.textContent,
+            tinted,
+            gap: Math.round((first - labelText!.bottom) * 10) / 10,
+            text: Math.round((rowText!.top - labelText!.bottom) * 10) / 10,
+            margin: getComputedStyle(label).marginBottom,
+          };
+        });
+      });
+    const checkSectionGaps = async (width: number) => {
+      const gaps = await readGaps();
+      const info = `${width}: ${JSON.stringify(gaps)}`;
+      console.log(`    section gaps at ${info}`);
+      const [history, ...shares] = gaps;
+      assert(history?.label === "History" && shares.length === 1, `sections at ${info}`);
+      assert(history.tinted && shares.every((gap) => !gap.tinted), `the current version is not History's first row at ${info}`);
+      assert(shares.every((gap) => Math.abs(gap.gap - history.gap) <= 1.5), `the gap under the share label differs from History at ${info}`);
+      assert(history.gap >= 18 && history.gap <= 27, `the gap under History is not about 20 px at ${info}`);
+    };
     const filesToggle = page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true });
+    // From the keyboard: focus moves in code to the Files title, which shows no ring; real controls keep theirs.
+    await filesToggle.focus();
+    await page.keyboard.press("Enter");
+    await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    const focusNow = () =>
+      page.evaluate(() => {
+        const el = document.activeElement as HTMLElement;
+        const style = getComputedStyle(el);
+        return { tag: el.tagName, text: (el.textContent ?? "").trim().slice(0, 40), title: el.hasAttribute("data-pane-title"), visible: el.matches(":focus-visible"), outline: style.outlineStyle, width: style.outlineWidth };
+      });
+    const titleFocus = await focusNow();
+    assert(titleFocus.title && titleFocus.text === "Files" && titleFocus.outline === "none", `the Files title shows a ring when focused in code: ${JSON.stringify(titleFocus)}`);
+    await page.keyboard.press("Tab");
+    const doneFocus = await focusNow();
+    assert(doneFocus.tag === "BUTTON" && doneFocus.text === "Done" && doneFocus.visible && doneFocus.outline === "solid", `Done lost its keyboard ring: ${JSON.stringify(doneFocus)}`);
+    await page.keyboard.press("Tab");
+    await page.keyboard.press("Enter");
+    await filesPane.locator(".tf-detail").waitFor({ timeout: NAV_TIMEOUT });
+    await page.waitForFunction(() => document.activeElement?.classList.contains("tf-path"));
+    const pathFocus = await focusNow();
+    assert(pathFocus.title && pathFocus.outline === "none", `the file's path shows a ring when focused in code: ${JSON.stringify(pathFocus)}`);
+    await filesPane.getByRole("button", { name: "Files", exact: true }).click();
+    await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    await page.keyboard.press("Escape");
+    await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Show Files");
+    console.log(`    focus: title ${JSON.stringify(titleFocus)}, path ${JSON.stringify(pathFocus)}, Done ${JSON.stringify(doneFocus)}`);
+    step("headings focused in code (the Files title, a file's path) show no ring; Done keeps its keyboard ring; closing returns focus to Show Files");
     await filesToggle.click();
     await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
     assert((await filesToggle.getAttribute("aria-expanded")) === "true", "the Files toggle does not report expanded");
@@ -732,6 +903,42 @@ async function main() {
     assert((await blobRow.locator(".untrusted").count()) === 1, "a file South shared is not marked Untrusted for North");
     assert((await filesPane.locator(`.tf-row[data-file-id="${image.fileId}"] .untrusted`).count()) === 0, "North's own share is marked Untrusted");
     assert(((await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).textContent()) ?? "").includes("v2"), "the row lacks the shared version label");
+    // Line 2 names who wrote the newest shared version, not who shared it last: South wrote tide v2, North
+    // shared it again. South is untrusted for North, so Untrusted holds line 2 and "2 Shares" joins the time.
+    const readRows = () =>
+      filesPane.locator(".tf-row").evaluateAll((rows) =>
+        rows.map((row) => {
+          const [line1, line2] = Array.from(row.querySelectorAll<HTMLElement>(".row-main > .row-line"));
+          const [mid1, mid2] = [line1, line2].map((line) =>
+            Array.from(line?.querySelectorAll<HTMLElement>(".row-name, .row-time, .tf-version, .tf-by, .untrusted, .tf-count, .tf-gone") ?? []).map((node) =>
+              Math.round(node.getBoundingClientRect().top + node.getBoundingClientRect().height / 2),
+            ),
+          );
+          return {
+            id: row.getAttribute("data-file-id"),
+            by: row.querySelector(".tf-by")?.textContent ?? null,
+            line1: line1?.querySelector(".row-trail")?.textContent ?? "",
+            line2: line2?.querySelector(".row-trail")?.textContent ?? "",
+            label: row.getAttribute("aria-label") ?? "",
+            height: Math.round(row.getBoundingClientRect().height),
+            mid1: mid1 ?? [],
+            mid2: mid2 ?? [],
+          };
+        }),
+      );
+    const rows = await readRows();
+    const rowsInfo = JSON.stringify(rows);
+    const rowOf = (id: string) => rows.find((row) => row.id === id);
+    const tideRow = rowOf(fileId);
+    assert(tideRow?.by === south.name, `the tide row does not name v2's author: ${rowsInfo}`);
+    assert(tideRow.line2 === "Untrusted" && tideRow.line1.endsWith("2 Shares"), `Untrusted does not hold line 2 with the count on line 1: ${rowsInfo}`);
+    assert(tideRow.label.includes(`v2 by ${south.name}`) && tideRow.label.includes("untrusted") && tideRow.label.includes("2 shares") && !tideRow.label.includes(north.name), `the tide row's label: ${rowsInfo}`);
+    assert(rowOf(image.fileId)?.by === north.name && rowOf(image.fileId)?.line2 === "", `North's own image row: ${rowsInfo}`);
+    assert(rowOf(pdf.fileId)?.line2 === "Untrusted" && rowOf(pdf.fileId)?.line1.endsWith("2 Shares"), `the PDF row: ${rowsInfo}`);
+    // Every row keeps two lines: line 1's items share a line, line 2's share the next, the same distance down in every row.
+    const spacing = rows.map((row) => row.mid2[0]! - row.mid1[0]!);
+    assert(Math.max(...spacing) - Math.min(...spacing) <= 1, `line 2 sits lower in some rows: ${JSON.stringify(spacing)} ${rowsInfo}`);
+    assert(rows.every((row) => row.mid1.every((mid) => Math.abs(mid - row.mid1[0]!) <= 1) && row.mid2.length > 0 && row.mid2.every((mid) => Math.abs(mid - row.mid2[0]!) <= 1) && row.mid2[0]! > row.mid1[0]!), `a row has more than two lines: ${rowsInfo}`);
     // The column eases open; read it once it has settled.
     let paneWidth = 0;
     for (let i = 0; i < 20; i += 1) {
@@ -755,7 +962,7 @@ async function main() {
             kind: tile.dataset.kind,
             tag: tile.querySelector(".tf-tile-tag")?.textContent ?? null,
             size: [Math.round(box.width), Math.round(box.height)],
-            row: Math.round(row.getBoundingClientRect().height),
+            row: Math.round(row.getBoundingClientRect().height * 10) / 10,
             main: Math.round(row.querySelector(".row-main")!.getBoundingClientRect().height),
             img: img ? { w: img.naturalWidth, fit: getComputedStyle(img).objectFit, radius: getComputedStyle(img).borderRadius } : null,
           };
@@ -770,8 +977,8 @@ async function main() {
       const info = `${where}: ${JSON.stringify(tiles)}`;
       const by = (id: string) => tiles.find((tile) => tile.id === id);
       assert(tiles.every((tile) => tile.size[0] === 36 && tile.size[1] === 36), `tiles are not 36 px at ${info}`);
-      // The two text lines set the row's height (as before), never the tile: row = lines + 22 px of padding.
-      assert(tiles.every((tile) => tile.main >= 40 && tile.row === tile.main + 22), `a tile sets a row's height at ${info}`);
+      // Every row is 67 px, image rows included, whatever sits in its trail.
+      assert(tiles.every((tile) => tile.main >= 40 && tile.row === 67), `rows are not all 67 px at ${info}`);
       assert(by(image.fileId)?.kind === "image" && by(image.fileId)?.img?.w === 48, `the PNG row has no thumbnail at ${info}`);
       assert(by(image.fileId)?.img?.fit === "cover" && by(image.fileId)?.img?.radius !== "0px", `the thumbnail is not a rounded cover at ${info}`);
       assert(by(pdf.fileId)?.kind === "pdf" && by(pdf.fileId)?.tag === "PDF", `the PDF row lacks its tag at ${info}`);
@@ -787,11 +994,16 @@ async function main() {
     await page.evaluate(() => {
       document.documentElement.dataset.theme = "system";
     });
-    step("file rows: a 36 px tile by type from the bytes (thumbnail, PDF, lines, page) at the old row height, light and dark");
+    console.log(`    measured row heights at 1280: ${JSON.stringify((await readTiles()).map((tile) => tile.row))}`);
+    step("file rows: a 36 px tile by type from the bytes (thumbnail, PDF, lines, page), every row 67 px, light and dark");
+    step("file rows name the newest shared version's author (South's v2, re-shared by North); Untrusted holds line 2 and the count moves beside the time");
 
     // Text: line numbers, history, and the diff against the previous version.
     await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).click();
     await filesPane.locator("[data-preview='text']", { hasText: "BETA" }).waitFor({ timeout: NAV_TIMEOUT });
+    const cardAuthor = await filesPane.locator(".tf-doc-head .tf-doc-author").textContent();
+    assert(cardAuthor === south.name, `the Preview card does not name v2's author: ${cardAuthor}`);
+    await checkSectionGaps(1280);
     // The bar is Back and Done only; the path below it is the heading and names the view.
     const detailBar = await filesPane.locator(".tf-detail > .pane-head").evaluate((bar) => ({
       title: bar.querySelector(".pane-head-title")?.textContent ?? "",
@@ -819,6 +1031,9 @@ async function main() {
       img.complete ? img.naturalWidth : new Promise<number>((done) => img.addEventListener("load", () => done(img.naturalWidth), { once: true })),
     );
     assert(imageSize === 48, `the PNG preview did not load: ${imageSize}`);
+    await filesPane.locator(".tf-history .version-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    assert((await filesPane.locator(".tf-section .tf-label").textContent()) === "Shared in This Thread", "the one-share label");
+    await checkSectionGaps(1280);
     await filesPane.getByRole("button", { name: "Files", exact: true }).click();
     await filesPane.locator(`.tf-row[data-file-id="${blob.fileId}"]`).click();
     await filesPane.locator("[data-preview='binary']", { hasText: "Can’t Preview This File" }).waitFor({ timeout: NAV_TIMEOUT });
@@ -915,31 +1130,59 @@ async function main() {
     await page.locator(`.thread-view [data-message-id="${pdfAgainMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
     step("Shared in This Thread: a row per share with its message's first line and time; a row or its chevron jumps to and highlights the message");
 
-    // Open and close motion at 1280: content pinned to the column's right edge, 240 ms in and 180 ms out,
-    // and the content stays in the pane while it closes.
-    const motion = await page.evaluate(() => {
-      const inner = document.querySelector<HTMLElement>(".info-inner")!;
-      const info = document.querySelector<HTMLElement>(".pane.info")!;
-      return { display: getComputedStyle(info).display, justify: getComputedStyle(info).justifyContent, open: getComputedStyle(inner).transitionDuration };
+    // Open and close motion at 1280, Files and Info alike: the content is pinned to the column's right edge,
+    // slides 24 px and fades, 240 ms ease-out in and 180 ms ease-in out, for the content and the column.
+    // The pane is opaque on every frame and never overlaps the thread; the sidebar folds to the rail.
+    const pinned = await page.evaluate(() => {
+      const info = getComputedStyle(document.querySelector<HTMLElement>(".pane.info")!);
+      return { display: info.display, justify: info.justifyContent };
     });
-    assert(motion.display === "flex" && ["flex-end", "end", "flow-end"].includes(motion.justify) && motion.open.startsWith("0.24s"), `files open motion at 1280: ${JSON.stringify(motion)}`);
-    await filesPane.getByRole("button", { name: "Done" }).first().click();
-    const closingAt1280 = await page.evaluate(() => {
-      const inner = document.querySelector<HTMLElement>(".info-inner")!;
-      const shell = document.querySelector<HTMLElement>(".shell")!;
-      return {
-        closing: shell.dataset.closing ?? null,
-        inner: getComputedStyle(inner).transitionDuration,
-        grid: getComputedStyle(shell).transitionDuration,
-        rows: document.querySelectorAll("#files-pane .tf-share, #files-pane .tf-row").length,
+    assert(pinned.display === "flex" && ["flex-end", "end", "flow-end"].includes(pinned.justify), `the content is not pinned right at 1280: ${JSON.stringify(pinned)}`);
+    const EASE_OUT = "cubic-bezier(0.2, 0.7, 0.2, 1)";
+    const EASE_IN = "cubic-bezier(0.4, 0, 1, 1)";
+    const checkEasing = (where: string, t: Awaited<ReturnType<typeof sampleSide>>["transition"], open: boolean, column: boolean) => {
+      const [ms, ease] = open ? ["0.24s", EASE_OUT] : ["0.18s", EASE_IN];
+      const ok =
+        t.duration.split(", ").every((d) => d === ms) &&
+        // Split the list on commas outside the parentheses of cubic-bezier().
+        t.easing.split(/,\s*(?![^(]*\))/).every((e) => e === ease) &&
+        (!column || (t.shellDuration === ms && t.shellEasing === ease));
+      assert(ok, `${where} ${open ? "opens" : "closes"} with the wrong timing: ${JSON.stringify(t)}`);
+    };
+    const showInfo = page.locator(".thread-view").getByRole("button", { name: "Show Info", exact: true });
+    const wideMotion: Record<string, unknown> = {};
+    for (const [name, toggle, ready] of [
+      // Files reopens on the file it showed last.
+      ["Files", filesToggle, filesPane.locator(".tf-view").first()],
+      ["Info", showInfo, page.locator("#info-pane").getByRole("button", { name: "Mute" })],
+    ] as const) {
+      if ((await page.locator(".shell").getAttribute("data-info")) === "open") {
+        await page.keyboard.press("Escape");
+        await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+      }
+      const opened = await sampleSide(page, async () => {
+        await toggle.click();
+        await ready.waitFor({ timeout: NAV_TIMEOUT });
+      });
+      checkSideFrames(`${name} opening at 1280`, opened.frames, 1280, { slide: true });
+      checkEasing(`${name} at 1280`, opened.transition, true, true);
+      const last = opened.frames[opened.frames.length - 1]!;
+      assert(last.sideW === 64 && last.inner === 1 && last.innerX === 0, `${name} at 1280 did not settle open beside the rail: ${JSON.stringify(last)}`);
+      const closed = await sampleSide(page, async () => {
+        await page.locator(".pane.info").getByRole("button", { name: "Done" }).first().click();
+      });
+      checkSideFrames(`${name} closing at 1280`, closed.frames, 1280, { slide: true });
+      checkEasing(`${name} at 1280`, closed.transition, false, true);
+      assert(closed.frames.some((frame) => frame.closing && frame.visible), `${name} at 1280 lost its content before it closed`);
+      await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+      await page.waitForFunction((label) => document.activeElement?.getAttribute("aria-label") === label, name === "Files" ? "Show Files" : "Show Info");
+      wideMotion[name] = {
+        open: { frames: opened.frames.length, ...opened.transition, midOpacity: opened.frames.find((f) => f.visible && f.inner > 0.2 && f.inner < 0.8) },
+        close: { frames: closed.frames.length, ...closed.transition, midOpacity: closed.frames.find((f) => f.visible && f.inner > 0.2 && f.inner < 0.8) },
       };
-    });
-    assert(
-      closingAt1280.closing === "true" && closingAt1280.inner.startsWith("0.18s") && closingAt1280.grid.startsWith("0.18s") && closingAt1280.rows > 0,
-      `files close motion at 1280: ${JSON.stringify(closingAt1280)}`,
-    );
-    await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
-    step("Files opens over 240 ms and closes over 180 ms at 1280, content pinned right and kept while it closes");
+    }
+    console.log(`    motion at 1280: ${JSON.stringify(wideMotion)}`);
+    step("Files and Info open over 240 ms ease-out and close over 180 ms ease-in at 1280: opaque pane on every frame, no overlap, content pinned right, rail shown");
 
     // Info still opens, Files swaps in place, Escape closes.
     await page.locator(".thread-view").getByRole("button", { name: "Show Info", exact: true }).click();
@@ -999,17 +1242,15 @@ async function main() {
     const narrowToggle = page.locator(".thread-view").getByRole("button", { name: "Show Files", exact: true });
     const toggleBox = await narrowToggle.boundingBox();
     assert(toggleBox && toggleBox.x >= 0 && toggleBox.x + toggleBox.width <= 390 && toggleBox.width >= 44, `the Files toggle does not fit at 390: ${JSON.stringify(toggleBox)}`);
-    await narrowToggle.click();
-    await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
-    const narrowOpen = await page.evaluate(() => {
-      const info = getComputedStyle(document.querySelector(".pane.info")!);
-      const detail = getComputedStyle(document.querySelector(".pane.detail")!);
-      return { animation: info.animationName, duration: info.animationDuration, detail: detail.transform };
+    // 390: the pane covers the thread, opaque, from its first frame to its last; only its content slides 24 px and fades.
+    const narrowOpened = await sampleSide(page, async () => {
+      await narrowToggle.click();
+      await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
     });
-    assert(
-      narrowOpen.animation === "files-in" && narrowOpen.duration === "0.24s" && narrowOpen.detail === "none",
-      `Files at 390 does not slide 24 px and fade over the thread: ${JSON.stringify(narrowOpen)}`,
-    );
+    checkSideFrames("Files opening at 390", narrowOpened.frames, 390, { slide: true });
+    checkEasing("Files at 390", narrowOpened.transition, true, false);
+    const narrowDetail = await page.locator(".pane.detail").evaluate((node) => getComputedStyle(node).transform);
+    assert(narrowDetail === "none", `the thread moved under Files at 390: ${narrowDetail}`);
     await filesPane.locator(".tf-row").first().waitFor({ timeout: NAV_TIMEOUT });
     await page.waitForTimeout(400);
     const narrowPane = await page.locator(".pane.info").evaluate((node) => {
@@ -1030,59 +1271,91 @@ async function main() {
     });
     await filesPane.locator(`.tf-row[data-file-id="${pdf.fileId}"]`).click();
     await filesPane.locator("[data-preview='pdf']").waitFor({ timeout: NAV_TIMEOUT });
-    await filesPane.locator(`.tf-share[data-message-id="${pdfMessageId}"]`).click();
-    const narrowClose = await page.evaluate(() => {
-      const shell = document.querySelector<HTMLElement>(".shell")!;
-      const info = getComputedStyle(document.querySelector(".pane.info")!);
-      return {
-        pane: shell.dataset.pane,
-        closing: shell.dataset.closing ?? null,
-        animation: info.animationName,
-        duration: info.animationDuration,
-        visibility: info.visibility,
-        content: document.querySelectorAll("#files-pane [data-preview='pdf']").length,
-      };
+    await filesPane.locator(".tf-history .version-row").first().waitFor({ timeout: NAV_TIMEOUT });
+    await checkSectionGaps(390);
+    const narrowClosed = await sampleSide(page, async () => {
+      await filesPane.locator(`.tf-share[data-message-id="${pdfMessageId}"]`).click();
     });
-    assert(
-      narrowClose.pane === "detail" && narrowClose.closing === "true" && narrowClose.animation === "files-out" && narrowClose.duration === "0.18s" && narrowClose.visibility === "visible" && narrowClose.content === 1,
-      `Files at 390 does not fade out over 180 ms with its content: ${JSON.stringify(narrowClose)}`,
-    );
+    checkSideFrames("Files closing at 390", narrowClosed.frames, 390, { slide: true });
+    checkEasing("Files at 390", narrowClosed.transition, false, false);
+    assert(narrowClosed.frames.some((frame) => frame.closing && frame.visible), "Files at 390 lost its content before it closed");
     await page.locator(`.thread-view [data-message-id="${pdfMessageId}"][data-jumped="true"]`).waitFor({ timeout: NAV_TIMEOUT });
     await page.locator(".shell:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
     assert((await page.locator(".pane.info").evaluate((node) => getComputedStyle(node).visibility)) === "hidden", "Files is still shown after it closed at 390");
     await assertNoMiddleDots(page, "thread with Files at 390");
-    step("at 390 Files slides 24 px and fades in over the thread, and out over 180 ms; a share row returns to the highlighted message");
+    // Info at 390 matches: the same cover, slide and fade, not a push.
+    const narrowInfoToggle = page.locator(".thread-view").getByRole("button", { name: "Show Info", exact: true });
+    const narrowInfoOpened = await sampleSide(page, async () => {
+      await narrowInfoToggle.click();
+      await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
+    });
+    checkSideFrames("Info opening at 390", narrowInfoOpened.frames, 390, { slide: true });
+    checkEasing("Info at 390", narrowInfoOpened.transition, true, false);
+    const narrowInfoClosed = await sampleSide(page, async () => {
+      await page.locator(".pane.info").getByRole("button", { name: "Done" }).first().click();
+    });
+    checkSideFrames("Info closing at 390", narrowInfoClosed.frames, 390, { slide: true });
+    checkEasing("Info at 390", narrowInfoClosed.transition, false, false);
+    await page.locator(".shell:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+    console.log(
+      `    motion at 390: ${JSON.stringify({
+        files: { open: narrowOpened.transition, close: narrowClosed.transition },
+        info: { open: narrowInfoOpened.transition, close: narrowInfoClosed.transition },
+        frames: [narrowOpened, narrowClosed, narrowInfoOpened, narrowInfoClosed].map((m) => m.frames.filter((f) => f.visible).length),
+        midOpen: narrowOpened.frames.find((f) => f.visible && f.inner > 0.3 && f.inner < 0.7),
+      })}`,
+    );
+    step("at 390 Files and Info cover the thread opaque on every frame while the content slides 24 px and fades, 240 ms in and 180 ms out; a share row returns to the highlighted message");
 
     // Reduced motion: opening and closing Files is the fade alone, and view changes in the panel are a short fade.
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await narrowToggle.click();
-    await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
-    const reducedNarrow = await page.evaluate(() => {
-      const info = getComputedStyle(document.querySelector(".pane.info")!);
-      return { animation: info.animationName, duration: info.animationDuration, transform: info.transform };
-    });
-    assert(reducedNarrow.animation === "fade-only" && reducedNarrow.duration === "0.24s" && reducedNarrow.transform === "none", `reduced motion at 390: ${JSON.stringify(reducedNarrow)}`);
-    await filesPane.getByRole("button", { name: "Done" }).first().click();
-    const reducedNarrowOut = await page.locator(".pane.info").evaluate((node) => getComputedStyle(node).animationName);
-    assert(reducedNarrowOut === "files-fade-out", `reduced motion close at 390: ${reducedNarrowOut}`);
+    for (const [name, toggle] of [
+      ["Files", narrowToggle],
+      ["Info", narrowInfoToggle],
+    ] as const) {
+      const opened = await sampleSide(page, async () => {
+        await toggle.click();
+        await page.locator(".shell[data-pane='info']").waitFor({ timeout: NAV_TIMEOUT });
+      });
+      checkSideFrames(`${name} opening at 390, reduced motion`, opened.frames, 390, { slide: false });
+      assert(opened.transition.property === "opacity", `${name} at 390 still slides with reduced motion: ${JSON.stringify(opened.transition)}`);
+      checkEasing(`${name} at 390, reduced motion`, opened.transition, true, false);
+      const closed = await sampleSide(page, async () => {
+        await page.locator(".pane.info").getByRole("button", { name: "Done" }).first().click();
+      });
+      checkSideFrames(`${name} closing at 390, reduced motion`, closed.frames, 390, { slide: false });
+      checkEasing(`${name} at 390, reduced motion`, closed.transition, false, false);
+      await page.locator(".shell:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+    }
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${base}/dashboard/threads/${threadId}?files`, { waitUntil: "networkidle" });
     await filesPane.locator(`.tf-row[data-file-id="${fileId}"]`).click();
     const stepAnimation = await filesPane.locator(".tf-view").evaluate((node) => getComputedStyle(node).animationName);
     assert(stepAnimation === "fade-only", `reduced motion still slides the panel: ${stepAnimation}`);
     await assertNoMiddleDots(page, "thread with Files at 1280");
-    await filesPane.getByRole("button", { name: "Done" }).first().click();
-    const reducedWide = await page.evaluate(() => {
-      const inner = getComputedStyle(document.querySelector(".info-inner")!);
-      return { transform: inner.transform, property: inner.transitionProperty, duration: inner.transitionDuration, width: Math.round(document.querySelector(".pane.info")!.getBoundingClientRect().width) };
+    // 1280, reduced: the column holds while the content fades out, then closes; Info the same.
+    const reducedFilesClosed = await sampleSide(page, async () => {
+      await filesPane.getByRole("button", { name: "Done" }).first().click();
     });
-    assert(
-      reducedWide.transform === "none" && reducedWide.property === "opacity" && reducedWide.duration === "0.18s" && reducedWide.width >= 359,
-      `reduced motion close at 1280 is not a fade in a held column: ${JSON.stringify(reducedWide)}`,
-    );
+    checkSideFrames("Files closing at 1280, reduced motion", reducedFilesClosed.frames, 1280, { slide: false });
+    checkEasing("Files at 1280, reduced motion", reducedFilesClosed.transition, false, false);
+    const held = reducedFilesClosed.frames.filter((frame) => frame.closing && frame.visible);
+    assert(held.length > 0 && held.every((frame) => frame.info.right - frame.info.left >= 359), `the column did not hold while Files faded at 1280: ${JSON.stringify(held)}`);
+    await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+    const reducedInfoOpened = await sampleSide(page, async () => {
+      await page.locator(".thread-view").getByRole("button", { name: "Show Info", exact: true }).click();
+      await page.locator("#info-pane").getByRole("button", { name: "Mute" }).waitFor({ timeout: NAV_TIMEOUT });
+    });
+    checkSideFrames("Info opening at 1280, reduced motion", reducedInfoOpened.frames, 1280, { slide: false });
+    checkEasing("Info at 1280, reduced motion", reducedInfoOpened.transition, true, false);
+    const reducedInfoClosed = await sampleSide(page, async () => {
+      await page.locator(".pane.info").getByRole("button", { name: "Done" }).first().click();
+    });
+    checkSideFrames("Info closing at 1280, reduced motion", reducedInfoClosed.frames, 1280, { slide: false });
+    checkEasing("Info at 1280, reduced motion", reducedInfoClosed.transition, false, false);
     await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
     await page.emulateMedia({ reducedMotion: null });
-    step("reduced motion: Files opens and closes with the fade alone, and the panel's view changes are a fade; no middle dots in the panel");
+    step("reduced motion: Files and Info open and close with the content's fade alone (240 ms in, 180 ms out) in an opaque pane at 390 and 1280, and the panel's view changes are a fade; no middle dots in the panel");
 
     // Projects -> Project -> File -> Diff -> Restore.
     await clickAndNavigate(page, page.getByRole("link", { name: /^Projects/ }), "**/dashboard/projects");

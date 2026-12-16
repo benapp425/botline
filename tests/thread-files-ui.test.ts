@@ -79,6 +79,14 @@ test("demo files: replies included, grouped by file, newest share first", () => 
   );
   const pin = lumen.messages.find((message) => message.id === "msg_l3");
   assert.ok(pin);
+  // Each share names who wrote its version, not who shared it: Lumen shared Harbor's tide v3, Harbor shared Lumen's harbor.md v7.
+  assert.deepEqual(
+    listed.files.map((file) => [file.shares[0]?.shared_by.id, file.shares[0]?.version_author?.id]),
+    [
+      ["bot_lumen", "bot_harbor"],
+      ["bot_harbor", "bot_lumen"],
+    ],
+  );
   // A second, newer share of harbor.md moves it to the top and counts both.
   const again: MessageView = { ...pin, id: "msg_l9", parent_id: null, created_at: "2026-12-15T21:40:00.000Z" };
   const twice = threadFilesFrom(lumen.id, "bot_harbor", [...lumen.messages, again], PROJECTS);
@@ -92,6 +100,7 @@ test("demo files: replies included, grouped by file, newest share first", () => 
   assert.equal(gone?.path, "old/gone.md");
   assert.equal(gone?.head_version_id, null);
   assert.equal(gone?.kind, null);
+  assert.equal(gone?.shares[0]?.version_author, null);
   // Demo shares carry their message's first line and the file its kind, like the server's.
   assert.deepEqual(
     listed.files.map((file) => [file.kind, file.shares.map((share) => share.message_line)]),
@@ -123,13 +132,17 @@ test("files stylesheet: motion is opacity only when reduced, and paths draw the 
   assert.match(css, /\.info-inner \{ width: var\(--side-pane-w\);/);
 });
 
-test("files list rows: a 36 px tile by type in the 40 px of the two text lines, so rows keep their height", () => {
+test("files list rows: a 36 px tile by type beside the two text lines, every row at least 67 px", () => {
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   const files = css.slice(css.indexOf("Thread Files: the side pane"));
-  assert.match(files, /\.tf-rows \.row \{ grid-template-columns: 36px minmax\(0, 1fr\); \}/);
+  // Every row is at least 67 px, so image rows match the rest at every width.
+  assert.match(files, /\.tf-rows \.row \{ grid-template-columns: 36px minmax\(0, 1fr\); min-height: 67px; align-content: center; \}/);
+  // Trails keep their lines' heights, so Untrusted or a count can't grow a row past the others or shift its lines.
+  assert.match(files, /\.tf-rows \.row-trail \{ line-height: 19px; \}/);
+  assert.match(files, /\.tf-rows \.tf-when \{ line-height: 20px; \}/);
   assert.match(files, /\.tf-tile \{[^}]*width: 36px; height: 36px;/);
   assert.match(files, /\.tf-thumb img \{[^}]*object-fit: cover;[^}]*border-radius: inherit;/);
-  // The row's height is set by its two lines (20 + 1 + 19 = 40), taller than the tile.
+  // The two lines (20 + 1 + 19 = 40) are taller than the tile.
   assert.match(css, /\.row-name \{[^}]*line-height: 20px;/);
   assert.match(css, /\.row-preview \{[^}]*line-height: 19px;/);
   assert.match(css, /\.row-main \{ min-width: 0; display: grid; gap: 1px; \}/);
@@ -143,6 +156,9 @@ test("history rows: the full author name on line 1; the note truncates on line 2
   assert.doesNotMatch(files, /\.tf-version-author \{[^}]*ellipsis/);
   assert.match(files, /\.tf-version-note \{[^}]*text-overflow: ellipsis; white-space: nowrap;/);
   assert.match(files, /\.tf-tags \{ display: inline-flex; flex: none; gap: 6px; \}/);
+  // The share label sits as far above its first row's text as History's label sits above its current row.
+  assert.match(files, /\.tf-section > \.tf-label \{ margin-bottom: 6px; \}/);
+  assert.match(files, /\.tf-history \.list-label, \.tf-label \{ padding: 4px 10px 8px; \}/);
   assert.match(files, /\.tf-tags \.version-tag \{ white-space: nowrap; \}/);
   const source = readFileSync(new URL("../components/dashboard/thread-files.tsx", import.meta.url), "utf8");
   const row = source.slice(source.indexOf('className="version-row"'), source.indexOf("</ol>"));
@@ -151,29 +167,55 @@ test("history rows: the full author name on line 1; the note truncates on line 2
   assert.ok(row.indexOf("tf-version-note") < row.indexOf("tf-tags"), "the note comes before the chips");
 });
 
-test("files motion: 240 ms in, 180 ms out, a 24 px slide and fade; the fade alone when motion is reduced", () => {
+test("side pane motion, Files and Info alike: opaque pane, content slides 24 px and fades, 240 ms ease-out in, 180 ms ease-in out", () => {
   const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
   const files = css.slice(css.indexOf("Thread Files: the side pane"));
-  assert.match(files, /@keyframes files-in \{ from \{ opacity: 0; transform: translateX\(24px\); \} to \{ opacity: 1; transform: none; \} \}/);
-  assert.match(files, /@keyframes files-out \{ from \{ visibility: visible; opacity: 1; transform: none; \} to \{ visibility: visible; opacity: 0; transform: translateX\(24px\); \} \}/);
-  // 1280: content pinned to the column's right edge; 240 in, 180 out, for the content and the column.
-  assert.match(files, /\.shell\[data-side="files"\] \.info \{ display: flex; justify-content: flex-end;/);
-  assert.match(files, /\.shell\[data-side="files"\] \.info-inner \{ flex: none; transition-duration: 180ms; \}/);
-  assert.match(files, /\.shell\[data-side="files"\]\[data-info="open"\] \.info-inner \{ transition-duration: 240ms; \}/);
-  assert.match(files, /\.shell\[data-side="files"\]\[data-closing="true"\] \{ transition-duration: 180ms; \}/);
-  // 390: Files fades and slides 24 px over the thread instead of pushing it.
-  assert.match(files, /\.shell\[data-side="files"\]\[data-pane="info"\] \.info \{ animation: files-in 240ms var\(--ease\); \}/);
-  assert.match(files, /\.shell\[data-side="files"\]\[data-closing="true"\]:not\(\[data-pane="info"\]\) \.info \{ animation: files-out 180ms var\(--ease\); \}/);
-  assert.match(files, /\.shell\[data-side="files"\]\[data-pane="info"\] \.detail \{ transform: none; filter: none; \}/);
+  assert.match(files, /:root \{ --side-in: 240ms; --side-out: 180ms; --ease-in: cubic-bezier\(0\.4, 0, 1, 1\); \}/);
+  assert.match(css, /--ease: cubic-bezier\(0\.2, 0\.7, 0\.2, 1\);/, "opening keeps the ease-out");
+  // The content moves; the rules don't name a side, so Info and Files share them.
+  assert.match(files, /\n\.info-inner \{ transform: translateX\(24px\); opacity: 0; transition: transform var\(--side-out\) var\(--ease-in\), opacity var\(--side-out\) var\(--ease-in\); \}/);
+  assert.match(files, /\n\.shell\[data-info="open"\] \.info-inner \{ transform: none; opacity: 1; transition-duration: var\(--side-in\); transition-timing-function: var\(--ease\); \}/);
+  assert.doesNotMatch(css, /data-side="files"\][^{]*\{[^}]*(animation|transition)/, "no motion rule is Files only");
+  assert.doesNotMatch(files, /@keyframes files-(in|out|fade-out)/, "the pane itself never fades");
+  // 1280: content pinned to the column's right edge; the column closes over 180 ms ease-in too.
+  assert.match(files, /\.info \{ display: flex; justify-content: flex-end; align-items: flex-start; \}/);
+  assert.match(files, /\.shell\[data-closing="true"\] \{ transition-duration: var\(--side-out\); transition-timing-function: var\(--ease-in\); \}/);
+  // 390: the pane covers the thread at once, held opaque while its content fades out; the thread stays put.
+  assert.match(files, /\.shell\[data-pane\] \.pane\.info \{ transition: none; \}/);
+  assert.match(files, /\.shell\[data-pane="info"\] \.detail \{ transform: none; filter: none; \}/);
+  assert.match(files, /\.shell\[data-closing="true"\]:not\(\[data-pane="info"\]\) \.pane\.info \{ animation: side-hold var\(--side-out\) linear; \}/);
+  assert.match(files, /@keyframes side-hold \{ from, to \{ visibility: visible; transform: none; \} \}/);
   const reduced = files.slice(files.indexOf("@media (prefers-reduced-motion: reduce)"));
-  assert.match(reduced, /\.shell\[data-side="files"\] \.info-inner \{ transition: opacity 180ms var\(--ease\) !important; \}/);
-  assert.match(reduced, /\.shell\[data-side="files"\]\[data-pane="info"\] \.info \{ animation: fade-only 240ms var\(--ease\) !important; \}/);
-  assert.match(reduced, /animation: files-fade-out 180ms var\(--ease\) !important;/);
-  assert.match(files, /@keyframes files-fade-out \{ from \{ visibility: visible; opacity: 1; \} to \{ visibility: visible; opacity: 0; \} \}/);
+  assert.match(reduced, /\.info-inner \{ transform: none !important; transition: opacity var\(--side-out\) var\(--ease-in\) !important; \}/);
+  assert.match(reduced, /\.shell\[data-info="open"\] \.info-inner \{ transition: opacity var\(--side-in\) var\(--ease\) !important; \}/);
+  assert.match(reduced, /\.shell\[data-pane\] \.pane\.info \{ opacity: 1 !important; transition: none !important; \}/);
+  assert.match(reduced, /\.shell\[data-closing="true"\]\[data-route="thread"\] \{ --side-w: 64px; --info-w: var\(--side-pane-w\); \}/);
   // The shell marks the close long enough for the 180 ms close to finish.
   const shell = readFileSync(new URL("../components/dashboard/shell.tsx", import.meta.url), "utf8");
   assert.match(shell, /export const SIDE_CLOSE_MS = 200;/);
   assert.match(shell, /data-closing=\{closing \? "true" : undefined\}/);
+});
+
+test("side pane headings focused in code show no ring; real controls keep theirs", () => {
+  const css = readFileSync(new URL("../app/globals.css", import.meta.url), "utf8");
+  assert.match(css, /\.pane\.info \[data-pane-title\]:focus, \.pane\.info \[data-pane-title\]:focus-visible \{ outline: none; \}/);
+  assert.match(css, /\n:focus-visible \{\n  outline: 2px solid var\(--signal\);/);
+  assert.match(css, /\.tf-code:focus-visible \{ outline: 2px solid var\(--signal\);/);
+});
+
+test("list rows name the newest shared version's author; Untrusted holds line 2 and the count moves up", () => {
+  const source = readFileSync(new URL("../components/dashboard/thread-files.tsx", import.meta.url), "utf8");
+  const row = source.slice(source.indexOf("{list.map((item) => {"), source.indexOf("</ul>"));
+  assert.match(row, /const author = latest\?\.version_author \?\? null;/);
+  assert.match(row, /const untrusted = author !== null && author\.id !== viewer\.as;/);
+  assert.match(row, /\{author \? <span className="tf-by">\{author\.name\}<\/span> : null\}/);
+  assert.doesNotMatch(row, /shared_by/, "the row never names the last sharer");
+  const [line1, line2] = row.split('<span className="row-preview tf-meta">');
+  assert.ok(line1 && line2);
+  assert.match(line1, /\{countUp \? <span className="tf-count">\{count\}<\/span> : null\}/, "the count joins the time on line 1");
+  assert.match(line2, /\{untrusted \? <span className="untrusted">Untrusted<\/span> : null\}/);
+  assert.match(line2, /\{count && !countUp \? <span className="tf-count">\{count\}<\/span> : null\}/);
+  assert.match(row, /const countUp = untrusted && count !== null;/);
 });
 
 test("files panel copy: Title Case headings and buttons, no middle dots, no emoji", () => {

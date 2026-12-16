@@ -1869,8 +1869,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   [data-theme="dark"] .sidebar { background: #0e0e0d; }
   .list { box-shadow: inset -1px 0 0 var(--hair); }
   .info { box-shadow: inset 1px 0 0 var(--hair); overflow-x: hidden; }
-  .info-inner { width: var(--side-pane-w); transform: translateX(24px); opacity: 0; transition: transform var(--motion) var(--ease), opacity var(--motion) var(--ease); }
-  .shell[data-info="open"] .info-inner { transform: none; opacity: 1; }
+  .info-inner { width: var(--side-pane-w); }
   .row[data-default="true"] { background: var(--selected); }
   .row[data-default="true"]::after, .rows > li:has(+ li > .row[data-default="true"]) > .row::after { opacity: 0; }
   .back { display: none; }
@@ -2069,7 +2068,6 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .msg-new, .avatar img, .avatar-fallback, .sheet-backdrop, .sheet, .sheet.alert, .reveal, .menu, .verified .sig { animation: fade-only 100ms linear both !important; }
   .btn:active:not(:disabled), .send:not(:disabled):active { transform: none; }
   .shell { transition: none !important; }
-  .info-inner { transform: none !important; transition: opacity 100ms linear !important; }
   .head-name .icon { transition: none; }
   .pane-inner[data-step] { animation: fade-only 100ms linear !important; }
   ::view-transition-group(*) { animation: none !important; }
@@ -2442,28 +2440,29 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 }
 
 /*
- * Opening and closing Files: the content slides 24 px in from the right and
- * fades, 240 ms ease-out in, 180 ms out. The shell carries data-closing while
- * it closes, with the content still in the pane. At 1280 the column eases
- * with it and the content is pinned to the column's right edge, so it moves
- * 24 px rather than riding the column's edge across the screen. At 390 Files
- * opens over the thread, which stays put. Info keeps its own motion.
+ * Opening and closing the side pane, Files and Info alike. The pane is opaque
+ * on every frame; only its content moves, 24 px in from the right with a fade,
+ * 240 ms ease-out in and 180 ms ease-in out. The shell carries data-closing
+ * while it closes, with the content still in the pane. At 1280 the column
+ * eases with it and the content is pinned to the column's right edge, so it
+ * moves 24 px rather than riding the column's edge across the screen. At 390
+ * the pane covers the thread from the first frame and the thread stays put.
  */
+:root { --side-in: 240ms; --side-out: 180ms; --ease-in: cubic-bezier(0.4, 0, 1, 1); }
+.info-inner { transform: translateX(24px); opacity: 0; transition: transform var(--side-out) var(--ease-in), opacity var(--side-out) var(--ease-in); }
+.shell[data-info="open"] .info-inner { transform: none; opacity: 1; transition-duration: var(--side-in); transition-timing-function: var(--ease); }
 @media (min-width: 1100px) {
-  .shell[data-side="files"] .info { display: flex; justify-content: flex-end; align-items: flex-start; }
-  .shell[data-side="files"] .info-inner { flex: none; transition-duration: 180ms; }
-  .shell[data-side="files"][data-info="open"] .info-inner { transition-duration: 240ms; }
-  .shell[data-side="files"][data-closing="true"] { transition-duration: 180ms; }
+  .info { display: flex; justify-content: flex-end; align-items: flex-start; }
+  .info-inner { flex: none; }
+  .shell[data-closing="true"] { transition-duration: var(--side-out); transition-timing-function: var(--ease-in); }
 }
 @media (max-width: 1099px) {
-  .shell[data-side="files"] .info { transition: none; }
-  .shell[data-side="files"][data-pane="info"] .info { animation: files-in 240ms var(--ease); }
-  .shell[data-side="files"][data-closing="true"]:not([data-pane="info"]) .info { animation: files-out 180ms var(--ease); }
-  .shell[data-side="files"][data-pane="info"] .detail { transform: none; filter: none; }
+  .shell[data-pane] .pane.info { transition: none; }
+  .shell[data-pane="info"] .detail { transform: none; filter: none; }
+  /* Closing, the pane stays over the thread, opaque, while its content fades out. */
+  .shell[data-closing="true"]:not([data-pane="info"]) .pane.info { animation: side-hold var(--side-out) linear; }
 }
-@keyframes files-in { from { opacity: 0; transform: translateX(24px); } to { opacity: 1; transform: none; } }
-@keyframes files-out { from { visibility: visible; opacity: 1; transform: none; } to { visibility: visible; opacity: 0; transform: translateX(24px); } }
-@keyframes files-fade-out { from { visibility: visible; opacity: 1; } to { visibility: visible; opacity: 0; } }
+@keyframes side-hold { from, to { visibility: visible; transform: none; } }
 .side-view { min-height: 100%; display: flex; flex-direction: column; }
 .side-view > * { flex: 1 0 auto; }
 .side-view[data-swap="true"] { animation: side-swap var(--motion) var(--ease); }
@@ -2481,8 +2480,9 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf .row-name, .tf-path, .tf .pane-title, .tf-intro, .tf-project, .tf-share-sub, .tf-binary-title, .tf .empty h2, .tf .empty p { font-variant-numeric: normal; }
 
 .tf-intro { padding: 2px 18px 2px; color: var(--ink-2); font-size: 13px; line-height: 18px; }
-/* A 36 px tile by file type; the two text lines (40 px) still set the row's height. */
-.tf-rows .row { grid-template-columns: 36px minmax(0, 1fr); }
+/* A 36 px tile by file type, centred on the two text lines. */
+/* Every row is 67 px at least, whatever its tile or trail; the content sits centred in it. */
+.tf-rows .row { grid-template-columns: 36px minmax(0, 1fr); min-height: 67px; align-content: center; }
 .tf-rows .row-name { font-weight: 500; font-size: 14px; }
 .tf-rows .row::after { left: 58px; }
 .tf-tile { position: relative; align-self: center; width: 36px; height: 36px; border-radius: 9px; color: var(--ink-2); overflow: hidden; }
@@ -2508,11 +2508,16 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf-version { font-size: 12.5px; color: var(--ink-2); }
 .tf-gone, .tf-count { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; }
 .tf-rows .row-trail .untrusted { font-size: 12px; }
+/* The trails keep their lines' heights (20 and 19 px), so Untrusted or a count never makes a row taller or shifts a line. */
+.tf-rows .row-trail { line-height: 19px; }
+.tf-rows .tf-when { line-height: 20px; }
+/* Beside the time, the count takes the time's size, so the two share a baseline. */
+.tf-rows .tf-when .tf-count { font-size: 13px; }
 
 .tf-head { display: grid; gap: 2px; padding: 6px 20px 14px; }
 .tf-path { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
-.tf-path:focus { outline: none; }
-.tf-path:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; border-radius: 4px; }
+/* The side pane's headings take focus in code (tabindex -1) to name the view; they are not controls, so no ring. */
+.pane.info [data-pane-title]:focus, .pane.info [data-pane-title]:focus-visible { outline: none; }
 .tf-project { color: var(--ink-2); font-size: 13px; line-height: 18px; }
 .tf-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 0 16px 12px; }
 .tf-content { padding: 0 12px; min-width: 0; }
@@ -2553,6 +2558,12 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 .tf-tags { display: inline-flex; flex: none; gap: 6px; }
 .tf-tags .version-tag { white-space: nowrap; }
 .tf-section { padding: 18px 8px 0; }
+/*
+ * Under History the first row is the current version, so its tint starts 24 px (the label's 8 px padding and
+ * 16 px margin) under the label. Share rows have no tint and their text starts 10 px into the row, so the label
+ * here keeps 6 px of margin: the first share's text lands where History's first row starts, about 25 px down.
+ */
+.tf-section > .tf-label { margin-bottom: 6px; }
 .tf-shares { display: grid; gap: 2px; }
 .tf-share {
   display: grid;
@@ -2604,19 +2615,16 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 @media (prefers-reduced-motion: reduce) {
   .side-view[data-swap], .tf-view[data-dir] { animation: fade-only 100ms linear !important; }
-  /* Files opens and closes with the fade alone: 240 ms in, 180 ms out, no slide. */
-  .shell[data-side="files"] .info-inner { transition: opacity 180ms var(--ease) !important; }
-  .shell[data-side="files"][data-info="open"] .info-inner { transition-duration: 240ms !important; }
+  /* The side pane opens and closes with its content's fade alone: 240 ms ease-out in, 180 ms ease-in out, no slide. */
+  .info-inner { transform: none !important; transition: opacity var(--side-out) var(--ease-in) !important; }
+  .shell[data-info="open"] .info-inner { transition: opacity var(--side-in) var(--ease) !important; }
   @media (min-width: 1100px) {
-    /* The column doesn't ease here, so it holds while Files fades out, then closes. */
-    .shell[data-side="files"][data-closing="true"][data-route="thread"] { --side-w: 64px; --info-w: var(--side-pane-w); }
+    /* The column doesn't ease here, so it holds while the content fades out, then closes. */
+    .shell[data-closing="true"][data-route="thread"] { --side-w: 64px; --info-w: var(--side-pane-w); }
   }
   @media (max-width: 1099px) {
-    .shell[data-side="files"] .info { transition: none !important; }
-    .shell[data-side="files"][data-pane="info"] .info { animation: fade-only 240ms var(--ease) !important; }
-    .shell[data-side="files"][data-closing="true"]:not([data-pane="info"]) .info { animation: files-fade-out 180ms var(--ease) !important; }
-    /* The thread stays under Files until it has faded in. */
-    .shell[data-side="files"][data-pane="info"] .detail { opacity: 1 !important; transition: visibility 0s linear 240ms !important; }
+    /* The pane itself never fades: it is opaque from its first frame to its last. */
+    .shell[data-pane] .pane.info { opacity: 1 !important; transition: none !important; }
   }
   .msg[data-jumped="true"]::after { animation: jump-glow 1600ms linear both; }
   .tf-share { transition: none; }

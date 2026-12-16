@@ -668,6 +668,11 @@ export type ThreadFileShare = {
   version_number: number | null;
   version_label: string | null;
   shared_by: PublicBot;
+  /**
+   * The bot that wrote the shared version, which may not be the bot that
+   * shared it. Null when the version is gone or the file is unavailable.
+   */
+  version_author: PublicBot | null;
   shared_at: string;
   /**
    * The sharing message's first line of text, trimmed, at most 80 characters

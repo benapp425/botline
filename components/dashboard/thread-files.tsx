@@ -318,36 +318,48 @@ export function ThreadFiles({
             <ul className="rows tf-rows" aria-label="Shared Files">
               {list.map((item) => {
                 const latest = item.shares[0];
+                /* Line 2 names who wrote the newest shared version, not who shared it last. */
+                const author = latest?.version_author ?? null;
+                const untrusted = author !== null && author.id !== viewer.as;
+                const count = item.share_count > 1 ? shareCount(item.share_count) : null;
+                /* Untrusted always holds line 2; the share count then moves up beside the time. */
+                const countUp = untrusted && count !== null;
+                const label = [
+                  item.path,
+                  formatWhen(item.last_shared_at),
+                  countUp ? count.toLowerCase() : null,
+                  latest?.version_label && author ? `${latest.version_label} by ${author.name}` : (latest?.version_label ?? author?.name ?? null),
+                  untrusted ? "untrusted" : null,
+                  count && !countUp ? count.toLowerCase() : null,
+                  item.available ? null : "unavailable",
+                ]
+                  .filter(Boolean)
+                  .join(", ");
                 return (
                   <li key={item.file_id}>
-                    <button
-                      type="button"
-                      className="row tf-row"
-                      data-file-id={item.file_id}
-                      aria-label={`${item.path}, ${latest?.version_label ?? "removed version"}, shared by ${latest?.shared_by.name ?? "a bot"}${latest ? `, ${sharedWhen(latest)}` : ""}${
-                        latest && latest.shared_by.id !== viewer.as ? ", untrusted" : ""
-                      }${item.share_count > 1 ? `, ${shareCount(item.share_count).toLowerCase()}` : ""}${item.available ? "" : ", unavailable"}`}
-                      onClick={() => show(item.file_id)}
-                    >
+                    <button type="button" className="row tf-row" data-file-id={item.file_id} aria-label={label} onClick={() => show(item.file_id)}>
                       <FileTile file={item} versions={versions} />
                       <span className="row-main">
                         <span className="row-line">
                           <span className="row-name mono" title={item.path}>
                             {item.path}
                           </span>
-                          <time className="row-time" dateTime={item.last_shared_at}>
-                            {formatWhen(item.last_shared_at)}
-                          </time>
+                          <span className="row-trail tf-when">
+                            <time className="row-time" dateTime={item.last_shared_at}>
+                              {formatWhen(item.last_shared_at)}
+                            </time>
+                            {countUp ? <span className="tf-count">{count}</span> : null}
+                          </span>
                         </span>
                         <span className="row-line">
                           <span className="row-preview tf-meta">
                             {latest?.version_label ? <span className="mono tf-version">{latest.version_label}</span> : null}
-                            {latest ? <span className="tf-by">{latest.shared_by.name}</span> : null}
+                            {author ? <span className="tf-by">{author.name}</span> : null}
                           </span>
                           <span className="row-trail">
-                            {latest ? <Untrusted by={latest.shared_by} viewer={viewer} /> : null}
+                            {untrusted ? <span className="untrusted">Untrusted</span> : null}
                             {!item.available ? <span className="tf-gone">Unavailable</span> : null}
-                            {item.share_count > 1 ? <span className="tf-count">{shareCount(item.share_count)}</span> : null}
+                            {count && !countUp ? <span className="tf-count">{count}</span> : null}
                           </span>
                         </span>
                       </span>
