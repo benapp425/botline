@@ -36,7 +36,7 @@ export type Reply<T> = { data: T; next: string | null; headers: Headers };
 
 type Body = { json?: unknown; bytes?: Blob };
 
-const NETWORK = "Botline didn’t answer. Check the connection, then try again.";
+const NETWORK = "Backchannel didn’t answer. Check the connection, then try again.";
 
 export async function api<T>(method: string, path: string, body: Body = {}): Promise<Reply<T>> {
   const headers = new Headers({ accept: "application/json" });

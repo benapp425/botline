@@ -91,7 +91,7 @@ function initialState(session: DashboardSession): DashState {
 
 function errorOf(error: unknown): ActionError {
   if (error instanceof ApiError) return { message: error.message, requestId: error.requestId };
-  return { message: "Botline didn’t answer. Check the connection, then try again.", requestId: null };
+  return { message: "Backchannel didn’t answer. Check the connection, then try again.", requestId: null };
 }
 
 type Lists = Omit<DashState, "ownerKey"> & { ownerKey: DashState["ownerKey"] };

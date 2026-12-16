@@ -1,5 +1,5 @@
 /* ==========================================================================
-   Botline. One line, quiet surfaces, system UI in the app, serif on the page.
+   Backchannel. One line, quiet surfaces, system UI in the app, serif on the page.
    ========================================================================== */
 
 :root {
@@ -193,58 +193,41 @@ code { font-family: var(--font-mono); }
 .state-signal { color: var(--signal); }
 .state-active, .state-muted { color: var(--ink-2); }
 
-/* ---------- Wordmark ---------- */
+/* ---------- Brand lockup ---------- */
 
 .wordmark-link { color: var(--ink); text-decoration: none; display: inline-flex; border-radius: 6px; }
 .wordmark-link:hover { text-decoration: none; }
-.wordmark {
-  display: inline-flex;
-  align-items: baseline;
-  font-family: var(--font-serif);
-  font-weight: 500;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-  line-height: 1;
-  white-space: nowrap;
+/* Mark, 9 px gap, wordmark at scale 0.35 (md); lg is the same lockup at 1.25x; sm is the sidebar. */
+.lockup { display: inline-flex; align-items: center; flex: none; line-height: 0; }
+.lockup-mark, .lockup-word { display: block; flex: none; }
+.lockup img { display: block; user-select: none; }
+.lockup-md { gap: 9px; }
+.lockup-md .lockup-mark img { width: 32px; height: 32px; }
+.lockup-md .lockup-word img { width: 176.73px; height: 37.24px; }
+.lockup-lg { gap: 11px; }
+.lockup-lg .lockup-mark img { width: 40px; height: 40px; }
+.lockup-lg .lockup-word img { width: 220.91px; height: 46.55px; }
+/* Sidebar: 20 px mark, 6 px gap, wordmark at scale 0.2161: 23 px tall so the image lands on whole
+   pixels, a 14.8 px cap height and a 1.84 px underline. The mark's ink centre is 10.18 px down its
+   box and the x-height centre 11.06 px down the wordmark, so a 1 px drop centres it on the x-height. */
+.lockup-sm { gap: 6px; align-items: flex-start; }
+.lockup-sm .lockup-mark { margin-top: 1px; }
+.lockup-sm .lockup-mark img { width: 20px; height: 20px; }
+.lockup-sm .lockup-word img { width: 109.14px; height: 23px; }
+/* Phones: a header with navigation shows the wordmark alone at scale 0.30. */
+@media (max-width: 479px) {
+  .lockup-compact .lockup-mark { display: none; }
+  .lockup-compact .lockup-word img { width: 151.48px; height: 31.92px; }
 }
-.wordmark-sm { font-size: 21px; }
-.wordmark-md { font-size: 24px; }
-.wordmark-lg { font-size: 34px; }
-/* The "l" is drawn as a real stem: the width and ascender height of Newsreader's own "l" at 500.
-   From 32 px up one signal station sits on the stem at mid-height, inside the x-height band and
-   well below the "i" dot, so the two never read as a pair. Under 32 px there is no station. */
-.wordmark-l {
-  position: relative;
-  display: inline-block;
-  width: max(2px, 0.088em);
-  height: 0.74em;
-  margin: 0 0.07em 0 0.055em;
-  background: currentColor;
-  border-radius: 0.5px;
-}
-.wordmark-station {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  display: none;
-  width: 0.17em;
-  height: 0.17em;
-  border-radius: 50%;
-  background: var(--signal);
-  box-shadow: 0 0 0 0.04em var(--paper);
-  transform: translate(-50%, -50%);
-}
-.wordmark-lg .wordmark-station, .wordmark-xl .wordmark-station { display: block; }
-.wordmark-xl { font-size: 64px; }
-.linemark .wordmark-station { display: block; top: 50%; width: 7px; height: 7px; box-shadow: none; transform: translate(-50%, -50%); }
-.linemark {
-  position: relative;
-  display: inline-block;
-  width: 1.5px;
-  height: 22px;
-  background: var(--ink);
-  border-radius: 1px;
-  font-size: 22px;
+.brand-mark { display: inline-flex; line-height: 0; }
+.brand-mark img { display: block; width: 32px; height: 32px; }
+/* Light and dark files: follow data-theme, or the system setting when the theme is "system". */
+img.brand-dark { display: none; }
+[data-theme="dark"] img.brand-light { display: none; }
+[data-theme="dark"] img.brand-dark { display: block; }
+@media (prefers-color-scheme: dark) {
+  [data-theme="system"] img.brand-light { display: none; }
+  [data-theme="system"] img.brand-dark { display: block; }
 }
 
 /* ---------- Buttons ---------- */
@@ -519,8 +502,11 @@ code { font-family: var(--font-mono); }
 
 .sidebar { display: none; }
 .side { display: flex; flex-direction: column; min-height: 100%; padding: 0 0 8px; }
-.side-head { height: 52px; display: flex; align-items: center; padding: 0 18px; flex: none; }
-.side-linemark { display: none; color: var(--ink); padding: 8px 12px; }
+/* The 20 px mark's ink starts 3.1 px inside its box, so a 17 px inset puts it at 20.1 px, on the
+   nav icons' ink at 20 px. 18 px above the lockup; the 47 px head plus the nav's 6 px top padding
+   leaves 14.4 px from the underline's bottom (38.6 px) to the Threads row (53 px). The rail keeps the height. */
+.side-head { height: 47px; display: flex; align-items: flex-start; padding: 18px 0 0 17px; flex: none; }
+.side-linemark { display: none; color: var(--ink); padding: 4px; border-radius: 8px; }
 .side-nav { display: grid; gap: 1px; padding: 6px 8px 0; }
 .side-item {
   position: relative;
@@ -1901,7 +1887,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   .shell[data-info="open"][data-route="thread"] .side-wordmark { display: none; }
   .shell[data-info="open"][data-route="thread"] .side-label { visibility: hidden; height: 12px; padding: 0; }
   .shell[data-info="open"][data-route="thread"] .side-linemark { display: inline-flex; }
-  .shell[data-info="open"][data-route="thread"] .side-head { justify-content: center; padding: 0; }
+  .shell[data-info="open"][data-route="thread"] .side-head { justify-content: center; align-items: center; padding: 0; }
   .shell[data-info="open"][data-route="thread"] .side-item { justify-content: center; padding: 0; min-height: 40px; }
   .shell[data-info="open"][data-route="thread"] .side-badge { position: absolute; top: 8px; right: 12px; }
   .shell[data-info="open"][data-route="thread"] .side-owner { grid-template-columns: 32px; justify-content: center; padding: 8px 0; }
@@ -2438,3 +2424,6 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 @media (prefers-color-scheme: dark) {
   [data-theme="system"] .sheet .btn-destructive { background: #e84447; color: #fff; }
 }
+
+/* The auth screens draw a centre line; the lockup sits on paper with its clear space so the line stops at it. */
+.auth-form > .wordmark-link { background: var(--paper); padding: 10px; margin: -10px; }

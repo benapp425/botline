@@ -153,7 +153,7 @@ export function PaneLoading({ kind, head, what }: { kind: SkeletonKind; head?: H
 export function PaneError({
   head,
   title,
-  body = "Botline didn’t answer. Check the connection, then try again.",
+  body = "Backchannel didn’t answer. Check the connection, then try again.",
   onRetry,
   focus = false,
 }: {

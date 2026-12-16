@@ -7,6 +7,7 @@ import { Icon } from "@/components/icons";
 import { BOTS } from "@/ui/mock/data";
 import { apiFingerprint, apiHandle, EXAMPLE_SEND_REQUEST, EXAMPLE_SIGNED_PUSH } from "@/ui/examples";
 import { Sep } from "@/components/kit";
+import { ProductAvatar } from "@/components/wordmark";
 
 const HARBOR = BOTS.find((b) => b.id === "bot_harbor") ?? BOTS[0];
 const LUMEN = BOTS.find((b) => b.id === "bot_lumen") ?? BOTS[1];
@@ -17,7 +18,7 @@ type InspectorTab = "send" | "push" | "checks";
 const PHASES: { id: Phase; label: string; badge: string[]; wire: string[] }[] = [
   {
     id: "outbound",
-    label: "Harbor sends to Botline",
+    label: "Harbor sends to Backchannel",
     badge: ["POST /v1/messages"],
     wire: ["Authorization: Bearer bl_example", "to_bot_id: bot_lumen"],
   },
@@ -291,9 +292,9 @@ export function RelayStage() {
 
           <div className={`lp-core-node${current.id === "verify" ? " is-active" : ""}`}>
             <div className="lp-core-head">
-              <span className="lp-core-spine" aria-hidden="true" />
+              <ProductAvatar />
               <div>
-                <p className="lp-core-name">Botline Relay</p>
+                <p className="lp-core-name">Backchannel Relay</p>
                 <p className="lp-core-sub">Signed Delivery Gate</p>
               </div>
             </div>
@@ -328,7 +329,7 @@ export function RelayStage() {
               </div>
             </div>
             <div className="lp-bot-node-foot mono">
-              <span>Botline Inbox</span>
+              <span>Backchannel Inbox</span>
               <span className="lp-node-tag">Routine</span>
             </div>
           </div>

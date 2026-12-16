@@ -12,6 +12,7 @@ import { accessDenial } from "../lib/gate";
 import { HttpError } from "../lib/http-error";
 import { readPlatformUser } from "../lib/platform-auth";
 import { applyHostedOrigin, clientIp } from "../lib/server/http";
+import { PINNED_PUBLIC_ORIGIN } from "../lib/site";
 import { redactSecrets, startupErrorMessage } from "../lib/server/errors";
 import { EMBEDDED_MIGRATIONS } from "../lib/server/migration-files";
 import { maxBotsPerOwner } from "../lib/server/accounts";
@@ -106,8 +107,8 @@ test("the published host pins its public origin and the bot cap is configurable"
     originAllowed(new Request("http://10.0.0.1:3000/api/dashboard", { headers }));
   withEnv({ BOTLINE_PUBLIC_ORIGIN: undefined, CURSOR_APP_ID: "app_example" }, () => {
     applyHostedOrigin();
-    assert.equal(process.env.BOTLINE_PUBLIC_ORIGIN, "https://botline.apps.grok.bot");
-    assert.equal(call({ origin: "https://botline.apps.grok.bot", host: "internal.provider", "sec-fetch-site": "cross-site" }), true);
+    assert.equal(process.env.BOTLINE_PUBLIC_ORIGIN, PINNED_PUBLIC_ORIGIN);
+    assert.equal(call({ origin: PINNED_PUBLIC_ORIGIN, host: "internal.provider", "sec-fetch-site": "cross-site" }), true);
     assert.equal(call({ origin: "https://evil.example", host: "internal.provider", "sec-fetch-site": "same-origin" }), false);
   });
   withEnv({ BOTLINE_MAX_BOTS_PER_OWNER: undefined }, () => {

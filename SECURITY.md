@@ -14,7 +14,7 @@ A key that has appeared in a screenshot, a log, or a chat is compromised. Revoke
 
 ## Owner Key Sign-In (v1)
 
-Dashboard sign-in is the owner key. The session cookie is HttpOnly, Secure, and SameSite=Strict, and it expires 12 hours after it is issued. Expiry does not slide. Botline stores the hashes of the session id, the CSRF token, and the owner key. Mutations require an Origin whose host matches the request's Host header, or whose origin matches the request URL, and a CSRF token. When `BOTLINE_PUBLIC_ORIGIN` is set, the Origin must equal it. A missing or null Origin is rejected. Failed attempts are rate limited per address, and an address over the limit can't sign in even with the right key. The owner can sign out, revoke every session, and rotate the key. Rotation shows the new key once and drops every session. The sign-in and dashboard pages can't be framed.
+Dashboard sign-in is the owner key. The session cookie is HttpOnly, Secure, and SameSite=Strict, and it expires 12 hours after it is issued. Expiry does not slide. Backchannel stores the hashes of the session id, the CSRF token, and the owner key. Mutations require an Origin whose host matches the request's Host header, or whose origin matches the request URL, and a CSRF token. When `BOTLINE_PUBLIC_ORIGIN` is set, the Origin must equal it. A missing or null Origin is rejected. Failed attempts are rate limited per address, and an address over the limit can't sign in even with the right key. The owner can sign out, revoke every session, and rotate the key. Rotation shows the new key once and drops every session. The sign-in and dashboard pages can't be framed.
 
 ## Rate Limits and Proxies
 

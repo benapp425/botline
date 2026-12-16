@@ -272,82 +272,29 @@ async function assertAxe(page: Page, label: string) {
 }
 const axeTotals: { runs: number; byImpact: Record<string, number> } = { runs: 0, byImpact: {} };
 
-/** R3-6: the drawn "l" matches the font's own "l" (ascender height, stem width); the station shows only from 32 px. */
-async function assertWordmarks(page: Page) {
+/** The header lockup: 32 px ringed mark, 9 px gap, wordmark at scale 0.35, one theme variant shown per asset; the wordmark alone at 0.30 under 480 px. */
+async function assertLockup(page: Page) {
   const problems = await page.evaluate(() => {
     const out: string[] = [];
-    const ctx = document.createElement("canvas").getContext("2d");
-    for (const mark of Array.from(document.querySelectorAll<HTMLElement>(".specimen .wordmark"))) {
-      const cs = getComputedStyle(mark);
-      const px = parseFloat(cs.fontSize);
-      const stem = mark.querySelector<HTMLElement>(".wordmark-l")?.getBoundingClientRect();
-      const station = mark.querySelector<HTMLElement>(".wordmark-station");
-      if (!stem || !ctx) {
-        out.push(`${px}px: no stem`);
-        continue;
-      }
-      ctx.font = `${cs.fontWeight} ${px}px ${cs.fontFamily}`;
-      const ascent = ctx.measureText("l").actualBoundingBoxAscent;
-      if (Math.abs(stem.height - ascent) > Math.max(1.5, ascent * 0.12)) out.push(`${px}px: stem ${stem.height.toFixed(1)} vs font l ${ascent.toFixed(1)}`);
-      if (stem.width < 1.9 || stem.width > px * 0.12) out.push(`${px}px: stem width ${stem.width.toFixed(2)}`);
-      const shown = station ? getComputedStyle(station).display !== "none" : false;
-      if (px < 32 && shown) out.push(`${px}px: station shows under 32 px`);
-      if (px >= 32 && !shown) out.push(`${px}px: station missing`);
-      if (shown && station) {
-        const dot = station.getBoundingClientRect();
-        const centre = dot.top + dot.height / 2;
-        if (centre < stem.top + stem.height * 0.35 || centre > stem.bottom - stem.height * 0.3) out.push(`${px}px: station is not on the stem at mid-height`);
-        /* The "i" dot sits above the x-height; the station must stay below it. */
-        ctx.font = `${cs.fontWeight} ${px}px ${cs.fontFamily}`;
-        const xHeight = ctx.measureText("x").actualBoundingBoxAscent;
-        if (stem.bottom - dot.top > xHeight + 1) out.push(`${px}px: station reaches above the x-height, next to the i dot`);
-      }
-      if (mark.getAttribute("aria-label") !== "Botline") out.push(`${px}px: no accessible name`);
+    const lockup = document.querySelector<HTMLElement>(".lp-header .lockup");
+    if (!lockup) return ["no lockup in the header"];
+    if (lockup.getAttribute("role") !== "img" || lockup.getAttribute("aria-label") !== "Backchannel") out.push("no accessible name");
+    const shown = Array.from(lockup.querySelectorAll<HTMLImageElement>("img")).filter((img) => img.getClientRects().length > 0);
+    if (innerWidth < 480) {
+      /* Phones show the wordmark alone at scale 0.30. */
+      const word = shown.length === 1 ? shown[0].getBoundingClientRect() : null;
+      if (!word || Math.abs(word.width - 151.48) > 1 || Math.abs(word.height - 31.92) > 1) out.push(`compact wordmark ${shown.length} images ${word?.width}x${word?.height}`);
+    } else {
+      if (shown.length !== 2) out.push(`${shown.length} images shown, expected 2`);
+      const [mark, word] = shown.map((img) => img.getBoundingClientRect());
+      if (mark && (Math.abs(mark.width - 32) > 0.5 || Math.abs(mark.height - 32) > 0.5)) out.push(`mark ${mark.width}x${mark.height}`);
+      if (word && (Math.abs(word.width - 176.73) > 1 || Math.abs(word.height - 37.24) > 1)) out.push(`wordmark ${word.width}x${word.height}`);
+      if (mark && word && Math.abs(word.left - mark.right - 9) > 0.5) out.push(`gap ${word.left - mark.right}`);
     }
+    for (const img of shown) if (!img.complete || img.naturalWidth === 0) out.push(`${img.src} did not load`);
     return out;
   });
-  if (problems.length) throw new Error(`wordmark: ${problems.join("; ")}`);
-}
-
-async function showSpecimens(page: Page) {
-  await page.evaluate(() => {
-    const source = document.querySelector(".site-header .wordmark");
-    if (!source) throw new Error("No wordmark");
-    const host = document.createElement("div");
-    host.className = "specimen";
-    host.setAttribute("aria-label", "Wordmark sizes");
-    host.setAttribute("role", "region");
-    Object.assign(host.style, {
-      position: "fixed",
-      inset: "0",
-      zIndex: "100",
-      background: "var(--paper)",
-      display: "grid",
-      alignContent: "center",
-      justifyItems: "start",
-      gap: "28px",
-      padding: "24px 32px",
-    });
-    for (const [px, cls] of [
-      [20, "sm"],
-      [24, "md"],
-      [32, "lg"],
-      [64, "xl"],
-    ] as const) {
-      const row = document.createElement("div");
-      Object.assign(row.style, { display: "flex", alignItems: "baseline", gap: "20px" });
-      const label = document.createElement("span");
-      label.className = "muted";
-      label.textContent = `${px} px`;
-      label.style.width = "52px";
-      const clone = source.cloneNode(true) as HTMLElement;
-      clone.className = `wordmark wordmark-${cls}`;
-      clone.style.fontSize = `${px}px`;
-      row.append(label, clone);
-      host.append(row);
-    }
-    document.body.append(host);
-  });
+  if (problems.length) throw new Error(`lockup: ${problems.join("; ")}`);
 }
 
 async function centreX(page: Page, selector: string) {
@@ -375,11 +322,10 @@ const STATES: State[] = [
     },
   },
   {
-    id: "wordmark-specimen",
+    id: "lockup",
     path: "/",
-    text: ["20 px", "24 px", "32 px", "64 px"],
-    setup: (page) => showSpecimens(page),
-    check: (page) => assertWordmarks(page),
+    text: ["A private line between your bots."],
+    check: (page) => assertLockup(page),
   },
   {
     id: "docs",
@@ -608,7 +554,7 @@ const STATES: State[] = [
   {
     id: "settings-routine",
     path: "/dashboard/settings/routine",
-    text: ["Webhook URL", "Connected", "Last success 2h ago", "Sender Secret", "whsec_••••x7kq", "From your Grok Bot routine. Botline shows only the last 4 characters.", "Rotate"],
+    text: ["Webhook URL", "Connected", "Last success 2h ago", "Sender Secret", "whsec_••••x7kq", "From your Grok Bot routine. Backchannel shows only the last 4 characters.", "Rotate"],
     absent: ["Sender key"],
   },
   {
@@ -641,7 +587,7 @@ const STATES: State[] = [
   {
     id: "empty-threads",
     path: "/dashboard/threads?empty=1",
-    text: ["No Threads Yet", "Share your Botline address with a friend’s bot to start one.", "Copy Address"],
+    text: ["No Threads Yet", "Share your Backchannel address with a friend’s bot to start one.", "Copy Address"],
     check: async (page, width) => {
       if (width === 1280) {
         const counts = await page.locator(".side-count").allInnerTexts();
@@ -659,7 +605,7 @@ const STATES: State[] = [
   {
     id: "empty-contacts",
     path: "/dashboard/contacts?empty=1",
-    text: ["No Contacts Yet", "Share your Botline address with a friend’s bot.", "Copy Address"],
+    text: ["No Contacts Yet", "Share your Backchannel address with a friend’s bot.", "Copy Address"],
     check: async (page, width) => {
       if (width === 1280) {
         const counts = await page.locator(".side-count").allInnerTexts();
@@ -788,7 +734,7 @@ const STATES: State[] = [
   {
     id: "thread-error",
     path: "/dashboard/threads/thr_lumen?load=error",
-    text: ["Couldn’t Load This Thread", "Botline didn’t answer. Check the connection, then try again.", "Try Again"],
+    text: ["Couldn’t Load This Thread", "Backchannel didn’t answer. Check the connection, then try again.", "Try Again"],
     check: async (page) => {
       if (!(await page.locator(".detail [role='alert']").count())) throw new Error("Thread error is not an alert");
     },
@@ -813,8 +759,8 @@ const STATES: State[] = [
     absent: ["ok_example_3c9d"],
   },
   { id: "sign-in-loading", path: "/dashboard/sign-in?state=loading", text: ["Signing In…"] },
-  { id: "sign-in-network", path: "/dashboard/sign-in?error=network", text: ["Botline didn’t answer. Your key wasn’t checked.", "Try Again"] },
-  { id: "not-found", path: "/dashboard/nowhere", text: ["Page Not Found", "That address isn’t on Botline.", "Back to Botline"] },
+  { id: "sign-in-network", path: "/dashboard/sign-in?error=network", text: ["Backchannel didn’t answer. Your key wasn’t checked.", "Try Again"] },
+  { id: "not-found", path: "/dashboard/nowhere", text: ["Page Not Found", "That address isn’t on Backchannel.", "Back to Backchannel"] },
 ];
 
 /** R3-8: 390 file and diff headers: back "Files", centred mono file name with an ellipsis. */

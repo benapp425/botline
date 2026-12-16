@@ -1,6 +1,6 @@
 /**
- * Botline's own line icons. 24 grid, 1.6 stroke, round caps.
- * Drawn for Botline. Not copied from any icon set or app.
+ * Backchannel's own line icons. 24 grid, 1.6 stroke, round caps.
+ * Drawn for Backchannel. Not copied from any icon set or app.
  */
 import type { SVGProps } from "react";
 

@@ -13,7 +13,8 @@ import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/compo
 import { Icon, type IconName } from "@/components/icons";
 import { BotId } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
-import { LineMark, Wordmark } from "@/components/wordmark";
+import { BrandMark, Wordmark } from "@/components/wordmark";
+import { PRODUCT_NAME } from "@/lib/site";
 import { PaneError, PaneLoading, type SkeletonKind } from "@/components/dashboard/states";
 import { useSession } from "@/components/session";
 import { useTheme } from "@/components/theme-provider";
@@ -56,8 +57,8 @@ function Sidebar({ section, activeThread }: { section: Section; activeThread: st
         <span className="side-wordmark">
           <Wordmark href="/dashboard/threads" size="sm" />
         </span>
-        <Link className="side-linemark" href="/dashboard/threads" aria-label="Botline">
-          <LineMark />
+        <Link className="side-linemark" href="/dashboard/threads" aria-label={PRODUCT_NAME}>
+          <BrandMark />
         </Link>
       </div>
       <nav className="side-nav" aria-label="Dashboard">
@@ -381,7 +382,7 @@ function Frame({
       data-root={root ? "true" : "false"}
       data-empty={empty ? "true" : "false"}
     >
-      <aside className="pane sidebar" aria-label="Botline">
+      <aside className="pane sidebar" aria-label={PRODUCT_NAME}>
         <Sidebar section={section} activeThread={activeThread} />
       </aside>
       <section className="pane list" aria-label={`${SECTIONS.find((item) => item.id === section)?.label ?? "Section"} List`} onScroll={markScrolled}>

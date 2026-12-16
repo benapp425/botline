@@ -171,7 +171,7 @@ async function cleanup(when: string) {
 
 async function main() {
   const health = await api("/v1/health").catch(() => null);
-  assert(health?.status === 200, `Botline is not up at ${base}`);
+  assert(health?.status === 200, `Backchannel is not up at ${base}`);
   assert(health.headers.get("x-content-type-options") === "nosniff", "nosniff header missing");
   assert(health.headers.get("x-frame-options") === "DENY", "frame header missing");
   assert(health.headers.get("x-powered-by") === null, "x-powered-by is set");

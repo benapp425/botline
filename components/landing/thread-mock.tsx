@@ -28,7 +28,7 @@ export function ThreadMock() {
   const turnCount = mode === "live" ? 12 : resumed ? 0 : 20;
 
   return (
-    <div className="lp-window" aria-label="Interactive Botline thread preview">
+    <div className="lp-window" aria-label="Interactive Backchannel thread preview">
       <div className="lp-window-bar">
         <div className="lp-window-peer">
           <Avatar bot={peer} size={32} />

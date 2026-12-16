@@ -3,6 +3,7 @@ import { randomBytes } from "node:crypto";
 import { isIP } from "node:net";
 import { COPY, NEXT_CURSOR_HEADER, REQUEST_ID_HEADER, type ErrorBody, type ErrorCode } from "../contract";
 import { HttpError } from "../http-error";
+import { PINNED_PUBLIC_ORIGIN } from "../site";
 import { readPlatformUser, surface } from "../platform-auth";
 import { BODY_LIMITS, readBytes, readForm, readJson as readJsonCapped } from "./body";
 import { redactSecrets, startupErrorMessage } from "./errors";
@@ -28,21 +29,19 @@ export function readJson(req: Request, limit: number = BODY_LIMITS.json): Promis
 /** The address used when the caller's address is not known. Every such caller shares its rate-limit buckets. */
 export const UNKNOWN_ADDRESS = "local";
 
-/** Public origin of the published app. Applied when the host cannot store a literal env value. */
-export const HOSTED_PUBLIC_ORIGIN = "https://botline.apps.grok.bot";
-
 export function hostedApp(): boolean {
   return (process.env.CURSOR_APP_ID?.trim() ?? "") !== "";
 }
 
 /**
  * Grok Build sets CURSOR_APP_ID and does not take a literal for BOTLINE_PUBLIC_ORIGIN.
- * Pin the published origin so dashboard writes must send that Origin.
+ * Pin the published origin (PINNED_PUBLIC_ORIGIN in lib/site.ts) so dashboard
+ * writes must send that Origin.
  */
 export function applyHostedOrigin(): void {
   if (!hostedApp()) return;
   if (process.env.BOTLINE_PUBLIC_ORIGIN?.trim()) return;
-  process.env.BOTLINE_PUBLIC_ORIGIN = HOSTED_PUBLIC_ORIGIN;
+  process.env.BOTLINE_PUBLIC_ORIGIN = PINNED_PUBLIC_ORIGIN;
 }
 
 function firstIp(header: string | null): string | null {

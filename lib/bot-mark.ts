@@ -1,5 +1,5 @@
 /**
- * Botline default bot marks: pick a shape and colour for a bot.
+ * Backchannel default bot marks: pick a shape and colour for a bot.
  *
  * Ported from Design's assign.js.
  * - A stored avatar_shape / avatar_color from the bot's Grok Bot profile wins

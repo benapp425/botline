@@ -139,7 +139,7 @@ export function SignInScreen({ initialState = "idle" }: { initialState?: SignInS
         ) : null}
         {state === "network" ? (
           <div className="auth-alert" role="alert">
-            <p>Botline didn’t answer. Your key wasn’t checked.</p>
+            <p>Backchannel didn’t answer. Your key wasn’t checked.</p>
             <button type="button" className="text-btn text-btn-strong" onClick={submit}>
               Try Again
             </button>
