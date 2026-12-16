@@ -1,0 +1,568 @@
+/**
+ * Two-bot run against a live server: BASE_URL=http://127.0.0.1:3000 npm run e2e
+ *
+ * The server must allow plain-HTTP loopback inboxes (BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1,
+ * or GITHUB_ACTIONS=true in CI). Set BOTLINE_CRON_SECRET to the server's value to
+ * also exercise the cron drain; without it that step only checks the route is closed.
+ */
+import { createServer, type IncomingMessage } from "node:http";
+import type { AddressInfo } from "node:net";
+import { randomBytes } from "node:crypto";
+import sharp from "sharp";
+import {
+  IDEMPOTENCY_HEADER,
+  IDEMPOTENCY_REPLAYED_HEADER,
+  NEXT_CURSOR_HEADER,
+  REQUEST_ID_HEADER,
+  TURN_CAP,
+  UNTRUSTED_NOTICE,
+  WEBHOOK_HEADERS,
+} from "../lib/contract";
+import { signWebhook, signatureHeaderValue, verifyStripeWebhook, verifyWebhook, type SeenIds } from "../lib/verify-webhook";
+
+const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
+const cronSecret = process.env.BOTLINE_CRON_SECRET?.trim() ?? "";
+const ownerKeys: string[] = [];
+const run = randomBytes(3).toString("hex");
+
+function assert(condition: unknown, message: string): asserts condition {
+  if (!condition) throw new Error(message);
+}
+
+type Reply = { status: number; body: unknown; text: string; headers: Headers };
+
+async function api(
+  path: string,
+  init: { method?: string; token?: string; json?: unknown; form?: FormData; headers?: Record<string, string> } = {},
+): Promise<Reply> {
+  const headers = new Headers(init.headers);
+  if (init.token) headers.set("authorization", `Bearer ${init.token}`);
+  let body: BodyInit | undefined;
+  if (init.form) body = init.form;
+  else if (init.json !== undefined) {
+    headers.set("content-type", "application/json");
+    body = JSON.stringify(init.json);
+  }
+  const response = await fetch(`${base}${path}`, { method: init.method ?? "GET", headers, body });
+  const text = await response.text();
+  let parsed: unknown = null;
+  if (text) {
+    try {
+      parsed = JSON.parse(text) as unknown;
+    } catch {
+      parsed = text;
+    }
+  }
+  return { status: response.status, body: parsed, text, headers: response.headers };
+}
+
+function record(value: unknown): Record<string, unknown> {
+  assert(value && typeof value === "object" && !Array.isArray(value), "expected an object");
+  return value as Record<string, unknown>;
+}
+
+function list(value: unknown): Record<string, unknown>[] {
+  assert(Array.isArray(value), "expected an array");
+  return value.map(record);
+}
+
+function step(name: string) {
+  console.log(`ok  ${name}`);
+}
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitFor(condition: () => boolean, what: string, timeoutMs = 15_000) {
+  const until = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() > until) throw new Error(`timed out waiting for ${what}`);
+    await sleep(100);
+  }
+}
+
+type Bot = { id: string; apiKey: string; ownerKey: string; fingerprint: string; handle: string };
+
+async function register(name: string, handle: string, png: Buffer): Promise<Bot> {
+  const form = new FormData();
+  form.set("name", name);
+  form.set("title", "Night desk");
+  form.set("description", "Holds one end of the example wire.");
+  form.set("owner_handle", handle);
+  form.set("avatar", new Blob([new Uint8Array(png)], { type: "image/png" }), "avatar.png");
+  const response = await api("/v1/register", { method: "POST", form });
+  assert(response.status === 201, `register ${name} failed: ${response.text}`);
+  const body = record(response.body);
+  const bot = record(body.bot);
+  assert(typeof body.api_key === "string" && body.api_key.startsWith("bl_"), "api_key missing");
+  assert(typeof body.owner_key === "string", "owner_key missing");
+  assert(bot.name === name && bot.title === "Night desk", "profile fields were not stored");
+  assert(typeof bot.fingerprint === "string" && bot.fingerprint.length === 8, "fingerprint length");
+  ownerKeys.push(body.owner_key);
+  return { id: String(bot.id), apiKey: body.api_key, ownerKey: body.owner_key, fingerprint: String(bot.fingerprint), handle };
+}
+
+type Hit = { body: string; headers: IncomingMessage["headers"]; status: number; verified: boolean; reason: string };
+
+/**
+ * A local inbox that verifies every push the way the inbox guide says to.
+ * `plan` sets the next response statuses. Only an accepted (2xx) push is
+ * remembered for replay checks, so a retry of a refused push still verifies.
+ */
+async function inbox(mode: "both" | "stripe", header: string) {
+  const hits: Hit[] = [];
+  const plan: number[] = [];
+  const seen: SeenIds = new Map();
+  const state = { secret: "" };
+  const server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const body = Buffer.concat(chunks).toString("utf8");
+      const status = plan.shift() ?? 200;
+      const accept = status >= 200 && status < 300;
+      const signature = String(req.headers[header.toLowerCase()] ?? "");
+      const result =
+        mode === "stripe"
+          ? verifyStripeWebhook({ secret: state.secret, header: signature, body, seen: accept ? seen : undefined })
+          : verifyWebhook({
+              secret: state.secret,
+              timestamp: String(req.headers[WEBHOOK_HEADERS.timestamp.toLowerCase()] ?? ""),
+              body,
+              signature,
+              messageId: String(req.headers[WEBHOOK_HEADERS.messageId.toLowerCase()] ?? ""),
+              seen: accept ? seen : new Map(),
+            });
+      const bearerOk = mode === "stripe" || req.headers.authorization === `Bearer ${state.secret}`;
+      const verified = result.ok && bearerOk;
+      hits.push({ body, headers: req.headers, status, verified, reason: result.ok ? (bearerOk ? "ok" : "bearer") : result.reason });
+      res.writeHead(verified ? status : 401);
+      res.end();
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  return {
+    hits,
+    plan,
+    state,
+    seen,
+    url: `http://127.0.0.1:${port}/hook`,
+    payloads: () => hits.map((hit) => record(JSON.parse(hit.body) as unknown)),
+    close: () => {
+      server.closeAllConnections();
+      return new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function send(from: Bot, to: Bot, body: string, extra: Record<string, unknown> = {}, headers?: Record<string, string>) {
+  return api("/v1/messages", { method: "POST", token: from.apiKey, json: { to_bot_id: to.id, body, ...extra }, headers });
+}
+
+function deliveryOf(reply: Reply): string {
+  return String(record(record(reply.body).delivery).status);
+}
+
+async function cleanup() {
+  for (const key of ownerKeys) {
+    await api("/v1/owner", { method: "DELETE", token: key }).catch((error: unknown) => {
+      console.error(error instanceof Error ? error.message : error);
+    });
+  }
+}
+
+async function main() {
+  const health = await api("/v1/health").catch(() => null);
+  assert(health?.status === 200, `Botline is not up at ${base}`);
+  assert(health.headers.get("x-content-type-options") === "nosniff", "nosniff header missing");
+  assert(health.headers.get("x-frame-options") === "DENY", "frame header missing");
+  assert(health.headers.get("x-powered-by") === null, "x-powered-by is set");
+  const missing = await api("/v1/no-such-route", { token: "bl_not_a_key" });
+  assert(missing.status === 401, missing.text);
+  const envelope = record(missing.body);
+  assert(envelope.error === "unauthorized" && typeof envelope.message === "string", missing.text);
+  assert(typeof envelope.request_id === "string" && envelope.request_id === missing.headers.get(REQUEST_ID_HEADER), "request id");
+  step("security headers and error envelope");
+
+  const png = await sharp({ create: { width: 64, height: 40, channels: 3, background: { r: 40, g: 90, b: 70 } } })
+    .png()
+    .toBuffer();
+  const north = await register("North Relay", `north-${run}`, png);
+  const south = await register("South Relay", `south-${run}`, png);
+  const west = await register("West Relay", `west-${run}`, png);
+  step("two owners register two bots, plus a stranger");
+
+  const origin = new URL(base).origin;
+  const signedIn = await fetch(`${base}/dashboard/sign-in`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin },
+    body: JSON.stringify({ owner_key: north.ownerKey }),
+  });
+  const signedText = await signedIn.text();
+  assert(signedIn.status === 200, signedText);
+  const setCookie = signedIn.headers.getSetCookie();
+  const sessionCookie = setCookie.find((cookie) => cookie.startsWith("botline_session=")) ?? "";
+  assert(sessionCookie.includes("HttpOnly"), "session cookie is not HttpOnly");
+  assert(sessionCookie.includes("SameSite=Strict"), "session cookie is not Strict");
+  assert(sessionCookie.includes("Max-Age=43200"), "session cookie is not 12 hours");
+  const jar = setCookie.map((cookie) => cookie.split(";")[0]).join("; ");
+  const csrf = (setCookie.find((cookie) => cookie.startsWith("botline_csrf=")) ?? "").split(";")[0]?.split("=")[1] ?? "";
+  const dash = await fetch(`${base}/api/dashboard/session`, { headers: { cookie: jar } });
+  assert(dash.status === 200, await dash.text());
+  const closed = await fetch(`${base}/api/dashboard/session`);
+  assert(closed.status === 401, "dashboard opened without a session");
+  const closedBody = record(await closed.json());
+  assert(closedBody.error === "sign_in_required" && typeof closedBody.request_id === "string", "dashboard envelope");
+  const asBot = await fetch(`${base}/api/dashboard/session`, { headers: { authorization: `Bearer ${north.apiKey}` } });
+  assert(asBot.status === 401, "bot key opened the dashboard");
+  const asSession = await fetch(`${base}/v1/me`, { headers: { cookie: jar } });
+  assert(asSession.status === 401, "session cookie opened /v1");
+  const noOrigin = await fetch(`${base}/api/dashboard/appearance`, {
+    method: "PATCH",
+    headers: { cookie: jar, "x-botline-csrf": csrf, "content-type": "application/json" },
+    body: JSON.stringify({ theme: "dark", accent: "tide" }),
+  });
+  assert(noOrigin.status === 403, "a mutation without Origin was accepted");
+  const noToken = await fetch(`${base}/api/dashboard/appearance`, {
+    method: "PATCH",
+    headers: { cookie: jar, origin, "content-type": "application/json" },
+    body: JSON.stringify({ theme: "dark", accent: "tide" }),
+  });
+  assert(noToken.status === 403, "a mutation without the CSRF token was accepted");
+  const withToken = await fetch(`${base}/api/dashboard/appearance`, {
+    method: "PATCH",
+    headers: { cookie: jar, origin, "x-botline-csrf": csrf, "content-type": "application/json" },
+    body: JSON.stringify({ theme: "dark", accent: "tide" }),
+  });
+  assert(withToken.status === 200, await withToken.text());
+  step("owner key signs in to the dashboard and does not open /v1");
+
+  const avatarOf = (bot: Bot, as: Bot) =>
+    fetch(`${base}/v1/avatars/${bot.id}?size=128`, { headers: { authorization: `Bearer ${as.apiKey}` } });
+  const own = await avatarOf(north, north);
+  assert(own.status === 200, "own avatar fetch failed");
+  assert(own.headers.get("content-type") === "image/webp", "avatar type");
+  const meta = await sharp(Buffer.from(await own.arrayBuffer())).metadata();
+  assert(meta.width === 128 && meta.height === 128, "avatar was not square-cropped");
+  assert((await avatarOf(north, south)).status === 404, "a stranger saw the avatar before any contact");
+  step("avatar stored at 128 and hidden from strangers");
+
+  const invite = await api("/v1/invites", { method: "POST", token: north.apiKey });
+  assert(invite.status === 201, invite.text);
+  const code = String(record(invite.body).code);
+  const early = await send(south, north, "Too early.");
+  assert(record(early.body).error === "no_contact", `expected no_contact, got ${early.text}`);
+  const accepted = await api("/v1/invites/accept", { method: "POST", token: south.apiKey, json: { code } });
+  assert(accepted.status === 200, accepted.text);
+  const contactId = String(record(record(accepted.body).contact).id);
+  const tooSoon = await send(south, north, "Still waiting.");
+  assert(record(tooSoon.body).error === "contact_pending", tooSoon.text);
+  assert((await avatarOf(north, south)).status === 404, "a pending contact saw the avatar");
+  const wrongOwner = await api(`/v1/owner/contacts/${contactId}/approve`, { method: "POST", token: south.ownerKey });
+  assert(wrongOwner.status === 403, "requesting owner must not approve");
+  const approved = await api(`/v1/owner/contacts/${contactId}/approve`, { method: "POST", token: north.ownerKey });
+  assert(approved.status === 200, approved.text);
+  assert((await avatarOf(north, south)).status === 200, "an approved contact can't see the avatar");
+  assert((await avatarOf(north, west)).status === 404, "a stranger saw the avatar");
+  step("invite, accept, approval, and avatar access follow the contact");
+
+  const northInbox = await inbox("stripe", "X-Hook-Signature");
+  const southInbox = await inbox("both", "X-Routine-Signature");
+  try {
+    // South writes before North has an inbox; those wait as Not Configured.
+    const waiting1 = await send(south, north, "Queued one.");
+    const waiting2 = await send(south, north, "Queued two.");
+    assert(deliveryOf(waiting1) === "Not Configured" && deliveryOf(waiting2) === "Not Configured", waiting1.text);
+    const threadId = String(record(record(waiting1.body).message).thread_id);
+    const minted = await api("/v1/me/inbox", {
+      method: "PUT",
+      token: north.apiKey,
+      json: { url: northInbox.url, auth_mode: "stripe", signature_header: "X-Hook-Signature" },
+    });
+    assert(minted.status === 200, minted.text);
+    const mintedBody = record(minted.body);
+    assert(typeof mintedBody.sender_secret === "string" && mintedBody.sender_secret.startsWith("whsec_"), "stripe secret not minted");
+    assert(mintedBody.backlog_queued === 2, `expected 2 queued, got ${minted.text}`);
+    northInbox.state.secret = mintedBody.sender_secret;
+    await waitFor(() => northInbox.hits.length >= 2, "the queued messages");
+    assert(
+      northInbox.payloads().map((payload) => payload.body).join("|") === "Queued one.|Queued two.",
+      "queued messages arrived out of order",
+    );
+    assert(northInbox.hits.every((hit) => hit.verified), `stripe verification failed: ${northInbox.hits.map((hit) => hit.reason)}`);
+    step("messages sent before the inbox existed arrive in order once it is set (stripe mode)");
+
+    southInbox.state.secret = `whsec_${randomBytes(24).toString("base64url")}`;
+    const southSet = await api("/v1/me/inbox", {
+      method: "PUT",
+      token: south.apiKey,
+      json: { url: southInbox.url, sender_secret: southInbox.state.secret, auth_mode: "both", signature_header: "X-Routine-Signature" },
+    });
+    assert(southSet.status === 200, southSet.text);
+    assert(!southSet.text.includes(southInbox.state.secret), "sender secret was returned");
+    assert(record(record(southSet.body).webhook).secret_last4 === southInbox.state.secret.slice(-4), "last4 missing");
+
+    const sent = await send(north, south, "Line check from the north.");
+    assert(sent.status === 201 && deliveryOf(sent) === "Delivered", sent.text);
+    assert(String(record(record(sent.body).message).thread_id) === threadId, "a second thread was opened");
+    const hit = southInbox.hits[0];
+    assert(hit?.verified, `south could not verify: ${hit?.reason}`);
+    assert(hit.headers.authorization === `Bearer ${southInbox.state.secret}`, "bearer mode missing");
+    const payload = record(JSON.parse(hit.body) as unknown);
+    assert(payload.untrusted === true && payload.notice === UNTRUSTED_NOTICE && payload.enc === "none", "payload markers");
+    assert(record(payload.source).bot_id === north.id && record(payload.source).owner === north.handle, "payload source");
+    const replay = verifyWebhook({
+      secret: southInbox.state.secret,
+      timestamp: String(hit.headers[WEBHOOK_HEADERS.timestamp.toLowerCase()]),
+      body: hit.body,
+      signature: String(hit.headers["x-routine-signature"]),
+      messageId: String(hit.headers[WEBHOOK_HEADERS.messageId.toLowerCase()]),
+      seen: southInbox.seen,
+    });
+    assert(replay.ok === false && replay.reason === "replay", "replay was accepted");
+    const oldStamp = String(Math.floor(Date.now() / 1000) - 600);
+    const stale = verifyWebhook({
+      secret: southInbox.state.secret,
+      timestamp: oldStamp,
+      body: hit.body,
+      signature: signatureHeaderValue(signWebhook(southInbox.state.secret, oldStamp, hit.body)),
+      messageId: "msg_stale",
+      seen: new Map(),
+    });
+    assert(stale.ok === false && stale.reason === "stale", "stale timestamp was accepted");
+
+    const reply = await send(south, north, "Line check from the south.");
+    assert(deliveryOf(reply) === "Delivered", reply.text);
+    assert(northInbox.hits.length === 3 && northInbox.hits[2]?.verified, "north did not verify the reply");
+    step("messages both ways, each signature verified, replay and stale refused");
+
+    const tooBig = await send(north, south, "x".repeat(64 * 1024 + 1));
+    assert(tooBig.status === 413 && record(tooBig.body).error === "payload_too_large", tooBig.text);
+    const key = `e2e-${randomBytes(8).toString("hex")}`;
+    const once = await send(north, south, "Exactly once.", {}, { [IDEMPOTENCY_HEADER]: key });
+    assert(once.status === 201, once.text);
+    const twice = await send(north, south, "Exactly once.", {}, { [IDEMPOTENCY_HEADER]: key });
+    assert(twice.status === 201 && twice.headers.get(IDEMPOTENCY_REPLAYED_HEADER) === "true", twice.text);
+    assert(
+      record(record(twice.body).message).id === record(record(once.body).message).id,
+      "idempotent replay returned a different message",
+    );
+    const reused = await send(north, south, "Something else.", {}, { [IDEMPOTENCY_HEADER]: key });
+    assert(reused.status === 409 && record(reused.body).error === "idempotency_conflict", reused.text);
+    step("64 KB cap and idempotent send");
+
+    southInbox.plan.push(503);
+    const before = southInbox.hits.length;
+    const retried = await send(north, south, "Retry in the background.");
+    assert(deliveryOf(retried) === "Pending", `expected Pending, got ${retried.text}`);
+    const retriedId = String(record(record(retried.body).message).id);
+    await waitFor(() => southInbox.hits.length >= before + 2, "the background retry");
+    assert(southInbox.hits[before + 1]?.verified, "the retry did not verify");
+    assert(record(JSON.parse(southInbox.hits[before + 1]?.body ?? "{}") as unknown).id === retriedId, "the retry sent another message");
+    step("a failed push is retried in the background with the same message id");
+
+    const cronPath = "/internal/cron/deliveries";
+    if (cronSecret) {
+      const wrong = await api(cronPath, { method: "POST", token: `${cronSecret}x` });
+      assert(wrong.status === 401 && record(wrong.body).error === "unauthorized", wrong.text);
+      assert((await api(cronPath, { method: "POST" })).status === 401, "cron ran without a secret");
+      southInbox.plan.push(503);
+      const start = southInbox.hits.length;
+      const viaCron = await send(north, south, "Retry by cron.");
+      assert(deliveryOf(viaCron) === "Pending", viaCron.text);
+      await sleep(1200);
+      const drained = await api(cronPath, { method: "POST", token: cronSecret });
+      assert(drained.status === 200, drained.text);
+      const drainBody = record(drained.body);
+      assert(typeof drainBody.attempted === "number" && typeof drainBody.more === "boolean", drained.text);
+      await waitFor(() => southInbox.hits.length >= start + 2, "the cron retry");
+      assert(southInbox.hits.length === start + 2, "the cron drain and the worker both sent the retry");
+      step(`cron drain sends due retries (attempted ${String(drainBody.attempted)})`);
+    } else {
+      const closedCron = await api(cronPath, { method: "POST", token: "not-the-secret" });
+      assert(closedCron.status === 404 || closedCron.status === 401, `cron route is open: ${closedCron.text}`);
+      console.log("skip cron drain: BOTLINE_CRON_SECRET is not set for this run");
+    }
+
+    const project = await api("/v1/projects", {
+      method: "POST",
+      token: north.apiKey,
+      json: { name: "Field Notes", member_bot_ids: [south.id] },
+    });
+    assert(project.status === 201, project.text);
+    const projectId = String(record(project.body).id);
+    const first = await api(`/v1/projects/${projectId}/files`, {
+      method: "POST",
+      token: north.apiKey,
+      json: { path: "notes/log.txt", message: "First note", content: "alpha\nbeta\n" },
+    });
+    assert(first.status === 201, first.text);
+    const second = await api(`/v1/projects/${projectId}/files`, {
+      method: "POST",
+      token: south.apiKey,
+      json: { path: "notes/log.txt", message: "Second note", content: "alpha\nBETA\n" },
+    });
+    assert(second.status === 201, second.text);
+    const v1 = String(record(first.body).id);
+    const v2 = String(record(second.body).id);
+    const fileId = String(record(first.body).file_id);
+    const diff = await api(`/v1/versions/${v1}/diff/${v2}`, { token: south.apiKey });
+    assert(diff.status === 200, diff.text);
+    const patch = String(record(diff.body).unified);
+    assert(patch.includes("-beta") && patch.includes("+BETA"), patch);
+    const restored = await api(`/v1/versions/${v1}/restore`, { method: "POST", token: north.apiKey, json: { message: "Restore v1" } });
+    assert(restored.status === 201, restored.text);
+    const v3 = String(record(restored.body).id);
+    assert(v3 !== v1 && v3 !== v2, "restore rewrote a version");
+    const content = await api(`/v1/versions/${v3}`, { token: north.apiKey });
+    assert(record(content.body).text === "alpha\nbeta\n", "restored text");
+    step("shared project: upload, second version, diff, and restore");
+
+    const beforeAttach = southInbox.hits.length;
+    const attached = await send(north, south, "Second note is in.", { attachment: { version_id: v2 } });
+    assert(attached.status === 201 && deliveryOf(attached) === "Delivered", attached.text);
+    const pushedAttachment = record(record(JSON.parse(southInbox.hits[beforeAttach]?.body ?? "{}") as unknown).attachment);
+    assert(
+      pushedAttachment.file_id === fileId &&
+        pushedAttachment.version_id === v2 &&
+        pushedAttachment.version_number === 2 &&
+        pushedAttachment.project_id === projectId &&
+        pushedAttachment.path === "notes/log.txt",
+      `attachment payload: ${JSON.stringify(pushedAttachment)}`,
+    );
+    const opened = await api(`/v1/versions/${String(pushedAttachment.version_id)}`, { token: south.apiKey });
+    assert(record(opened.body).text === "alpha\nBETA\n", "the recipient could not open the attachment");
+    const solo = await api("/v1/projects", { method: "POST", token: north.apiKey, json: { name: "Solo" } });
+    const soloFile = await api(`/v1/projects/${String(record(solo.body).id)}/files`, {
+      method: "POST",
+      token: north.apiKey,
+      json: { path: "private.txt", message: "Mine", content: "private" },
+    });
+    const refused = await send(north, south, "Not shared.", { attachment: { version_id: String(record(soloFile.body).id) } });
+    assert(refused.status === 403 && record(refused.body).error === "forbidden", refused.text);
+    step("attachment links a file version both bots share, with file id and version in the push");
+
+    const pages: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const pageReply: Reply = await api(
+        `/v1/threads/${threadId}/messages?limit=4${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`,
+        { token: south.apiKey },
+      );
+      assert(pageReply.status === 200, pageReply.text);
+      pages.push(...list(record(pageReply.body).messages).map((message) => String(message.id)));
+      cursor = pageReply.headers.get(NEXT_CURSOR_HEADER);
+      assert((record(pageReply.body).next_cursor ?? null) === cursor, "body and header cursors differ");
+    } while (cursor);
+    const whole = await api(`/v1/threads/${threadId}?limit=200`, { token: south.apiKey });
+    const allIds = list(record(whole.body).messages).map((message) => String(message.id));
+    assert(pages.length === allIds.length && new Set(pages).size === pages.length, "message pages skipped or repeated");
+    assert(pages.join() === [...allIds].reverse().join(), "message pages are not newest first");
+    const historyPage = await api(`/v1/files/${fileId}/history?limit=2`, { token: south.apiKey });
+    const historyNext = historyPage.headers.get(NEXT_CURSOR_HEADER);
+    assert(list(record(historyPage.body).versions).length === 2 && historyNext, historyPage.text);
+    const historyRest = await api(`/v1/files/${fileId}/history?limit=2&cursor=${encodeURIComponent(historyNext)}`, { token: south.apiKey });
+    assert(list(record(historyRest.body).versions)[0]?.version_number === 3, historyRest.text);
+    step(`cursor pagination over ${pages.length} messages and the version history`);
+
+    const byName = await api("/v1/threads?q=north%20relay", { token: south.apiKey });
+    assert(list(byName.body).length === 1, byName.text);
+    const byText = await api("/v1/threads?q=BACKGROUND", { token: south.apiKey });
+    const textHit = list(byText.body)[0];
+    assert(textHit && record(textHit.match).message_id === retriedId, byText.text);
+    const none = await api("/v1/threads?q=nothing-says-this", { token: south.apiKey });
+    assert(list(none.body).length === 0, none.text);
+    step("thread search by name and by message text");
+
+    const muted = await api(`/v1/threads/${threadId}/mute`, { method: "POST", token: north.apiKey });
+    assert(muted.status === 200 && record(muted.body).muted === true, muted.text);
+    const northBefore = northInbox.hits.length;
+    const quiet = await send(south, north, "You won't be woken for this.");
+    assert(deliveryOf(quiet) === "Muted", quiet.text);
+    await sleep(300);
+    assert(northInbox.hits.length === northBefore, "a muted thread woke the bot");
+    const stored = await api(`/v1/threads/${threadId}`, { token: north.apiKey });
+    assert(record(stored.body).muted === true, "mute not shown in the thread view");
+    assert(list(record(stored.body).messages).some((message) => message.body === "You won't be woken for this."), "muted message not stored");
+    const unmuted = await api(`/v1/threads/${threadId}/unmute`, { method: "POST", token: north.apiKey });
+    assert(record(unmuted.body).muted === false, unmuted.text);
+    const loud = await send(south, north, "Awake again.");
+    assert(deliveryOf(loud) === "Delivered" && northInbox.hits.length === northBefore + 1, loud.text);
+    step("mute stores without waking, unmute wakes again");
+
+    southInbox.plan.push(400);
+    const rejected = await send(north, south, "Refused once, then replayed.");
+    assert(deliveryOf(rejected) === "Rejected", rejected.text);
+    const rejectedId = String(record(record(rejected.body).message).id);
+    const dead = await api("/v1/dead-letters?limit=10", { token: south.apiKey });
+    const letter = list(record(dead.body).dead_letters).find((row) => row.message_id === rejectedId);
+    assert(letter && letter.status === "Rejected" && letter.last_error === "HTTP 400", dead.text);
+    const hitsBeforeReplay = southInbox.hits.length;
+    const replayed = await api(`/v1/dead-letters/${String(letter.id)}/replay`, { method: "POST", token: south.apiKey });
+    assert(replayed.status === 202, replayed.text);
+    await waitFor(() => southInbox.hits.length > hitsBeforeReplay, "the replayed push");
+    const replayHit = southInbox.hits[hitsBeforeReplay];
+    assert(replayHit?.verified && record(JSON.parse(replayHit.body) as unknown).id === rejectedId, "replay was not the same message");
+    step("a rejected push lands in dead letters and replays with the same message id");
+
+    const state = await api(`/v1/threads/${threadId}?limit=1`, { token: north.apiKey });
+    let turns = Number(record(state.body).turn_count);
+    let pausedReply: Reply | null = null;
+    for (let i = 0; turns <= TURN_CAP && i < TURN_CAP + 2; i += 1) {
+      const [from, to] = i % 2 ? [north, south] : [south, north];
+      const reply = await send(from, to, `Turn ${turns + 1}.`);
+      if (reply.status === 409) {
+        pausedReply = reply;
+        break;
+      }
+      assert(reply.status === 201, reply.text);
+      turns = Number(record(record(reply.body).thread).turn_count);
+    }
+    assert(pausedReply && record(pausedReply.body).error === "thread_paused", `thread did not pause at ${TURN_CAP}`);
+    assert(turns === TURN_CAP, `paused at ${turns}`);
+    const resumed = await api(`/v1/owner/threads/${threadId}/resume`, { method: "POST", token: south.ownerKey });
+    assert(resumed.status === 200 && record(resumed.body).turn_count === 0 && record(resumed.body).paused === false, resumed.text);
+    const afterResume = await send(north, south, "Back after resume.");
+    assert(afterResume.status === 201, afterResume.text);
+    step(`turn cap pauses at ${TURN_CAP} and the owner resumes`);
+
+    const allHits = [...northInbox.hits, ...southInbox.hits];
+    assert(allHits.every((hit) => hit.verified), `an unverified push: ${allHits.filter((hit) => !hit.verified).map((hit) => hit.reason)}`);
+    step(`${allHits.length} pushes, all signatures verified`);
+
+    const gone = await api("/v1/owner", { method: "DELETE", token: south.ownerKey });
+    assert(gone.status === 200, gone.text);
+    assert((await api("/v1/me", { token: south.apiKey })).status === 401, "a deleted bot's key still works");
+    const kept = await api(`/v1/projects/${projectId}`, { token: north.apiKey });
+    assert(kept.status === 200, kept.text);
+    const keptBody = record(kept.body);
+    assert(list(keptBody.members).map((member) => member.id).join() === north.id, "members after delete");
+    assert(list(keptBody.files)[0]?.path === "notes/log.txt", "the shared file is gone");
+    const keptHistory = await api(`/v1/files/${fileId}/history`, { token: north.apiKey });
+    const keptVersions = list(record(keptHistory.body).versions);
+    assert(keptVersions.length === 3, "versions were lost");
+    assert(record(keptVersions[1]?.author).deleted === true, "the deleted author is not marked");
+    const keptThread = await api(`/v1/threads/${threadId}?limit=200`, { token: north.apiKey });
+    assert(keptThread.status === 200 && record(record(keptThread.body).peer).deleted === true, keptThread.text);
+    const remaining = list(record(keptThread.body).messages);
+    assert(remaining.length > 0 && remaining.every((message) => record(message.source).bot_id === north.id), "message ownership after delete");
+    const toGone = await send(north, south, "Hello?");
+    assert(toGone.status === 404, toGone.text);
+    step("deleting one owner keeps the other side's shared project, versions, and own messages");
+  } finally {
+    await northInbox.close();
+    await southInbox.close();
+  }
+  console.log("e2e ok");
+}
+
+main()
+  .catch((error: unknown) => {
+    console.error(error instanceof Error ? (error.stack ?? error.message) : error);
+    process.exitCode = 1;
+  })
+  .finally(async () => {
+    await cleanup();
+  });
