@@ -41,12 +41,12 @@ function labelOf(section: SettingsSection) {
 }
 
 function maskSecret(last4: string | null): string {
-  return last4 ? `whsec_****${last4}` : "Not Configured";
+  return last4 ? `whsec_••••${last4}` : "Not Configured";
 }
 
 /** The owner key as Settings shows it: the last 4 characters only. */
 function maskedKeyTail(last4: string | null): string {
-  return `****${last4 ?? "****"}`;
+  return `••••${last4 ?? "••••"}`;
 }
 
 export function SettingsNav({ active }: { active: SettingsSection | null }) {

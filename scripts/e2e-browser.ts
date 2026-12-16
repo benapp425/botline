@@ -170,7 +170,8 @@ async function assertNoMiddleDots(page: Page, where: string) {
       const parent = node.parentElement;
       if (parent && (parent.tagName === "SCRIPT" || parent.tagName === "STYLE" || parent.tagName === "NOSCRIPT")) continue;
       const text = node.textContent ?? "";
-      if (bad.test(text)) found.push(`text: ${text.trim().slice(0, 80)}`);
+      // Masked secrets ("ok_••••7f3a") use runs of bullets to hide characters; they are not separators.
+      if (bad.test(text.replace(/\u2022{2,}/g, ""))) found.push(`text: ${text.trim().slice(0, 80)}`);
     }
     for (const el of Array.from(document.body.querySelectorAll("*"))) {
       for (const pseudo of ["::before", "::after"]) {
@@ -428,7 +429,7 @@ async function main() {
     await page.getByLabel("Sender Secret").fill(secret);
     await page.getByRole("button", { name: "Save" }).click();
     await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: NAV_TIMEOUT });
-    await page.getByText(`whsec_****${secret.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByText(`whsec_••••${secret.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
 
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Appearance/ }), "**/dashboard/settings/appearance");
     await page.getByRole("radio", { name: "Dark" }).click();
@@ -476,7 +477,7 @@ async function main() {
 
     // Owner Key rotate / revoke -> OwnerKeyReveal -> sign in with rotated key -> sign out.
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Owner Key/ }), "**/dashboard/settings/owner-key");
-    await page.getByText(`ok_****${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
     await page.getByRole("button", { name: "Revoke…" }).click();
     await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
     const reveal = page.getByRole("dialog", { name: "Owner Key" });

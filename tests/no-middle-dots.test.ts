@@ -14,6 +14,13 @@ const EXT = /\.(tsx?|css|jsx?|mjs|json|mdx?)$/;
 /** Only non-rendered code may be allow-listed, with a reason. Empty today. */
 const ALLOW: { file: string; reason: string }[] = [];
 
+/**
+ * Allow-listed rendered text: the masked-secret bullets (U+2022 repeated, e.g. "ok_••••7f3a",
+ * "whsec_••••abcd"). They hide characters; they do not separate items. Runs of two or more
+ * bullets are removed before scanning; a lone bullet is still reported.
+ */
+const MASK = /\u2022{2,}/g;
+
 const PATTERNS: [string, RegExp][] = [
   ["U+00B7", /\u00b7/],
   ["U+2022", /\u2022/],
@@ -39,7 +46,8 @@ export function findMiddleDots(files: string[]): string[] {
   for (const file of files) {
     const rel = relative(ROOT, file);
     if (ALLOW.some((a) => a.file === rel)) continue;
-    readFileSync(file, "utf8").split("\n").forEach((line, i) => {
+    readFileSync(file, "utf8").split("\n").forEach((raw, i) => {
+      const line = raw.replace(MASK, "");
       for (const [name, re] of PATTERNS) if (re.test(line)) hits.push(`${rel}:${i + 1} (${name}) ${line.trim()}`);
     });
   }
@@ -59,4 +67,6 @@ test("the scanner catches each spelling of a middle dot", () => {
     assert.ok(PATTERNS.some(([, re]) => re.test(sample)), `missed ${JSON.stringify(sample)}`);
   }
   assert.ok(!PATTERNS.some(([, re]) => re.test("****7f3a ordinary text")), "false positive");
+  assert.ok(!PATTERNS.some(([, re]) => re.test("ok_\u2022\u2022\u2022\u20227f3a".replace(MASK, ""))), "mask should be allowed");
+  assert.ok(PATTERNS.some(([, re]) => re.test("a \u2022 b".replace(MASK, ""))), "a lone bullet is still a separator");
 });

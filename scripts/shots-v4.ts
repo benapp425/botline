@@ -608,13 +608,13 @@ const STATES: State[] = [
   {
     id: "settings-routine",
     path: "/dashboard/settings/routine",
-    text: ["Webhook URL", "Connected", "Last success 2h ago", "Sender Secret", "whsec_****x7kq", "From your Grok Bot routine. Botline shows only the last 4 characters.", "Rotate"],
+    text: ["Webhook URL", "Connected", "Last success 2h ago", "Sender Secret", "whsec_••••x7kq", "From your Grok Bot routine. Botline shows only the last 4 characters.", "Rotate"],
     absent: ["Sender key"],
   },
   {
     id: "settings-owner-key",
     path: "/dashboard/settings/owner-key",
-    text: ["Owner Key", "ok_example_****7f3a", "Issued Dec 1", "Revoke…"],
+    text: ["Owner Key", "ok_example_••••7f3a", "Issued Dec 1", "Revoke…"],
     check: async (page, width) => {
       if (width === 1280) {
         const nav = await box(page, ".sidebar .side-item");

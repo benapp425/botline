@@ -7,7 +7,7 @@
  * back. Copy removes the spaces.
  */
 export const EXAMPLE_OWNER_KEY_GROUPED = "ok_example_3c9d 2a7b 5e1f 04d8 a6c2 7f3a";
-export const EXAMPLE_OWNER_KEY_MASKED = "ok_example_****7f3a";
+export const EXAMPLE_OWNER_KEY_MASKED = "ok_example_••••7f3a";
 export const OWNER_KEY_LAST4 = "7f3a";
 export const OWNER_KEY_ISSUED_AT = "2026-12-01T15:00:00Z";
 

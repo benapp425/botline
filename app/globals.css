@@ -340,7 +340,7 @@ code { font-family: var(--font-mono); }
 .bot-id {
   display: flex;
   align-items: baseline;
-  gap: 12px;
+  gap: 6px;
   min-width: 0;
   color: var(--ink-2);
   font-size: 12.5px;
@@ -2079,6 +2079,10 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   }
 }
 
+/* Handle and fingerprint are separated by 12 px of space, not a middle dot (settings list and profile overview). */
+.bot-id .fp::before { content: none; }
+.bot-id .fp { margin-left: 12px; }
+.side-owner .bot-id .fp { margin-left: 0; }
 /* ---------- Default bot marks ---------- */
 
 .avatar.avatar-mark {
