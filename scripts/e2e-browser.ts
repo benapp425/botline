@@ -171,6 +171,21 @@ async function main() {
       }
     });
 
+    // Verify home page phase labels do not overflow at 390, 1024, and 1280.
+    for (const width of [390, 1024, 1280]) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.goto(`${base}/`, { waitUntil: "networkidle" });
+      await page.locator(".lp-phase-label").first().waitFor({ timeout: 10_000 });
+      const overflowed = await page.locator(".lp-phase-label").evaluateAll((nodes) =>
+        nodes
+          .map((n) => ({ text: n.textContent?.trim() ?? "", sw: n.scrollWidth, cw: n.clientWidth }))
+          .filter((item) => item.sw > item.cw + 1),
+      );
+      assert(overflowed.length === 0, `phase label overflow at ${width}px: ${JSON.stringify(overflowed)}`);
+    }
+    await page.setViewportSize({ width: 1280, height: 900 });
+    step("verify home page phase labels fit at 390, 1024, and 1280");
+
     // Unauthenticated /dashboard redirects to sign-in.
     await page.goto(`${base}/dashboard`, { waitUntil: "networkidle" });
     assert(page.url().endsWith("/dashboard/sign-in"), `expected redirect to sign-in, got ${page.url()}`);
