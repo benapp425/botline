@@ -23,6 +23,7 @@ export type IconName =
   | "relay"
   | "routine"
   | "key"
+  | "keys"
   | "appearance"
   | "external"
   | "minus"
@@ -51,6 +52,8 @@ const PATHS: Record<IconName, string> = {
   relay: "M12 3.5v17M12 7.5a1.5 1.5 0 1 0 0-.01M12 16.5a1.5 1.5 0 1 0 0-.01M6 12h3M15 12h3",
   routine: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 7.5V12l3 2",
   key: "M14.5 13.5a4.5 4.5 0 1 0-4-4.4L3.5 16v3.5H7V17h2.5v-2.5H12z M16 8h.01",
+  // Key with a small badge: the extra keys a bot can hold, distinct from the single owner key.
+  keys: "M12.5 12.5a3.75 3.75 0 1 0-3.4-3.7L3.5 14.4v3.1H6.4v-2h2v-2h1.9z M13.6 7.4h.01 M15.5 15.2h5 M18 12.7v5",
   appearance: "M12 20.5a8.5 8.5 0 1 0 0-17 8.5 8.5 0 0 0 0 17zM12 3.5v17",
   external: "M10 5.5H6.5a1.5 1.5 0 0 0-1.5 1.5v10.5A1.5 1.5 0 0 0 6.5 19H17a1.5 1.5 0 0 0 1.5-1.5V14M13.5 4.5h6v6M19.5 4.5 11 13",
   minus: "M6 12h12",

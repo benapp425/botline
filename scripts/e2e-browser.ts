@@ -378,6 +378,28 @@ async function main() {
     await page.locator(".cell-botkey", { hasText: "Original Key" }).waitFor({ timeout: NAV_TIMEOUT });
     await page.getByLabel("Label").fill("Browser reader");
     await page.getByRole("radio", { name: "Read-Only" }).click();
+    // The highlighted segment must be the checked radio, read straight after the click (no transition lag).
+    const tierChoice = await page.evaluate(() => {
+      const group = document.querySelector('.key-tier-segmented');
+      if (!group) return { checked: null, highlighted: [] as string[], selected: [] as string[] };
+      const segments = Array.from(group.querySelectorAll<HTMLElement>(".segment"));
+      const value = (segment: HTMLElement) => segment.querySelector<HTMLInputElement>("input")?.value ?? "";
+      const track = getComputedStyle(group).backgroundColor;
+      return {
+        checked: group.querySelector<HTMLInputElement>("input:checked")?.value ?? null,
+        highlighted: segments.filter((segment) => getComputedStyle(segment).backgroundColor !== track && getComputedStyle(segment).backgroundColor !== "rgba(0, 0, 0, 0)").map(value),
+        selected: segments.filter((segment) => segment.dataset.selected === "true").map(value),
+      };
+    });
+    assert(tierChoice.checked === "read_only", `tier radio is ${tierChoice.checked}, expected read_only`);
+    assert(
+      tierChoice.highlighted.length === 1 && tierChoice.highlighted[0] === tierChoice.checked,
+      `highlighted tier segment ${JSON.stringify(tierChoice.highlighted)} does not match the checked radio ${tierChoice.checked}`,
+    );
+    assert(
+      tierChoice.selected.length === 1 && tierChoice.selected[0] === tierChoice.checked,
+      `data-selected tier segment ${JSON.stringify(tierChoice.selected)} does not match the checked radio ${tierChoice.checked}`,
+    );
     await page.getByRole("button", { name: "Mint Key" }).click();
     await page.locator(".key-reveal .key-reveal-value").waitFor({ timeout: NAV_TIMEOUT });
     const shown = (await page.locator(".key-reveal .key-reveal-value").textContent()) ?? "";

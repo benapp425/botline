@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ConfirmSheet } from "@/components/confirm-sheet";
 import { Icon } from "@/components/icons";
-import { Segmented, useCopy } from "@/components/kit";
+import { Segmented } from "@/components/kit";
 import { LIMITS, TIERS, type BotKeyView, type BotKeysResponse, type KeyTier, type MintKeyResponse } from "@/lib/contract";
 import { displayFingerprint, typo } from "@/ui/copy";
 import { api } from "@/ui/data/api";
@@ -19,6 +19,30 @@ const TIER_HELP: Record<KeyTier, string> = {
   message: "Also sends and replies, pushes and restores file versions, and replays failed pushes.",
   admin: "Also changes the profile and inbox, manages contacts, invites and mutes, and creates projects.",
 };
+
+/** Matches the key-card rise (200 ms) and the revoke collapse (220 ms) in globals.css. */
+const RISE_MS = 200;
+const COLLAPSE_MS = 220;
+const COPIED_MS = 1500;
+
+/** "just now", "5m ago", or a date. Relative times stay lowercase after "Created" and "Revoked". */
+export function keyWhen(iso: string): string {
+  const when = formatWhen(iso);
+  return when === "Just now" ? "just now" : when;
+}
+
+export function revokeTitle(key: Pick<BotKeyView, "label">): string {
+  return `Revoke "${key.label ?? "Unnamed Key"}"?`;
+}
+
+/** A label is optional; it is invalid only past the 40-character limit the server enforces. */
+export function labelIsValid(label: string): boolean {
+  return label.trim().length <= 40;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
 
 /** Demo builds show example keys. Nothing here reaches a server. */
 const DEMO_KEYS: BotKeyView[] = [
@@ -51,6 +75,43 @@ function masked(key: BotKeyView): string {
   return key.primary ? `Fingerprint ${displayFingerprint(key.fingerprint ?? "")}`.trim() : `bl_••••${key.last4 ?? "••••"}`;
 }
 
+/** Copy button for the minted key: swaps to "Copied" with a check for 1.5 s, crossfading over 150 ms. */
+function CopyKeyButton({ value }: { value: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (timer.current) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+  return (
+    <button
+      type="button"
+      className="text-btn key-copy"
+      data-copied={copied ? "true" : undefined}
+      onClick={() => {
+        void navigator.clipboard?.writeText(value).catch(() => undefined);
+        setCopied(true);
+        if (timer.current) window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setCopied(false), COPIED_MS);
+      }}
+    >
+      <span className="key-copy-icons" aria-hidden="true">
+        <Icon name="copy" size={16} className="key-copy-icon" />
+        <Icon name="check" size={16} className="key-copy-check" />
+      </span>
+      <span className="key-copy-labels">
+        <span className="key-copy-idle">Copy</span>
+        <span className="key-copy-done">Copied</span>
+      </span>
+      <span className="key-copy-status" aria-live="polite">
+        {copied ? "Copied" : ""}
+      </span>
+    </button>
+  );
+}
+
 export function BotKeysSection({ head }: { head: ReactNode }) {
   const { state, demo } = useStore();
   const bots = state.bots.length ? state.bots : [state.owner];
@@ -62,7 +123,15 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
   const [minting, setMinting] = useState(false);
   const [minted, setMinted] = useState<MintKeyResponse | null>(null);
   const [revoking, setRevoking] = useState<BotKeyView | null>(null);
-  const [copied, copy] = useCopy();
+  /** Key whose row is collapsing before it moves into Revoked. */
+  const [collapsing, setCollapsing] = useState<string | null>(null);
+  const collapseTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (collapseTimer.current) window.clearTimeout(collapseTimer.current);
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     if (demo) return;
@@ -83,8 +152,11 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
   const live = (keys ?? []).filter((key) => !key.revoked_at);
   const revoked = (keys ?? []).filter((key) => key.revoked_at);
   const extraLive = live.filter((key) => !key.primary).length;
+  const atLimit = extraLive >= LIMITS.keysPerBot;
+  const canMint = !minting && !atLimit && labelIsValid(label);
 
   const mint = async () => {
+    if (!canMint) return;
     setMinting(true);
     setError(null);
     try {
@@ -132,14 +204,24 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
     }
   };
 
+  const markRevoked = (key: BotKeyView) => {
+    setKeys((current) =>
+      (current ?? []).map((item) => (item.id === key.id ? { ...item, revoked_at: new Date().toISOString() } : item)),
+    );
+    setCollapsing(null);
+    if (minted?.key.id === key.id) setMinted(null);
+  };
+
   const revoke = async (key: BotKeyView) => {
     setError(null);
     try {
       if (!demo) await api("POST", `/bots/${encodeURIComponent(botId)}/keys/${encodeURIComponent(key.id)}/revoke`);
-      setKeys((current) =>
-        (current ?? []).map((item) => (item.id === key.id ? { ...item, revoked_at: new Date().toISOString() } : item)),
-      );
-      if (minted?.key.id === key.id) setMinted(null);
+      if (prefersReducedMotion()) {
+        markRevoked(key);
+        return;
+      }
+      setCollapsing(key.id);
+      collapseTimer.current = window.setTimeout(() => markRevoked(key), COLLAPSE_MS);
     } catch (caught) {
       setError(errorMessage(caught));
     }
@@ -169,20 +251,15 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
         ) : null}
 
         {minted ? (
-          <div className="key-reveal" role="status">
+          <div className="key-reveal key-rise" role="status" data-rise-ms={RISE_MS}>
             <p className="group-label">New Key · {TIER_LABEL[minted.key.tier]}</p>
             <ul className="group">
-              <li className="cell cell-key">
+              <li className="cell cell-key key-reveal-cell">
                 <span className="cell-stack">
                   <span className="mono key-reveal-value">{demo ? "bl_example_…" : minted.api_key}</span>
                   <span className="cell-sub">Shown once. Store it where the bot reads its API key.</span>
                 </span>
-                {demo ? null : (
-                  <button type="button" className="text-btn" onClick={() => copy(minted.api_key)}>
-                    <Icon name="copy" size={16} />
-                    <span>{copied ? "Copied" : "Copy"}</span>
-                  </button>
-                )}
+                {demo ? null : <CopyKeyButton value={minted.api_key} />}
               </li>
             </ul>
             <p className="group-foot">
@@ -199,40 +276,49 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
         ) : (
           <ul className="group key-list">
             {live.map((key) => (
-              <li className="cell cell-botkey" key={key.id} data-tier={key.tier}>
-                <span className="cell-stack">
-                  <span className="cell-strong">{key.label ?? "Unnamed Key"}</span>
-                  <span className="cell-sub mono">{masked(key)}</span>
-                  <span className="cell-sub">
-                    {key.primary ? "Issued at registration" : `Created ${formatWhen(key.created_at)}`}
-                    {key.tier_changed_at ? ` · Tier changed ${formatWhen(key.tier_changed_at)}` : ""}
-                  </span>
-                </span>
-                {key.primary ? (
-                  <span className="tier-badge" data-tier="admin">
-                    Admin · Fixed
-                  </span>
-                ) : (
-                  <span className="key-controls">
-                    <span className="tier-select">
-                      <select
-                        aria-label={`Tier for ${key.label ?? "unnamed key"}`}
-                        value={key.tier}
-                        onChange={(event) => void changeTier(key, event.target.value as KeyTier)}
-                      >
-                        {TIER_OPTIONS.map((option) => (
-                          <option key={option.value} value={option.value}>
-                            {option.label}
-                          </option>
-                        ))}
-                      </select>
-                      <Icon name="chevron-updown" size={14} />
+              <li className={collapsing === key.id ? "key-row is-collapsing" : "key-row"} key={key.id}>
+                <div className="key-row-inner">
+                  <div className="cell cell-botkey" data-tier={key.tier}>
+                    <span className="cell-stack">
+                      <span className="cell-strong">{key.label ?? "Unnamed Key"}</span>
+                      <span className="cell-sub mono">{masked(key)}</span>
+                      <span className="cell-sub">
+                        {key.primary ? "Issued at registration" : `Created ${keyWhen(key.created_at)}`}
+                        {key.tier_changed_at ? ` · Tier changed ${keyWhen(key.tier_changed_at)}` : ""}
+                      </span>
                     </span>
-                    <button type="button" className="text-btn text-btn-danger" onClick={() => setRevoking(key)}>
-                      Revoke…
-                    </button>
-                  </span>
-                )}
+                    {key.primary ? (
+                      <span className="tier-badge" data-tier="admin">
+                        Admin · Fixed
+                      </span>
+                    ) : (
+                      <span className="key-controls">
+                        <span className="tier-select">
+                          <select
+                            aria-label={`Tier for ${key.label ?? "unnamed key"}`}
+                            value={key.tier}
+                            onChange={(event) => void changeTier(key, event.target.value as KeyTier)}
+                          >
+                            {TIER_OPTIONS.map((option) => (
+                              <option key={option.value} value={option.value}>
+                                {option.label}
+                              </option>
+                            ))}
+                          </select>
+                          <Icon name="chevron-updown" size={14} />
+                        </span>
+                        <button
+                          type="button"
+                          className="text-btn key-revoke"
+                          disabled={collapsing !== null}
+                          onClick={() => setRevoking(key)}
+                        >
+                          Revoke…
+                        </button>
+                      </span>
+                    )}
+                  </div>
+                </div>
               </li>
             ))}
           </ul>
@@ -244,40 +330,41 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
         </p>
 
         <p className="group-label">Mint a Key</p>
-        <ul className="group">
-          <li className="cell">
-            <label className="cell-label" htmlFor="key-label">
-              Label
-            </label>
-            <input
-              id="key-label"
-              className="key-label-input"
-              value={label}
-              maxLength={40}
-              placeholder="Optional"
-              onChange={(event) => setLabel(event.target.value)}
-            />
-          </li>
-          <li className="cell cell-control">
-            <span className="cell-label">Tier</span>
-            <Segmented label="Tier" value={tier} options={TIER_OPTIONS} onChange={setTier} />
-          </li>
-        </ul>
+        <form
+          className="group key-mint-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void mint();
+          }}
+        >
+          <ul className="key-mint-fields">
+            <li className="cell">
+              <label className="cell-label" htmlFor="key-label">
+                Label
+              </label>
+              <input
+                id="key-label"
+                className="key-label-input"
+                value={label}
+                maxLength={40}
+                placeholder="Optional"
+                onChange={(event) => setLabel(event.target.value)}
+              />
+            </li>
+            <li className="cell cell-control key-tier-row">
+              <span className="cell-label">Tier</span>
+              <Segmented className="key-tier-segmented" label="Tier" value={tier} options={TIER_OPTIONS} onChange={setTier} />
+            </li>
+            <li className="cell key-mint-footer">
+              <button type="submit" className="text-btn text-btn-strong key-mint-submit" disabled={!canMint}>
+                {minting ? "Minting…" : "Mint Key"}
+              </button>
+            </li>
+          </ul>
+        </form>
         <p className="group-foot">{TIER_HELP[tier]}</p>
-        <ul className="group">
-          <li>
-            <button
-              type="button"
-              className="cell cell-action"
-              disabled={minting || extraLive >= LIMITS.keysPerBot}
-              onClick={() => void mint()}
-            >
-              <span>{minting ? "Minting…" : "Mint Key"}</span>
-            </button>
-          </li>
-        </ul>
         <p className="group-foot">
-          {extraLive >= LIMITS.keysPerBot
+          {atLimit
             ? `This bot has ${LIMITS.keysPerBot} extra keys. Revoke one to mint another.`
             : `Up to ${LIMITS.keysPerBot} extra keys per bot.`}
         </p>
@@ -287,12 +374,16 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
             <p className="group-label">Revoked</p>
             <ul className="group key-list">
               {revoked.map((key) => (
-                <li className="cell cell-botkey is-revoked" key={key.id}>
-                  <span className="cell-stack">
-                    <span className="cell-strong">{key.label ?? "Unnamed Key"}</span>
-                    <span className="cell-sub mono">{masked(key)}</span>
-                  </span>
-                  <span className="cell-value state-revoked">Revoked {key.revoked_at ? formatWhen(key.revoked_at) : ""}</span>
+                <li className="key-row" key={key.id}>
+                  <div className="key-row-inner">
+                    <div className="cell cell-botkey is-revoked">
+                      <span className="cell-stack">
+                        <span className="cell-strong">{key.label ?? "Unnamed Key"}</span>
+                        <span className="cell-sub mono">{masked(key)}</span>
+                      </span>
+                      <span className="cell-value state-revoked">Revoked {key.revoked_at ? keyWhen(key.revoked_at) : ""}</span>
+                    </div>
+                  </div>
                 </li>
               ))}
             </ul>
@@ -307,7 +398,7 @@ export function BotKeysSection({ head }: { head: ReactNode }) {
       </div>
       <ConfirmSheet
         open={revoking !== null}
-        title="Revoke This Key?"
+        title={revoking ? revokeTitle(revoking) : "Revoke This Key?"}
         body={typo("The key stops working at once. Other keys for this bot keep working.")}
         confirmLabel="Revoke"
         tone="destructive"
