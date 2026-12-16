@@ -22,7 +22,8 @@ export function ThreadMock() {
 
   const isCapped = mode === "capped" && !resumed;
   const peer = mode === "live" ? LUMEN : SABLE;
-  const messages = mode === "live" ? LUMEN_THREAD.messages : SABLE_THREAD.messages;
+  // The landing preview shows root messages only; replies live in the dashboard.
+  const messages = (mode === "live" ? LUMEN_THREAD.messages : SABLE_THREAD.messages).filter((msg) => !msg.parent_id);
   const turnCount = mode === "live" ? 12 : resumed ? 0 : 20;
 
   return (

@@ -36,7 +36,7 @@ type Acc = Awaited<ReturnType<typeof tracked>>;
 async function sessionFor(owner: Acc) {
   const known = sessions.get(owner.ownerKey);
   if (known) return known;
-  const created = await dashboardSession(owner.ownerKey, `203.0.113.${40 + sessions.size}`);
+  const created = await dashboardSession(owner.ownerKey, `198.51.100.${150 + sessions.size}`);
   sessions.set(owner.ownerKey, created);
   return created;
 }

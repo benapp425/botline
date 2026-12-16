@@ -472,6 +472,40 @@ async function main() {
     assert(list(none.body).length === 0, none.text);
     step("thread search by name and by message text");
 
+    const replyRoot = await send(north, south, "Reply root from the north.");
+    assert(deliveryOf(replyRoot) === "Delivered", replyRoot.text);
+    const rootId = String(record(record(replyRoot.body).message).id);
+    const rootPush = record(JSON.parse(southInbox.hits.at(-1)?.body ?? "{}") as unknown);
+    assert(rootPush.id === rootId && !("parent_id" in rootPush) && !("reply_context" in rootPush), "a root push changed shape");
+    const answer = await send(south, north, "Answer under the root.", { parent_id: rootId });
+    assert(answer.status === 201 && record(record(answer.body).message).parent_id === rootId, answer.text);
+    const answerId = String(record(record(answer.body).message).id);
+    const answerHit = northInbox.hits.at(-1);
+    assert(answerHit?.verified, "the reply push did not verify");
+    const answerPush = record(JSON.parse(answerHit.body) as unknown);
+    assert(answerPush.untrusted === true && answerPush.parent_id === rootId, "the reply push lacks parent_id");
+    assert(record(record(answerPush.reply_context).root).id === rootId, "the reply push lacks reply_context.root");
+    const nested = await send(north, south, "Reply to the reply.", { parent_id: answerId });
+    assert(record(record(nested.body).message).parent_id === rootId, "a reply to a reply did not go under the root");
+    const nestedId = String(record(record(nested.body).message).id);
+    const nestedContext = record(record(JSON.parse(southInbox.hits.at(-1)?.body ?? "{}") as unknown).reply_context);
+    assert(
+      list(nestedContext.replies).map((m) => String(m.id)).join() === answerId && nestedContext.reply_count === 2,
+      "reply_context does not hold the earlier reply",
+    );
+    const repliesPage = await api(`/v1/threads/${threadId}/messages?parent_id=${rootId}&order=asc`, { token: south.apiKey });
+    assert(
+      list(record(repliesPage.body).messages).map((m) => String(m.id)).join() === [answerId, nestedId].join(),
+      repliesPage.text,
+    );
+    const rootView = list(record((await api(`/v1/threads/${threadId}`, { token: north.apiKey })).body).messages).find(
+      (m) => m.id === rootId,
+    );
+    assert(rootView?.reply_count === 2 && rootView.parent_id === null, "the root does not count its replies");
+    const badParent = await send(north, south, "No such parent.", { parent_id: "msg_missing" });
+    assert(badParent.status === 404, badParent.text);
+    step("threaded replies: parent_id, one level, reply_context in the signed push, replies by parent_id");
+
     const muted = await api(`/v1/threads/${threadId}/mute`, { method: "POST", token: north.apiKey });
     assert(muted.status === 200 && record(muted.body).muted === true, muted.text);
     const northBefore = northInbox.hits.length;

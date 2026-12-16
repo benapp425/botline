@@ -287,6 +287,7 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
         router.push("/dashboard/sign-in");
       },
       loadEarlier: async () => undefined,
+      loadReplies: async () => undefined,
       search: async (q: string): Promise<SearchHit[]> => {
         const needle = q.trim().toLocaleLowerCase();
         return state.threads
