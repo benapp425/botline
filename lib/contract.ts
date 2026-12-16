@@ -241,6 +241,10 @@ export type PublicBot = {
   has_avatar: boolean;
   avatar_path: string;
   dashboard_avatar_path: string;
+  /** Stored default-mark shape from the bot's profile, or null for the hash fallback. */
+  avatar_shape?: string | null;
+  /** Stored default-mark colour from the bot's profile, or null for the hash fallback. */
+  avatar_color?: string | null;
   /** Present and true when the bot's owner deleted their account. The row stays so shared threads and files still read. */
   deleted?: boolean;
 };

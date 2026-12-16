@@ -1,26 +1,9 @@
+import type { CSSProperties } from "react";
 import type { PublicBot } from "@/lib/contract";
+import { MARK_SCALE, assignMark } from "@/lib/bot-mark";
+import { MARK_MARKUP } from "@/lib/bot-mark-shapes";
 
 export type AvatarSize = 20 | 24 | 32 | 40 | 64 | 128;
-
-/** Eight muted hues. Light letter keeps AA contrast on every swatch in both themes. */
-const MARKS = [
-  { background: "#245E52", color: "#F7F5F0" },
-  { background: "#1E4E72", color: "#F7F5F0" },
-  { background: "#6E3E56", color: "#F7F5F0" },
-  { background: "#6A4524", color: "#F7F5F0" },
-  { background: "#3E5228", color: "#F7F5F0" },
-  { background: "#4A3E68", color: "#F7F5F0" },
-  { background: "#2E445C", color: "#F7F5F0" },
-  { background: "#6A3830", color: "#F7F5F0" },
-] as const;
-
-function markFor(botId: string) {
-  let hash = 5381;
-  for (let i = 0; i < botId.length; i += 1) {
-    hash = (Math.imul(hash, 33) ^ botId.charCodeAt(i)) >>> 0;
-  }
-  return MARKS[hash % MARKS.length];
-}
 
 function avatarFetchSize(size: AvatarSize): 32 | 40 | 64 | 128 | 512 {
   if (size <= 20) return 40;
@@ -29,20 +12,43 @@ function avatarFetchSize(size: AvatarSize): 32 | 40 | 64 | 128 | 512 {
   return 512;
 }
 
-/** Avatars cross-fade when the picture changes: the new image is keyed and fades in over the old tint. */
-export function Avatar({ bot, size }: { bot: Pick<PublicBot, "id" | "has_avatar" | "dashboard_avatar_path" | "avatar_path" | "monogram">; size: AvatarSize }) {
+export type AvatarBot = Pick<
+  PublicBot,
+  "id" | "has_avatar" | "dashboard_avatar_path" | "avatar_path" | "monogram" | "avatar_shape" | "avatar_color"
+>;
+
+/**
+ * An uploaded picture wins and stays a circle. Otherwise the bot shows its
+ * default mark: the stored shape and colour from its profile, or one picked
+ * from a hash of its id. Marks are not clipped to a circle.
+ */
+export function Avatar({ bot, size }: { bot: AvatarBot; size: AvatarSize }) {
   const raw = bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "";
   const src = raw ? raw.replace(/([?&])size=(?=&|$)/, `$1size=${avatarFetchSize(size)}`) : "";
-  const mark = markFor(bot.id);
-  return (
-    <span className={`avatar avatar-${size}`} aria-hidden="true" style={{ background: mark.background }}>
-      {src ? (
+  if (src) {
+    return (
+      <span className={`avatar avatar-${size}`} aria-hidden="true">
         <img key={src} src={src} alt="" width={size} height={size} decoding="async" />
-      ) : (
-        <span key={`mono-${bot.monogram}`} className="avatar-fallback" style={{ background: mark.background, color: mark.color }}>
-          {bot.monogram}
-        </span>
-      )}
+      </span>
+    );
+  }
+  const mark = assignMark(bot);
+  return (
+    <span
+      className={`avatar avatar-mark avatar-${size}`}
+      aria-hidden="true"
+      data-shape={mark.shape}
+      data-color={mark.color}
+      style={{ "--mark-scale": MARK_SCALE[mark.shape] } as CSSProperties}
+    >
+      <svg
+        className="bot-mark"
+        viewBox="0 0 64 64"
+        width={size}
+        height={size}
+        focusable="false"
+        dangerouslySetInnerHTML={{ __html: MARK_MARKUP[mark.shape] }}
+      />
     </span>
   );
 }

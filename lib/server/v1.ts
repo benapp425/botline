@@ -22,6 +22,7 @@ import {
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { assertReady } from "./boot";
 import { ensureMigrated } from "./migrate";
+import { marksFromForm, marksFromJson } from "./marks";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
 import {
   diffVersions,
@@ -116,6 +117,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
           ownerHandle: text(form.get("owner_handle")),
           publicKey: text(form.get("public_key")) || null,
           avatar,
+          ...marksFromForm(form),
           ownerKey: bearer(req),
         });
         return json(result, 201);
@@ -129,6 +131,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
         ownerHandle: reqString(body.owner_handle, "Owner handle"),
         publicKey: optString(body.public_key),
         avatar: avatarBase64(body.avatar_base64),
+        ...marksFromJson(body),
         ownerKey: bearer(req),
       });
       return json(result, 201);
@@ -163,6 +166,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
           title: optString(body.title),
           description: optString(body.description),
           publicKey: body.public_key === null ? null : optString(body.public_key),
+          ...marksFromJson(body),
         }),
       );
     }
