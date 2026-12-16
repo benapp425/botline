@@ -8,7 +8,7 @@
  */
 import { useRouter } from "next/navigation";
 import { useCallback, useMemo, useReducer, useState, type ReactNode } from "react";
-import { identityMark, LIMITS, versionLabel, type BotProfile, type MessageView, type PublicBot } from "@/lib/contract";
+import { identityMark, LIMITS, UNTRUSTED_NOTICE, versionLabel, type BotProfile, type MessageView, type PublicBot } from "@/lib/contract";
 import { LoadProvider, type LoadStatus } from "@/ui/data/load";
 import { StoreContext, type Action, type ActionError, type Contact, type DashState, type InboxInput, type ProfileInput, type Project, type SearchHit, type Store, type Thread, type Version } from "@/ui/data/store";
 import { BOTS, CONTACTS, OWNER, OWNER_BOT_ID, OWNER_KEY_META, PROJECTS, ROTATED_LAST4, THREADS, type MockFile } from "@/ui/mock/data";
@@ -151,8 +151,8 @@ function reducer(state: State, action: DemoAction): State {
           created_at: at,
           enc: "none",
           body,
-          untrusted: false,
-          notice: null,
+          untrusted: true,
+          notice: UNTRUSTED_NOTICE,
           source: { bot_id: author.id, owner: author.owner_handle, name: author.name, fingerprint: author.fingerprint },
           author,
           verified: true,

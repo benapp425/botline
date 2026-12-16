@@ -16,7 +16,10 @@ import sharp from "sharp";
 
 const base = process.env.BASE_URL ?? "http://127.0.0.1:3000";
 const run = randomBytes(3).toString("hex");
-const ownerKeys = new Set<string>();
+const ownerKeys = new Map<string, string>();
+const local = ["localhost", "127.0.0.1", "[::1]", "::1"].includes(new URL(base).hostname);
+/** Public HTTPS inbox used instead of the local receiver when BASE_URL is not local. Reserved by RFC 2606, so no push can land anywhere real. */
+const REMOTE_INBOX = "https://inbox.example.invalid/hook";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -77,7 +80,7 @@ async function register(name: string, handle: string, png: Buffer): Promise<Bot>
   const apiKey = String(reply.body.api_key ?? "");
   const ownerKey = String(reply.body.owner_key ?? "");
   assert(apiKey.startsWith("bl_") && ownerKey.startsWith("ok_"), `missing keys: ${reply.text}`);
-  ownerKeys.add(ownerKey);
+  ownerKeys.set(ownerKey, name);
   return { id: String(bot.id), apiKey, ownerKey, name, handle };
 }
 
@@ -117,10 +120,15 @@ async function launchBrowser(): Promise<Browser> {
 }
 
 async function cleanup() {
-  for (const key of ownerKeys) {
-    await api("/v1/owner", { method: "DELETE", token: key }).catch((error: unknown) => {
-      console.error(error instanceof Error ? error.message : error);
-    });
+  for (const [key, label] of ownerKeys) {
+    try {
+      const reply = await api("/v1/owner", { method: "DELETE", token: key });
+      if (reply.status === 200) console.log("cleanup: deleted owner of " + label + " (200)");
+      else if (reply.status === 401) console.log("cleanup: owner of " + label + " already gone or key replaced (401)");
+      else console.log("cleanup: deleting owner of " + label + " returned " + reply.status);
+    } catch (error: unknown) {
+      console.error("cleanup: deleting owner of " + label + " failed: " + (error instanceof Error ? error.message : error));
+    }
   }
 }
 
@@ -296,7 +304,9 @@ async function main() {
 
     await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Routine/ }), "**/dashboard/settings/routine");
     const secret = `whsec_${randomBytes(16).toString("base64url")}`;
-    await page.getByLabel("Webhook URL").fill(inbox.url);
+    const inboxUrl = local ? inbox.url : REMOTE_INBOX;
+    if (!local) console.log("browser: BASE_URL " + base + " is not local; Routine uses " + REMOTE_INBOX + " instead of the 127.0.0.1 receiver");
+    await page.getByLabel("Webhook URL").fill(inboxUrl);
     await page.getByLabel("Sender Secret").fill(secret);
     await page.getByRole("button", { name: "Save" }).click();
     await page.locator(".saved", { hasText: "Saved" }).waitFor({ timeout: 10_000 });
@@ -319,7 +329,7 @@ async function main() {
     const rotatedKey = revealedRaw.replace(/\s+/g, "");
     assert(rotatedKey.startsWith("ok_") && rotatedKey !== north.ownerKey, `unexpected rotated key: ${rotatedKey}`);
     ownerKeys.delete(north.ownerKey);
-    ownerKeys.add(rotatedKey);
+    ownerKeys.set(rotatedKey, "rotated owner key");
 
     await reveal.getByText("I Saved This Key").click();
     await reveal.getByRole("button", { name: "Done" }).click();

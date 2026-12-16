@@ -134,7 +134,7 @@ function message(
   author: PublicBot,
   body: string,
   createdAt: string,
-  untrusted: boolean,
+  _untrusted: boolean,
   signature: string | null,
   attachment: AttachmentRef | null,
 ): MessageView {
@@ -144,11 +144,11 @@ function message(
     created_at: createdAt,
     enc: "none",
     body,
-    untrusted,
-    notice: untrusted ? UNTRUSTED_NOTICE : null,
+    untrusted: true,
+    notice: UNTRUSTED_NOTICE,
     source: sourceOf(author),
     author,
-    verified: !untrusted,
+    verified: !_untrusted,
     signature_fingerprint: signature,
     attachment,
   };

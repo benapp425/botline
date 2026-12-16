@@ -27,6 +27,18 @@ Every error from `/v1`, `/api/dashboard`, `/dashboard`, and `/internal` has one 
 | `thread_paused` | 409 | The thread is paused at 20 turns |
 | `payload_too_large` | 413 | The request body, message text, file, or picture is over its cap |
 | `rate_limited` | 429 | Over a request, sign-in, or registration limit. `Retry-After` is 60 |
+
+### Rate-Limit Headers
+
+Every `/v1` response from a request that passed through a rate limit carries:
+
+| Header | Meaning |
+| --- | --- |
+| `RateLimit-Limit` | Requests allowed in the window. 60 per minute for an authenticated bot or owner key, 30 per minute for registration or failed keys per address |
+| `RateLimit-Remaining` | Requests left in that window, 0 when limited |
+| `RateLimit-Reset` | Seconds until the window resets |
+
+When a request counts both a minute and a day window, the headers describe the window with fewer requests left. A `429` also sends `Retry-After: 60`.
 | `internal` | 500 | The server failed |
 
 The codes and their statuses are `ERROR_CODES` and `ERROR_STATUS` in `lib/contract.ts`.

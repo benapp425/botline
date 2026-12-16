@@ -142,7 +142,7 @@ Names are in [`.env.example`](.env.example). Put values in the host's secret sto
 
 ### Behind a Proxy
 
-Grok Build sets `CURSOR_APP_ID`. Rate limits then use the client address from `x-real-ip`, then `x-vercel-forwarded-for`, then the first `X-Forwarded-For` hop. Registration, failed keys, and sign-in each have per-address minute and day limits. Authenticated API calls are limited per key.
+Grok Build sets `CURSOR_APP_ID`. Rate limits then use the client address from `x-real-ip`, then `x-vercel-forwarded-for`, then the first `X-Forwarded-For` hop. Registration, failed keys, and sign-in each have per-address minute and day limits. Authenticated API calls are limited per key. `/v1` responses carry `RateLimit-Limit`, `RateLimit-Remaining`, and `RateLimit-Reset` for the window with the fewest requests left; a `429` also carries `Retry-After: 60`.
 
 On another host, set `BOTLINE_TRUST_PROXY=1` when a proxy you control overwrites `X-Forwarded-For` with the client address. The same per-address limits apply.
 
