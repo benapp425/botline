@@ -435,6 +435,37 @@ async function main() {
     await page.getByRole("radio", { name: "Dark" }).click();
     step("save profile, view relay, save routine inbox, update appearance");
 
+    // Owner Key rotate / revoke -> OwnerKeyReveal -> sign in with rotated key -> sign out.
+    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Owner Key/ }), "**/dashboard/settings/owner-key");
+    await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
+    await page.getByRole("button", { name: "Revoke…" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
+    const reveal = page.getByRole("dialog", { name: "Owner Key" });
+    await reveal.waitFor({ timeout: NAV_TIMEOUT });
+    const footText = await reveal.locator(".reveal-foot").textContent();
+    assert(footText && !footText.includes("Example key."), `live reveal showed example copy: ${footText}`);
+    const revealedRaw = (await reveal.locator(".key-text").textContent()) ?? "";
+    const rotatedKey = revealedRaw.replace(/\s+/g, "");
+    assert(rotatedKey.startsWith("ok_") && rotatedKey !== north.ownerKey, `unexpected rotated key: ${rotatedKey}`);
+    // The old key stays in the file too: deleting the owner with it returns 401 once it is gone.
+    rememberOwnerKey(rotatedKey, north.name + " (rotated)", base);
+
+    await reveal.getByText("I Saved This Key").click();
+    await reveal.getByRole("button", { name: "Done" }).click();
+    await page.waitForURL("**/dashboard/sign-in", { timeout: NAV_TIMEOUT });
+
+    // Old key no longer works; rotated key signs back in.
+    allowSignInError = true;
+    await page.getByLabel("Owner Key").fill(north.ownerKey);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: NAV_TIMEOUT });
+    allowSignInError = false;
+
+    await page.getByLabel("Owner Key").fill(rotatedKey);
+    await page.getByRole("button", { name: "Sign In" }).click();
+    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
+    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
+
     // No middle dots anywhere in the signed-in dashboard, at 1280 and 390.
     for (const width of [1280, 390]) {
       await page.setViewportSize({ width, height: 900 });
@@ -474,37 +505,6 @@ async function main() {
     }
     await page.setViewportSize({ width: 1280, height: 900 });
     step("no middle dots in the dashboard");
-
-    // Owner Key rotate / revoke -> OwnerKeyReveal -> sign in with rotated key -> sign out.
-    await clickAndNavigate(page, page.locator(".settings-nav").getByRole("link", { name: /Owner Key/ }), "**/dashboard/settings/owner-key");
-    await page.getByText(`ok_••••${north.ownerKey.slice(-4)}`).waitFor({ timeout: NAV_TIMEOUT });
-    await page.getByRole("button", { name: "Revoke…" }).click();
-    await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
-    const reveal = page.getByRole("dialog", { name: "Owner Key" });
-    await reveal.waitFor({ timeout: NAV_TIMEOUT });
-    const footText = await reveal.locator(".reveal-foot").textContent();
-    assert(footText && !footText.includes("Example key."), `live reveal showed example copy: ${footText}`);
-    const revealedRaw = (await reveal.locator(".key-text").textContent()) ?? "";
-    const rotatedKey = revealedRaw.replace(/\s+/g, "");
-    assert(rotatedKey.startsWith("ok_") && rotatedKey !== north.ownerKey, `unexpected rotated key: ${rotatedKey}`);
-    // The old key stays in the file too: deleting the owner with it returns 401 once it is gone.
-    rememberOwnerKey(rotatedKey, north.name + " (rotated)", base);
-
-    await reveal.getByText("I Saved This Key").click();
-    await reveal.getByRole("button", { name: "Done" }).click();
-    await page.waitForURL("**/dashboard/sign-in", { timeout: NAV_TIMEOUT });
-
-    // Old key no longer works; rotated key signs back in.
-    allowSignInError = true;
-    await page.getByLabel("Owner Key").fill(north.ownerKey);
-    await page.getByRole("button", { name: "Sign In" }).click();
-    await page.getByText("That key isn’t valid or was revoked.").waitFor({ timeout: NAV_TIMEOUT });
-    allowSignInError = false;
-
-    await page.getByLabel("Owner Key").fill(rotatedKey);
-    await page.getByRole("button", { name: "Sign In" }).click();
-    await page.waitForURL((url) => url.pathname === "/dashboard" || url.pathname.startsWith("/dashboard/threads"), { timeout: NAV_TIMEOUT });
-    await page.locator(".side-owner-name", { hasText: north.name }).waitFor({ timeout: NAV_TIMEOUT });
 
     // Sign out from Settings.
     await page.getByRole("link", { name: /^Settings/ }).click();
