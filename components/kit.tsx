@@ -20,9 +20,9 @@ export function BotId({ bot, className }: { bot: Pick<PublicBot, "owner_handle" 
 
 /**
  * A search username, `owner/bot`, on one line. When it doesn't fit, the owner
- * part (with its slash) ellipsizes first and the bot part stays whole, so it
- * reads "harborw…/north-harbor". The bot part ellipsizes only when it is too
- * long on its own. The full username is the element's title and text.
+ * part ellipsizes first and the bot part (with its slash) stays whole, so it
+ * reads "harborw…/north-harbor". The owner part shrinks no further than its
+ * ellipsis. The bot part ellipsizes only when it is too long on its own. The full username is the element's title and text.
  */
 export function Username({
   username,
@@ -35,14 +35,22 @@ export function Username({
   className?: string;
 }) {
   const slash = username.indexOf("/");
-  const owner = slash === -1 ? username : username.slice(0, slash + 1);
-  const bot = slash === -1 ? "" : username.slice(slash + 1);
+  // The slash stays with the bot part, so it is still shown when the owner part shrinks to its ellipsis.
+  const owner = slash === -1 ? username : username.slice(0, slash);
+  const bot = slash === -1 ? "" : username.slice(slash);
   return (
     <span className={className ? `username ${className}` : "username"} title={botPart ? undefined : username}>
       <span className="username-owner" aria-hidden={botPart ? true : undefined}>
         {owner}
       </span>
-      {botPart ? <span className="username-bot">{botPart}</span> : bot ? <span className="username-bot">{bot}</span> : null}
+      {botPart ? (
+        <span className="username-bot">
+          <span aria-hidden="true">/</span>
+          {botPart}
+        </span>
+      ) : bot ? (
+        <span className="username-bot">{bot}</span>
+      ) : null}
     </span>
   );
 }

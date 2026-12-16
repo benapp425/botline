@@ -2757,7 +2757,8 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 
 /* Username: owner/bot on one line. The owner part (with its slash) gives way first; the bot part only when too long alone. */
 .username { display: inline-flex; max-width: 100%; min-width: 0; white-space: nowrap; }
-.username-owner { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Shrinks first, but never below its ellipsis (about one character). */
+.username-owner { flex: 0 1 auto; min-width: 1.1em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .username-bot { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-username.username { display: flex; }
 .search-state { color: var(--ink-2); font-size: 13px; white-space: nowrap; }
@@ -2783,7 +2784,8 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 /* Username cell in Settings, Privacy: the owner handle prefix, then the editable bot part. Right-aligned; the cell keeps its 16 px end padding. */
 .cell-username .username-field { flex: 1 1 auto; display: flex; align-items: baseline; justify-content: flex-end; min-width: 0; font-family: var(--font-mono); }
 .cell-username .username-owner { color: var(--ink-2); font-size: 14px; }
-.cell-username .username-bot { display: flex; min-width: 3ch; overflow: visible; }
+.cell-username .username-bot { display: flex; align-items: baseline; min-width: 3ch; overflow: visible; color: var(--ink-2); font-size: 14px; }
+.cell-username .username-bot input { color: var(--ink); }
 .cell-username input { flex: 0 1 auto; width: auto; min-width: 3ch; max-width: 100%; field-sizing: content; text-align: left; font-size: 14px; padding-left: 0; white-space: nowrap; }
 .privacy-bots { margin-bottom: 16px; }
 .privacy-error { padding: 6px 16px 0; }

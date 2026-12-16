@@ -832,7 +832,7 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
       await setName(caseB);
       const b = await resultFor(caseB);
       assert(b.text === `${longOwner}/${caseB}`, `result username text ${b.text}`);
-      assert(b.ownerCut && b.ownerWidth <= 12, `case (b) at 390: the owner part did not collapse to its minimum first ${JSON.stringify(b)}`);
+      assert(b.ownerCut && b.ownerWidth <= 20, `case (b) at 390: the owner part did not collapse to its minimum first ${JSON.stringify(b)}`);
       if (!b.botWhole) {
         // Cut only because the bot part alone is wider than the username's room.
         assert(b.botScroll > b.width + 1, `case (b) at 390: the bot part is cut although it fits on its own ${JSON.stringify(b)}`);
