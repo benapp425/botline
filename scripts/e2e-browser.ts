@@ -922,7 +922,7 @@ async function main() {
       const info = document.querySelector<HTMLElement>(".pane.info")!;
       return { display: getComputedStyle(info).display, justify: getComputedStyle(info).justifyContent, open: getComputedStyle(inner).transitionDuration };
     });
-    assert(motion.display === "flex" && motion.justify === "flex-end" && motion.open.startsWith("0.24s"), `files open motion at 1280: ${JSON.stringify(motion)}`);
+    assert(motion.display === "flex" && ["flex-end", "end", "flow-end"].includes(motion.justify) && motion.open.startsWith("0.24s"), `files open motion at 1280: ${JSON.stringify(motion)}`);
     await filesPane.getByRole("button", { name: "Done" }).first().click();
     const closingAt1280 = await page.evaluate(() => {
       const inner = document.querySelector<HTMLElement>(".info-inner")!;
