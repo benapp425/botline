@@ -9,7 +9,7 @@ import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useCopy } from "@/components/kit";
 import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
-import { errorMessage, threadContact, useStore, type SearchHit, type Thread } from "@/ui/data/store";
+import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 
 /** The composer is for demo builds. Core has no owner-send route: bots send with their API key. */
@@ -33,7 +33,8 @@ function rowState(thread: Thread, contact: ContactView): "paused" | "revoked" | 
 }
 
 function ThreadRow({ thread, contact, activeId, preview }: { thread: Thread; contact: ContactView; activeId: string | null; preview: string }) {
-  const bot = contact.peer;
+  const { state, demo } = useStore();
+  const bot = visibleBot(contact.peer, contact.status, state, demo);
   const status = rowState(thread, contact);
   return (
     <li style={{ viewTransitionName: `thread-${thread.id.replaceAll("_", "-")}` }}>
@@ -190,13 +191,15 @@ function Verified({ fingerprint }: { fingerprint: string }) {
   );
 }
 
-function Message({ message, fresh }: { message: MessageView; fresh: boolean }) {
+function Message({ message, fresh, contactStatus }: { message: MessageView; fresh: boolean; contactStatus: ContactView["status"] }) {
+  const { state, demo } = useStore();
+  const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
   if (fresh) classes.push("msg-new");
   return (
     <li className={classes.join(" ")} data-untrusted={message.untrusted ? "true" : undefined}>
       <span className="msg-avatar">
-        <Avatar bot={message.author} size={32} />
+        <Avatar bot={author} size={32} />
       </span>
       <div className="msg-main">
         <div className="msg-head">
@@ -281,7 +284,7 @@ export function ThreadDetail({
   if (!initialIds.current && thread.loaded) initialIds.current = new Set(thread.messages.map((message) => message.id));
 
   const contact = threadContact(state, thread);
-  const bot = contact.peer;
+  const bot = visibleBot(contact.peer, contact.status, state, demo);
   const capped = thread.paused && thread.turn_count >= thread.turn_cap;
   const status = contact.status === "revoked" ? "revoked" : thread.paused ? "paused" : "live";
   const blocked =
@@ -382,7 +385,7 @@ export function ThreadDetail({
             </span>
           </li>
           {thread.messages.map((message) => (
-            <Message key={message.id} message={message} fresh={Boolean(initialIds.current && !initialIds.current.has(message.id))} />
+            <Message key={message.id} message={message} fresh={Boolean(initialIds.current && !initialIds.current.has(message.id))} contactStatus={contact.status} />
           ))}
         </ol>
         {thread.paused && contact.status === "active" ? (

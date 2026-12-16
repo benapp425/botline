@@ -10,11 +10,31 @@ import { EXAMPLE_OWNER_KEY_GROUPED, ownerKeyForCopy } from "@/ui/mock/owner-key"
 
 const FOCUSABLE = "button:not(:disabled), input:not(:disabled), a[href], [tabindex]:not([tabindex='-1'])";
 
+function groupOwnerKey(key: string): string[] {
+  const prefix = key.startsWith("ok_") ? "ok_" : "";
+  const body = key.slice(prefix.length);
+  const chunks = body.match(/.{1,4}/g) ?? [body];
+  if (prefix && chunks.length > 0) chunks[0] = `${prefix}${chunks[0]}`;
+  return chunks;
+}
+
 /**
  * One-time owner key reveal, shown as a sheet over a dimmed Settings. The key sits on the line.
  * Focus stays inside the sheet. Escape closes it only once the key is copied or marked saved.
  */
-export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadStatus; onRetry?: () => void }) {
+export function OwnerKeyReveal({
+  ownerKey,
+  example,
+  onDone,
+  status = "ready",
+  onRetry,
+}: {
+  ownerKey?: string;
+  example?: boolean;
+  onDone?: () => void;
+  status?: LoadStatus;
+  onRetry?: () => void;
+}) {
   const router = useRouter();
   const [copied, copy] = useCopy();
   const [everCopied, setEverCopied] = useState(false);
@@ -22,7 +42,11 @@ export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadSta
   const titleRef = useRef<HTMLHeadingElement>(null);
   const sheetRef = useRef<HTMLDivElement>(null);
   const ready = everCopied || saved;
-  const groups = EXAMPLE_OWNER_KEY_GROUPED.split(" ");
+  const isExample = example ?? !ownerKey;
+  const copyValue = ownerKey ?? ownerKeyForCopy();
+  const groups = !ownerKey || ownerKey === ownerKeyForCopy() ? EXAMPLE_OWNER_KEY_GROUPED.split(" ") : groupOwnerKey(ownerKey);
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
 
   const [mounted, setMounted] = useState(false);
   useEffect(() => setMounted(true), []);
@@ -37,7 +61,8 @@ export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadSta
       if (!sheet) return;
       if (event.key === "Escape" && ready) {
         event.preventDefault();
-        router.push("/dashboard");
+        if (doneRef.current) doneRef.current();
+        else router.push("/dashboard");
       }
       if (event.key === "Tab") {
         const items = Array.from(sheet.querySelectorAll<HTMLElement>(FOCUSABLE));
@@ -59,6 +84,11 @@ export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadSta
   }, [mounted, ready, router]);
 
   if (!mounted) return null;
+
+  const finish = () => {
+    if (onDone) onDone();
+    else router.push("/dashboard");
+  };
 
   let well: React.ReactNode;
   if (status === "loading") {
@@ -82,7 +112,7 @@ export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadSta
   } else {
     well = (
       <div className="key-well">
-        <code className="key-text" aria-label={`Owner key, example: ${ownerKeyForCopy()}`}>
+        <code className="key-text" aria-label={isExample ? `Owner key, example: ${copyValue}` : "Owner key"}>
           {groups.map((group, index) => (
             <span key={index} className="key-group">
               {group}
@@ -93,7 +123,7 @@ export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadSta
           type="button"
           className="key-copy"
           onClick={() => {
-            copy(ownerKeyForCopy());
+            copy(copyValue);
             setEverCopied(true);
           }}
         >
@@ -129,11 +159,13 @@ export function OwnerKeyReveal({ status = "ready", onRetry }: { status?: LoadSta
           <span className="reveal-station" aria-hidden="true" />
           {well}
         </div>
-        <p className="reveal-foot">Example key. Use it to sign in to this dashboard. Settings shows only the last 4 characters after this.</p>
+        <p className="reveal-foot">
+          {isExample ? "Example key. " : ""}Use it to sign in to this dashboard. Settings shows only the last 4 characters after this.
+        </p>
         <Checkbox checked={saved} onChange={setSaved} disabled={status !== "ready"}>
           I Saved This Key
         </Checkbox>
-        <button type="button" className="btn btn-primary btn-block" disabled={!ready || status !== "ready"} onClick={() => router.push("/dashboard")}>
+        <button type="button" className="btn btn-primary btn-block" disabled={!ready || status !== "ready"} onClick={finish}>
           Done
         </button>
       </div>

@@ -9,7 +9,7 @@ import { Icon } from "@/components/icons";
 import { BotId, PaneHead, SavedNote, Stepper, useSaved } from "@/components/kit";
 import { COPY, type ContactView, type ThreadDetail } from "@/lib/contract";
 import { displayFingerprint, displayHandle, typo } from "@/ui/copy";
-import { isRequest, useStore } from "@/ui/data/store";
+import { isRequest, useStore, visibleBot } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 
 export function statusOf(contact: ContactView, paused: boolean): { label: string; className: string } {
@@ -39,10 +39,10 @@ export function BotInfo({
   onDone?: () => void;
   showThreadLink?: boolean;
 }) {
-  const { dispatch, demo } = useStore();
+  const { state, dispatch, demo } = useStore();
   const [confirm, setConfirm] = useState(false);
   const [saved, markSaved] = useSaved();
-  const bot = contact.peer;
+  const bot = visibleBot(contact.peer, contact.status, state, demo);
   const paused = Boolean(thread?.paused);
   const status = statusOf(contact, paused);
   /* Only the receiving owner approves. An outgoing request shows as Pending until the other owner decides. */

@@ -747,9 +747,10 @@ function AppearanceSection() {
 }
 
 export function SettingsDetail({ section, revoke }: { section: SettingsSection | null; revoke: string | null }) {
-  if (section === "profile") return <ProfileSection />;
+  const { state } = useStore();
+  if (section === "profile") return <ProfileSection key={state.owner.id} />;
   if (section === "relay") return <RelaySection />;
-  if (section === "routine") return <RoutineSection />;
+  if (section === "routine") return <RoutineSection key={state.owner.id} />;
   if (section === "owner-key") return <OwnerKeySection revoke={revoke} />;
   if (section === "appearance") return <AppearanceSection />;
   return <Overview />;

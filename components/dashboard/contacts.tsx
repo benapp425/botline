@@ -12,7 +12,7 @@ import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, useMenuKeys } from "@/components/kit";
 import { COPY, type ContactView } from "@/lib/contract";
 import { EMPTY_CONTACTS_BODY, EMPTY_CONTACTS_TITLE, typo } from "@/ui/copy";
-import { isRequest, useStore } from "@/ui/data/store";
+import { isRequest, useStore, visibleBot } from "@/ui/data/store";
 import { formatWhen } from "@/ui/format";
 
 function RowMenu({
@@ -76,7 +76,7 @@ function RowMenu({
               Edit Turn Cap…
             </button>
           ) : null}
-          <span className="menu-sep" role="separator" />
+          {thread || demo ? <span className="menu-sep" role="separator" /> : null}
           <button
             type="button"
             role="menuitem"
@@ -98,7 +98,7 @@ function RowMenu({
 }
 
 export function ContactList({ activeId, defaultId, revokeId }: { activeId: string | null; defaultId: string | null; revokeId: string | null }) {
-  const { state, dispatch } = useStore();
+  const { state, dispatch, demo } = useStore();
   const [revoking, setRevoking] = useState<string | null>(revokeId);
   useEffect(() => setRevoking(revokeId), [revokeId]);
   const requests = state.contacts.filter(isRequest);
@@ -141,7 +141,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
           </h2>
           <ul className="rows">
             {requests.map((contact) => {
-              const bot = contact.peer;
+              const bot = visibleBot(contact.peer, contact.status, state, demo);
               return (
                 <li key={contact.id} className="request-item">
                   <Link
@@ -188,7 +188,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
           </h2>
           <ul className="rows">
             {rest.map((contact) => {
-              const bot = contact.peer;
+              const bot = visibleBot(contact.peer, contact.status, state, demo);
               const thread = state.threads.find((item) => item.id === contact.thread_id);
               const status = statusOf(contact, Boolean(thread?.paused));
               return (

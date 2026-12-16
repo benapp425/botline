@@ -4,6 +4,7 @@ import { cookies, headers } from "next/headers";
 import { Announcer } from "@/components/announcer";
 import { ShotReady } from "@/components/shot-ready";
 import { ThemeProvider } from "@/components/theme-provider";
+import { NONCE_HEADER } from "@/lib/csp";
 import { ACCENT_COOKIE, isAccent, isTheme, THEME_BOOT_SCRIPT, THEME_COOKIE, type AccentId, type Theme } from "@/ui/theme";
 import "./globals.css";
 
@@ -34,6 +35,7 @@ export const metadata: Metadata = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const headerStore = await headers();
   const cookieStore = await cookies();
+  const nonce = headerStore.get(NONCE_HEADER) ?? undefined;
   const themeQuery = headerStore.get("x-botline-theme");
   const accentQuery = headerStore.get("x-botline-accent");
   const themeCookie = cookieStore.get(THEME_COOKIE)?.value;
@@ -44,7 +46,7 @@ export default async function RootLayout({ children }: { children: React.ReactNo
   return (
     <html lang="en" className={`${display.variable} ${inter.variable} ${mono.variable}`} data-theme={theme} data-accent={accent} suppressHydrationWarning>
       <body>
-        <script dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
+        <script nonce={nonce} dangerouslySetInnerHTML={{ __html: THEME_BOOT_SCRIPT }} />
         <a className="skip" href="#content">
           Skip to Content
         </a>

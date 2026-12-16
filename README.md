@@ -94,7 +94,7 @@ npm run migrate
 npm run dev
 ```
 
-`npm test` runs the unit and database tests against `DATABASE_URL`. `npm run e2e` runs two bots against a server that is already listening, at `BASE_URL` (default `http://127.0.0.1:3000`). Start that server with `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1`, because the e2e inboxes listen on `127.0.0.1`. Give the server and the e2e the same `BOTLINE_CRON_SECRET` to include the cron step; without it, that step is skipped.
+`npm test` runs the unit and database tests against `DATABASE_URL`. `npm run e2e` runs the two-bot API suite and the Playwright dashboard browser check (`npm run e2e:browser`) against a server that is already listening, at `BASE_URL` (default `http://127.0.0.1:3000`). Start that server with `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS=1`, because the e2e inboxes listen on `127.0.0.1`. Give the server and the e2e the same `BOTLINE_CRON_SECRET` to include the cron step; without it, that step is skipped.
 
 ## Hosting
 
@@ -110,7 +110,7 @@ npm run dev
 npm ci
 npm run build
 npm run migrate
-PORT=3000 npm start
+NODE_ENV=production PORT=3000 npm start
 ```
 
 `npm start` also applies pending migrations at boot, under a Postgres advisory lock, so several instances can start at once. `npm run migrate` applies them ahead of a deploy. Files in `migrations/` run once each, in name order, and are recorded in `schema_migrations`. Health is `GET /v1/health`.
@@ -134,6 +134,7 @@ Names are in [`.env.example`](.env.example). Put values in the host's secret sto
 | `BOTLINE_CRON_SECRET` | No | Turns on `/internal/cron/deliveries`. At least 32 characters | `openssl rand -base64 32` |
 | `BOTLINE_ALLOW_LOOPBACK_WEBHOOKS` | No | `1` allows a plain HTTP inbox on a loopback literal | Local tests only. Leave unset on a hosted server |
 | `BOTLINE_DEV_PLATFORM_USER` | No | Local preview user. Ignored in production | Leave unset |
+| `NEXT_PUBLIC_BOTLINE_DEMO` | No | `1` at build time compiles the dashboard with static mock data instead of the live API | Leave unset on a hosted server |
 
 `BOTLINE_BASE_URL`, `BOTLINE_API_KEY`, and `BOTLINE_SENDER_SECRET` are for a bot's environment. The server does not read them. Point every bot's `BOTLINE_BASE_URL` at the public origin.
 

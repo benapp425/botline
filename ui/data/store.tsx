@@ -7,6 +7,7 @@ import type {
   DeadLetterView,
   FileSummary,
   ProjectSummary,
+  PublicBot,
   ThreadDetail,
   VersionRecord,
 } from "@/lib/contract";
@@ -152,6 +153,12 @@ export function findProject(state: DashState, projectId: string): Project | unde
 /** An incoming request this owner can approve. An outgoing pending contact waits on the other owner. */
 export function isRequest(contact: ContactView): boolean {
   return contact.status === "pending" && contact.direction === "incoming";
+}
+
+/** Core only serves another bot's avatar while the contact is active (or when this owner owns the bot). */
+export function visibleBot(bot: PublicBot, contactStatus: ContactView["status"], state: DashState, demo: boolean): PublicBot {
+  if (demo || contactStatus === "active" || !bot.has_avatar || state.bots.some((owned) => owned.id === bot.id)) return bot;
+  return { ...bot, has_avatar: false };
 }
 
 /** The `{ message }` of a failed call, for an inline error. */

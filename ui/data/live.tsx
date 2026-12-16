@@ -103,7 +103,7 @@ async function fetchLists(previous: DashState): Promise<Lists> {
       const [threads, contacts, projects, dead] = await Promise.all([
         all<ThreadSummary>(`/bots/${encodeURIComponent(bot.id)}/threads`),
         allPages<ContactsResponse, ContactView>(`/bots/${encodeURIComponent(bot.id)}/contacts`, (body) => [...body.requests, ...body.contacts]),
-        all<ProjectSummary>(`/bots/${encodeURIComponent(bot.id)}/projects`),
+        all<ProjectSummary & { files?: FileSummary[] }>(`/bots/${encodeURIComponent(bot.id)}/projects`),
         api<DeadLettersResponse>("GET", `/bots/${encodeURIComponent(bot.id)}/dead-letters?limit=50`),
       ]);
       return { bot, threads: threads.items, contacts, projects: projects.items, dead: dead.data.dead_letters };
@@ -129,10 +129,17 @@ async function fetchLists(previous: DashState): Promise<Lists> {
     for (const summary of p) {
       if (projects.has(summary.id)) continue;
       const kept = previous.projects.find((item) => item.id === summary.id && item.as === bot.id);
-      projects.set(
-        summary.id,
-        kept ? { ...kept, ...summary, files: kept.files, filesLoaded: kept.filesLoaded } : { ...summary, as: bot.id, files: [], filesLoaded: false },
-      );
+      const { files: listedFiles, ...projectMeta } = summary;
+      const files = Array.isArray(listedFiles)
+        ? listedFiles.map((file) => withVersions(file, kept?.files.find((old) => old.id === file.id)))
+        : (kept?.files ?? []);
+      projects.set(summary.id, {
+        ...(kept ?? {}),
+        ...projectMeta,
+        as: bot.id,
+        files,
+        filesLoaded: Array.isArray(listedFiles) ? true : (kept?.filesLoaded ?? false),
+      });
     }
     for (const letter of dead) deadLetters.push({ ...letter, as: bot.id });
   }
@@ -390,12 +397,22 @@ export function LiveStoreProvider({
     (action: Action) => {
       if (closed.current) return;
       const contactRoute = (contactId: string, verb: string, local: Contact["status"]) => {
-        patch((draft) => ({
-          ...draft,
-          contacts: draft.contacts.map((item) => (item.id === contactId ? { ...item, status: local } : item)),
-        }));
+        if (verb !== "approve") {
+          patch((draft) => ({
+            ...draft,
+            contacts: draft.contacts.map((item) => (item.id === contactId ? { ...item, status: local } : item)),
+          }));
+        }
         api("POST", `/contacts/${encodeURIComponent(contactId)}/${verb}`)
-          .then(() => refresh())
+          .then(() => {
+            if (verb === "approve") {
+              patch((draft) => ({
+                ...draft,
+                contacts: draft.contacts.map((item) => (item.id === contactId ? { ...item, status: local } : item)),
+              }));
+            }
+            return refresh();
+          })
           .catch(fail);
       };
       switch (action.type) {
@@ -479,7 +496,14 @@ export function LiveStoreProvider({
           json: { name: input.name, title: input.title ?? "", description: input.description ?? "" },
         })
       ).data;
-      if (input.picture) profile = (await api<BotProfile>("PUT", `/bots/${id}/avatar`, { bytes: dataUrlBlob(input.picture) })).data;
+      if (input.picture) {
+        const uploaded = (await api<BotProfile>("PUT", `/bots/${id}/avatar`, { bytes: dataUrlBlob(input.picture) })).data;
+        const stamp = Date.now();
+        profile = {
+          ...uploaded,
+          dashboard_avatar_path: uploaded.dashboard_avatar_path ? `${uploaded.dashboard_avatar_path}&v=${stamp}` : uploaded.dashboard_avatar_path,
+        };
+      }
       patch((draft) => ({
         ...draft,
         owner: { ...draft.owner, ...profile },
@@ -505,7 +529,11 @@ export function LiveStoreProvider({
       ).data;
       const { sender_secret: minted, backlog_queued: _queued, ...profile } = body;
       void _queued;
-      patch((draft) => ({ ...draft, owner: { ...draft.owner, ...profile } }));
+      patch((draft) => ({
+        ...draft,
+        owner: { ...draft.owner, ...profile },
+        bots: draft.bots.map((bot) => (bot.id === profile.id ? { ...bot, ...profile } : bot)),
+      }));
       return minted ?? null;
     },
     [patch],

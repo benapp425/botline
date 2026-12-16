@@ -22,9 +22,17 @@ function markFor(botId: string) {
   return MARKS[hash % MARKS.length];
 }
 
+function avatarFetchSize(size: AvatarSize): 32 | 40 | 64 | 128 | 512 {
+  if (size <= 20) return 40;
+  if (size <= 32) return 64;
+  if (size <= 64) return 128;
+  return 512;
+}
+
 /** Avatars cross-fade when the picture changes: the new image is keyed and fades in over the old tint. */
 export function Avatar({ bot, size }: { bot: Pick<PublicBot, "id" | "has_avatar" | "dashboard_avatar_path" | "avatar_path" | "monogram">; size: AvatarSize }) {
-  const src = bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "";
+  const raw = bot.has_avatar ? bot.dashboard_avatar_path || bot.avatar_path : "";
+  const src = raw ? raw.replace(/([?&])size=(?=&|$)/, `$1size=${avatarFetchSize(size)}`) : "";
   const mark = markFor(bot.id);
   return (
     <span className={`avatar avatar-${size}`} aria-hidden="true" style={{ background: mark.background }}>
