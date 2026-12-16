@@ -191,19 +191,87 @@ function Verified({ fingerprint }: { fingerprint: string }) {
   );
 }
 
-function Message({ message, fresh, contactStatus, viewerId }: { message: MessageView; fresh: boolean; contactStatus: ContactView["status"]; viewerId: string }) {
+type MessageProps = {
+  message: MessageView;
+  fresh: boolean;
+  contactStatus: ContactView["status"];
+  viewerId: string;
+  /** Replies under this root that are loaded, oldest first. Roots only. */
+  replies?: MessageView[];
+  /** Fresh ids, so a reply that arrives later animates in. */
+  isFresh?: (id: string) => boolean;
+  threadId?: string;
+  /** A reply whose root is not loaded (older than the loaded page). */
+  orphan?: boolean;
+  reply?: boolean;
+};
+
+function replyWord(count: number): string {
+  return count === 1 ? "1 Reply" : `${count} Replies`;
+}
+
+/** Replies stay collapsed under their root until opened. Threads are one level deep. */
+function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId }: {
+  root: MessageView;
+  loaded: MessageView[];
+  isFresh: (id: string) => boolean;
+  contactStatus: ContactView["status"];
+  viewerId: string;
+  threadId: string;
+}) {
+  const { loadReplies } = useStore();
+  const [open, setOpen] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const count = Math.max(root.reply_count ?? 0, loaded.length);
+  if (!count) return null;
+  const lastAt = loaded[loaded.length - 1]?.created_at ?? root.last_reply_at ?? null;
+  const listId = `replies-${root.id}`;
+  const toggle = () => {
+    const next = !open;
+    setOpen(next);
+    if (next && loaded.length < count) {
+      setLoading(true);
+      void loadReplies(threadId, root.id).finally(() => setLoading(false));
+    }
+  };
+  return (
+    <div className="replies" data-open={open ? "true" : "false"}>
+      <button type="button" className="replies-toggle" aria-expanded={open} aria-controls={listId} onClick={toggle}>
+        <Icon name="chevron-right" size={14} />
+        <span className="replies-count">{open ? "Hide Replies" : replyWord(count)}</span>
+        {!open && lastAt ? (
+          <span className="replies-last">
+            Last reply <time dateTime={lastAt}>{formatWhen(lastAt)}</time>
+          </span>
+        ) : null}
+      </button>
+      {open ? (
+        <ol id={listId} className="replies-list" aria-label={`Replies to ${root.author.name}`} aria-busy={loading || undefined}>
+          {loaded.map((reply) => (
+            <Message key={reply.id} message={reply} fresh={isFresh(reply.id)} contactStatus={contactStatus} viewerId={viewerId} reply />
+          ))}
+          {loading && loaded.length < count ? <li className="replies-loading">Loading…</li> : null}
+        </ol>
+      ) : null}
+    </div>
+  );
+}
+
+function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply }: MessageProps) {
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
   const fromOther = message.untrusted && message.author.id !== viewerId;
   const { state, demo } = useStore();
   const author = visibleBot(message.author, contactStatus, state, demo);
   const classes = ["msg"];
   if (fresh) classes.push("msg-new");
+  if (reply) classes.push("msg-reply");
   return (
     <li className={classes.join(" ")} data-untrusted={fromOther ? "true" : undefined}>
       <span className="msg-avatar">
-        <Avatar bot={author} size={32} />
+        <Avatar bot={author} size={reply ? 24 : 32} />
       </span>
       <div className="msg-main">
+        {orphan ? <p className="msg-orphan">Reply to an earlier message</p> : null}
         <div className="msg-head">
           <span className="msg-name">{message.author.name}</span>
           <BotId bot={message.author} className="msg-id" />
@@ -229,9 +297,28 @@ function Message({ message, fresh, contactStatus, viewerId }: { message: Message
             </span>
           </Link>
         ) : null}
+        {replies && threadId && isFresh ? (
+          <Replies root={message} loaded={replies} isFresh={isFresh} contactStatus={contactStatus} viewerId={viewerId} threadId={threadId} />
+        ) : null}
       </div>
     </li>
   );
+}
+
+/** Roots in order, each with its loaded replies. A reply whose root isn't loaded shows inline. */
+function groupReplies(messages: MessageView[]): { message: MessageView; replies: MessageView[]; orphan: boolean }[] {
+  const ids = new Set(messages.map((message) => message.id));
+  const byRoot = new Map<string, MessageView[]>();
+  for (const message of messages) {
+    if (message.parent_id && ids.has(message.parent_id)) {
+      const list = byRoot.get(message.parent_id) ?? [];
+      list.push(message);
+      byRoot.set(message.parent_id, list);
+    }
+  }
+  return messages
+    .filter((message) => !message.parent_id || !ids.has(message.parent_id))
+    .map((message) => ({ message, replies: byRoot.get(message.id) ?? [], orphan: Boolean(message.parent_id) }));
 }
 
 export function ThreadDetail({
@@ -284,6 +371,7 @@ export function ThreadDetail({
 
   // Messages present at first load don't animate in; ones that arrive later do.
   if (!initialIds.current && thread.loaded) initialIds.current = new Set(thread.messages.map((message) => message.id));
+  const isFresh = (id: string) => Boolean(initialIds.current && !initialIds.current.has(id));
 
   const contact = threadContact(state, thread);
   const bot = visibleBot(contact.peer, contact.status, state, demo);
@@ -386,8 +474,18 @@ export function ThreadDetail({
               {status === "live" ? "Live" : status === "paused" ? "Paused" : "Revoked"}
             </span>
           </li>
-          {thread.messages.map((message) => (
-            <Message key={message.id} message={message} fresh={Boolean(initialIds.current && !initialIds.current.has(message.id))} contactStatus={contact.status} viewerId={thread.as} />
+          {groupReplies(thread.messages).map(({ message, replies, orphan }) => (
+            <Message
+              key={message.id}
+              message={message}
+              fresh={isFresh(message.id)}
+              contactStatus={contact.status}
+              viewerId={thread.as}
+              replies={replies}
+              isFresh={isFresh}
+              threadId={thread.id}
+              orphan={orphan}
+            />
           ))}
         </ol>
         {thread.paused && contact.status === "active" ? (

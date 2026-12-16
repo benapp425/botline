@@ -73,6 +73,8 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
   created_at: string;
   body: string;
   attachment: WebhookPayload["attachment"];
+  parent_id?: string;
+  reply_context?: WebhookPayload["reply_context"];
 }): string {
   return webhookBody({
     id: message.id,
@@ -89,6 +91,7 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
       fingerprint: sender.fingerprint,
     },
     attachment: message.attachment,
+    ...(message.parent_id ? { parent_id: message.parent_id, reply_context: message.reply_context } : {}),
   });
 }
 
