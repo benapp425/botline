@@ -1235,6 +1235,196 @@ async function main() {
     await filesPane.getByText("No Files Yet").waitFor({ timeout: NAV_TIMEOUT });
     step("a thread with no files shows the empty state");
 
+    // Unavailable files: North leaves a project after West shared two of its files, then one file is
+    // removed. The API can do neither, so this needs the server's database (CI and local runs set it).
+    if (process.env.DATABASE_URL && local) {
+      const { default: postgres } = await import("postgres");
+      const sql = postgres(process.env.DATABASE_URL, { max: 1, onnotice: () => {} });
+      try {
+        const gone = await api("/v1/projects", { method: "POST", token: west.apiKey, json: { name: "Old Charts", member_bot_ids: [north.id] } });
+        assert(gone.status === 201, gone.text);
+        const goneProject = String(gone.body.id);
+        const pushGone = async (path: string) => {
+          const made = await api(`/v1/projects/${goneProject}/files`, { method: "POST", token: west.apiKey, json: { path, message: "Chart notes", content: `${path}\n` } });
+          assert(made.status === 201, made.text);
+          const shared = await api("/v1/messages", { method: "POST", token: west.apiKey, json: { to_bot_id: north.id, body: `Old ${path} ${run}.`, attachment: { version_id: String(made.body.id) } } });
+          assert(shared.status === 201, shared.text);
+          return String(made.body.file_id);
+        };
+        const keptId = await pushGone("charts/kept.txt");
+        const removedId = await pushGone("charts/removed.txt");
+        await sql`delete from project_members where project_id = ${goneProject} and bot_id = ${north.id}`;
+        await sql`delete from files where id = ${removedId}`;
+        for (const size of [
+          { width: 1280, height: 900 },
+          { width: 390, height: 844 },
+        ]) {
+          await page.setViewportSize(size);
+          await page.goto(`${base}/dashboard/threads/${westThread}?files`, { waitUntil: "networkidle" });
+          await filesPane.locator(".tf-row").nth(1).waitFor({ timeout: NAV_TIMEOUT });
+          const goneRows = await filesPane.locator(".tf-row").evaluateAll((rows) =>
+            rows.map((row) => {
+              const [line1, line2] = Array.from(row.querySelectorAll<HTMLElement>(".row-main > .row-line"));
+              const meta = line2?.querySelector<HTMLElement>(".tf-meta");
+              const word = meta?.querySelector<HTMLElement>(".tf-gone");
+              const time = line1?.querySelector<HTMLElement>(".row-time");
+              const version = meta?.querySelector<HTMLElement>(".tf-version") ?? null;
+              // Vertical centres: the time (line 1), the word and the version (line 2). No named helpers in page code.
+              const [timeMid, wordMid, versionMid] = [time, word, version].map((node) => (node ? Math.round(node.getBoundingClientRect().top + node.getBoundingClientRect().height / 2) : null));
+              return {
+                id: row.getAttribute("data-file-id"),
+                version: version?.textContent ?? null,
+                word: word?.textContent ?? null,
+                parts: Array.from(meta?.children ?? []).map((node) => node.textContent),
+                trail: line2?.querySelector(".row-trail")?.textContent ?? "",
+                color: word ? getComputedStyle(word).color : null,
+                versionColor: version ? getComputedStyle(version).color : null,
+                ink2: time ? getComputedStyle(time).color : null,
+                visible: word ? word.getBoundingClientRect().width > 0 : false,
+                sameLine: wordMid !== null && (versionMid === null || Math.abs(versionMid - wordMid) <= 1),
+                below: wordMid !== null && timeMid !== null && wordMid > timeMid,
+                label: row.getAttribute("aria-label") ?? "",
+                height: Math.round(row.getBoundingClientRect().height),
+              };
+            }),
+          );
+          const info = `${size.width}: ${JSON.stringify(goneRows)}`;
+          const kept = goneRows.find((row) => row.id === keptId);
+          const removed = goneRows.find((row) => row.id === removedId);
+          assert(kept && removed && goneRows.length === 2, `the unavailable rows are missing at ${info}`);
+          assert(JSON.stringify(kept.parts) === JSON.stringify(["v1", "Unavailable"]), `a file North left reads "v1 Unavailable" on line 2 at ${info}`);
+          assert(JSON.stringify(removed.parts) === JSON.stringify(["Unavailable"]) && removed.version === null, `a removed file reads "Unavailable" alone at ${info}`);
+          assert(goneRows.every((row) => row.trail === "" && row.visible && row.sameLine && row.below), `"Unavailable" is not on line 2 alone, once, at ${info}`);
+          assert(goneRows.every((row) => row.color === row.ink2 && (row.versionColor === null || row.versionColor === row.ink2)), `line 2 is not ink-2 at ${info}`);
+          assert(goneRows.every((row) => row.height === 67), `unavailable rows are not 67 px at ${info}`);
+          assert(kept.label.includes("charts/kept.txt") && kept.label.includes("v1 unavailable") && !/unavailable.*unavailable/.test(kept.label), `kept row label at ${info}`);
+          assert(removed.label.includes("charts/removed.txt") && removed.label.endsWith(", unavailable") && !removed.label.includes("v1"), `removed row label at ${info}`);
+          await assertNoMiddleDots(page, `unavailable files at ${size.width}`);
+        }
+        await page.setViewportSize({ width: 1280, height: 900 });
+        step('unavailable files keep two 67 px lines: "v1 Unavailable" in ink-2, or "Unavailable" once the version is gone, at 1280 and 390');
+      } finally {
+        await sql.end({ timeout: 5 });
+      }
+    } else {
+      console.log("skip browser: unavailable file rows (needs DATABASE_URL and a local BASE_URL)");
+    }
+
+    // Headings focused in code show no ring in every pane, not only the side pane. At 390 a section opened from the
+    // tab bar (shown on the lists) focuses its list's title, and a thread opened from a contact focuses the thread's name (a row opened
+    // from its list focuses Back instead). Tab then reaches a real control, which keeps its ring.
+    await page.setViewportSize({ width: 390, height: 844 });
+    // Load the thread first, so its name is drawn at once when it is opened again below; then back to the list.
+    await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+    await page.locator(".thread-name", { hasText: south.name }).waitFor({ timeout: NAV_TIMEOUT });
+    await clickAndNavigate(page, page.locator(".thread-view .pane-head .back").first(), "**/dashboard/threads");
+    const focused = () =>
+      page.evaluate(() => {
+        const el = document.activeElement as HTMLElement;
+        const style = getComputedStyle(el);
+        return {
+          tag: el.tagName,
+          text: (el.textContent ?? "").trim().slice(0, 40),
+          tabindex: el.getAttribute("tabindex"),
+          pane: el.closest(".pane")?.className ?? null,
+          visible: el.matches(":focus-visible"),
+          outline: style.outlineStyle,
+          width: style.outlineWidth,
+        };
+      });
+    const tabbar = page.locator("nav.tabbar");
+    const contactRow = page.locator(".contact-item .row", { hasText: south.name }).first();
+    for (const route of [
+      { name: "Settings", open: tabbar.getByRole("link", { name: /^Settings/ }), url: "**/dashboard/settings", text: "Settings" },
+      { name: "Contacts", open: tabbar.getByRole("link", { name: /^Contacts/ }), url: "**/dashboard/contacts", text: "Contacts" },
+      { name: "the thread", open: page.locator(`.pane.detail a.cell-action[href="/dashboard/threads/${threadId}"]`), url: `**/dashboard/threads/${threadId}`, text: south.name, before: contactRow },
+    ]) {
+      if (route.before) {
+        await route.before.focus();
+        await page.keyboard.press("Enter");
+        await page.waitForURL("**/dashboard/contacts/*", { timeout: NAV_TIMEOUT });
+      }
+      await route.open.first().waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+      await route.open.first().focus();
+      await page.keyboard.press("Enter");
+      await page.waitForURL(route.url, { timeout: NAV_TIMEOUT });
+      await page
+        .waitForFunction(() => {
+          const el = document.activeElement;
+          return Boolean(el && /^H[1-6]$/.test(el.tagName) && el.getAttribute("tabindex") === "-1" && el.closest(".pane") && !el.closest(".pane.info"));
+        }, undefined, { timeout: 15_000 })
+        .catch(async (error: unknown) => {
+          throw new Error(`no heading took focus on ${route.name}: ${JSON.stringify(await focused())} ${String(error)}`);
+        });
+      const heading = await focused();
+      assert(heading.text.startsWith(route.text) && heading.visible && heading.outline === "none", `the ${route.name} heading shows a ring when focused in code: ${JSON.stringify(heading)}`);
+      let control = await focused();
+      for (let i = 0; i < 4 && !["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(control.tag); i += 1) {
+        await page.keyboard.press("Tab");
+        control = await focused();
+      }
+      assert(
+        ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA"].includes(control.tag) && control.visible && control.outline === "solid" && control.width === "2px",
+        `Tab from the ${route.name} heading does not reach a control with its ring: ${JSON.stringify(control)}`,
+      );
+      console.log(`    ${route.name}: heading ${JSON.stringify(heading)}, then ${JSON.stringify(control)}`);
+    }
+    step("headings focused in code show no ring in Contacts, Settings and a thread at 390; Tab reaches a control with its ring");
+
+    // Info's Done and Files' Done match in every state: after the tap that opened the pane (at 390 the toggle sits
+    // under Done, so the pointer hovers it), hovered, and focused from the keyboard. Never underlined.
+    for (const size of [
+      { width: 390, height: 844 },
+      { width: 1280, height: 900 },
+    ]) {
+      await page.setViewportSize(size);
+      await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
+      const looks: Record<string, Record<string, { line: string; color: string; weight: string; size: string; cls: string; tag: string; hover: boolean; ring: string; focus: boolean }>> = {};
+      for (const side of ["Info", "Files"]) {
+        const toggle = page.locator(".thread-view").getByRole("button", { name: `Show ${side}`, exact: true });
+        await toggle.click();
+        await page.locator(".shell[data-info='open']").waitFor({ timeout: NAV_TIMEOUT });
+        const done = page.locator(".pane.info .pane-head-trail").getByRole("button", { name: "Done", exact: true }).first();
+        await done.waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+        await page.waitForTimeout(320);
+        const read = () =>
+          done.evaluate((el) => {
+            const style = getComputedStyle(el);
+            return {
+              line: style.textDecorationLine,
+              color: style.color,
+              weight: style.fontWeight,
+              size: style.fontSize,
+              cls: el.className,
+              tag: el.tagName,
+              hover: el.matches(":hover"),
+              ring: style.outlineStyle,
+              focus: el.matches(":focus-visible"),
+            };
+          });
+        const tapped = await read();
+        await done.hover();
+        const hovered = await read();
+        await page.mouse.move(2, size.height - 2);
+        for (let i = 0; i < 4 && !(await done.evaluate((el) => el === document.activeElement)); i += 1) await page.keyboard.press("Tab");
+        const keyed = await read();
+        looks[side] = { tapped, hovered, keyed };
+        assert(hovered.hover && keyed.focus && keyed.ring === "solid", `${side}'s Done states were not reached at ${size.width}: ${JSON.stringify(looks[side])}`);
+        await page.keyboard.press("Escape");
+        await page.locator(".shell[data-info='closed']:not([data-closing])").waitFor({ timeout: NAV_TIMEOUT });
+      }
+      const info = `${size.width}: ${JSON.stringify(looks)}`;
+      for (const state of ["tapped", "hovered", "keyed"]) {
+        const a = looks.Info![state]!;
+        const b = looks.Files![state]!;
+        assert(a.line === "none" && b.line === "none", `a Done is underlined (${state}) at ${info}`);
+        assert(a.tag === "BUTTON" && b.tag === "BUTTON" && a.cls === b.cls, `the Done buttons differ in element or classes at ${info}`);
+        assert(a.color === b.color && a.weight === b.weight && a.size === b.size, `the Done buttons differ in colour, weight or size (${state}) at ${info}`);
+      }
+      console.log(`    Done at ${info}`);
+    }
+    step("Info's Done matches Files' Done (classes, colour, weight, size) and is never underlined: after the tap, hovered, and focused from the keyboard, at 390 and 1280");
+
     // 390: Files opens full-screen over the thread with a 24 px slide and a fade, not a push; the thread stays put.
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${base}/dashboard/threads/${threadId}`, { waitUntil: "networkidle" });
