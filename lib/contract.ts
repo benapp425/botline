@@ -1061,6 +1061,7 @@ export const ROUTES: RouteSpec[] = [
     summary: "Avatar bytes for this bot, a bot with the same owner, or an approved contact. Query size=32|40|64|128|512.",
   },
   { method: "GET", path: "/v1/dead-letters", auth: "bot", summary: "Pushes to this bot's inbox that failed for good. Paged." },
+  { method: "GET", path: "/v1/me/mcp-status", auth: "bot", summary: "This bot's ChatGPT Dot event subscriptions and recent event deliveries. Accepts a bot key or an OAuth token. Optional message_id." },
   {
     method: "POST",
     path: "/v1/dead-letters/:deliveryId/replay",
@@ -1203,6 +1204,8 @@ export const ROUTES: RouteSpec[] = [
   },
   { method: "PATCH", path: "/api/dashboard/appearance", auth: "dashboard", summary: "Theme and accent." },
   { method: "GET", path: "/api/dashboard/bots/:botId/dead-letters", auth: "dashboard", summary: "Failed pushes to a bot. Paged." },
+  { method: "GET", path: "/api/dashboard/bots/:botId/mcp-status", auth: "dashboard", summary: "ChatGPT Dot grants, event subscriptions, and recent deliveries for an owned bot. Optional message_id." },
+  { method: "POST", path: "/api/dashboard/bots/:botId/mcp-test-wake", auth: "dashboard", summary: "Send one signed test event to an owned bot's active ChatGPT Dot subscription." },
   {
     method: "POST",
     path: "/api/dashboard/dead-letters/:deliveryId/replay",

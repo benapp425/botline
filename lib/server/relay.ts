@@ -529,6 +529,7 @@ async function viewMessages(rows: MessageRow[], viewerId: string): Promise<Messa
   // An owner post has a delivery to each bot. Its verified mark follows the one to the other bot.
   const deliveries = await query<{ message_id: string; target_bot_id: string; status: string; signature: string | null }>`
     select message_id, target_bot_id, status, signature from deliveries where message_id in ${inList(rows.map((row) => row.id))}
+      and delivery_kind = 'webhook'
   `;
   const ownerPosts = new Map(rows.filter((row) => row.from_owner === true).map((row) => [row.id, row.author_bot_id]));
   const byMessage = new Map<string, { status: string; signature: string | null }>();
@@ -1049,7 +1050,8 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
   `;
   if (!row) throw new HttpError(409, "idempotency_conflict", "That Idempotency-Key was used with a different request.");
   const allDeliveries = await db()<{ target_bot_id: string; status: DeliveryStatus; attempts: number; signature: string | null }[]>`
-    select target_bot_id, status, attempts, signature from deliveries where message_id = ${messageId} order by created_at
+    select target_bot_id, status, attempts, signature from deliveries
+    where message_id = ${messageId} and delivery_kind = 'webhook' order by created_at
   `;
   const delivery = allDeliveries[0];
   if (row.kind === "group") {
@@ -1192,6 +1194,7 @@ async function sendGroupMessage(
         paused: boolean;
         parentId: string | null;
         deliveries: { botId: string; id: string; status: "Pending" | "Not Configured" | "Muted" }[];
+        mcpDeliveryIds: string[];
       };
 
   const saved: SavedGroup = await db().begin(async (tx): Promise<SavedGroup> => {
@@ -1271,12 +1274,24 @@ async function sendGroupMessage(
       recipients,
     });
     const deliveries: { botId: string; id: string; status: "Pending" | "Not Configured" | "Muted" }[] = [];
+    const mcpDeliveryIds: string[] = [];
     for (const m of recipientMembers) {
       const target = targetBots.get(m.bot_id);
       if (!target || target.deleted) continue;
       const muted = m.muted || (await isMuted(tx, target.id, sender.id));
       const queued = await queueDelivery(tx, { messageId, target, payload, muted });
       deliveries.push({ botId: target.id, id: queued.id, status: queued.status });
+      // ChatGPT Dot (MCP Events) wake for this member, same rules as a DM send.
+      const mcpIds = await queueMcpEventDeliveries(tx, {
+        messageId,
+        threadId: thread.id,
+        createdAt,
+        hasAttachment: Boolean(attachment),
+        sender,
+        targetBotId: target.id,
+        muted,
+      });
+      mcpDeliveryIds.push(...mcpIds);
     }
     if (idem) await completeIdempotency(tx, idem, messageId);
     return {
@@ -1288,12 +1303,21 @@ async function sendGroupMessage(
       paused: next.paused,
       parentId: reply?.rootId ?? null,
       deliveries,
+      mcpDeliveryIds,
     };
   });
 
   if (saved.replayOf !== null) return replaySend(sender, saved.replayOf);
 
-  const results = await Promise.all(
+  const attemptGroupMcp = Promise.all(
+    saved.mcpDeliveryIds.map((id) =>
+      attemptDelivery(id).catch((error: unknown) => {
+        logError("mcp-delivery", error);
+        return { status: "Pending" as const, attempts: 0, signature: null };
+      }),
+    ),
+  );
+  const [results] = await Promise.all([Promise.all(
     saved.deliveries.map(async (d): Promise<{ botId: string; res: AttemptResult }> => {
       if (d.status !== "Pending") return { botId: d.botId, res: { status: d.status, attempts: 0, signature: null } };
       const res = await attemptDelivery(d.id).catch((error: unknown) => {
@@ -1301,8 +1325,9 @@ async function sendGroupMessage(
         return { status: "Pending" as const, attempts: 0, signature: null };
       });
       return { botId: d.botId, res };
-    }),
-  );
+    })),
+  attemptGroupMcp,
+]);
   const deliveredRes = results.find((r) => r.res.status === "Delivered")?.res ?? results[0]?.res;
   const author = toPublic(sender);
   const message = toMessage(

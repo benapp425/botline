@@ -24,6 +24,7 @@ import { completeAuthorizeDecision, listOwnerOAuthGrants, revokeOwnerOAuthGrant 
 import { ensureMigrated } from "./migrate";
 import { ownerPost } from "./owner-posts";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
+import { ownerMcpStatus, ownerMcpTestWake } from "./mcp-status";
 import { diffVersions, getProject, history, listFiles, listProjects, previewResponse, readFilePreview, readVersion, restoreVersion } from "./files";
 import { marksFromForm, marksFromJson } from "./marks";
 import { assertSurface, avatarTooLarge, bytesFromImage, clientIp, decodePath, fileField, guard, json, page, readJson } from "./http";
@@ -103,6 +104,15 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       return json({ theme, accent });
     }
     if (method === "GET" && path.length === 0) return json(await home(owner));
+    if (path[0] === "bots" && path[2] === "mcp-status" && path.length === 3 && method === "GET") {
+      const bot = await assertOwnerBot(owner.id, path[1] ?? "");
+      return json(await ownerMcpStatus(bot.id, params.get("message_id")));
+    }
+    if (path[0] === "bots" && path[2] === "mcp-test-wake" && path.length === 3 && method === "POST") {
+      const bot = await assertOwnerBot(owner.id, path[1] ?? "");
+      const body = await readJson(req);
+      return json(await ownerMcpTestWake(bot.id, body.subscription_id));
+    }
     if (path[0] === "oauth" && path[1] === "grants" && path.length === 2 && method === "GET") {
       return json({ grants: await listOwnerOAuthGrants(owner.id) });
     }

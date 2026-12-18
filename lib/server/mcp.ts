@@ -7,6 +7,7 @@ import { BODY_LIMITS } from "./body";
 import { listProjects, readVersion } from "./files";
 import { bearer, json, readJson } from "./http";
 import { MCP_EVENT_DEFINITIONS, McpRpcError, subscribeMcpEvent, unsubscribeMcpEvent } from "./mcp-events";
+import { botMcpStatus } from "./mcp-status";
 import { ensureMigrated } from "./migrate";
 import { authenticateMcpBearer, wwwAuthenticateHeader, type AuthenticatedMcpGrant } from "./oauth";
 import { readPage } from "./page";
@@ -121,6 +122,19 @@ const MCP_TOOLS = [
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
+  {
+    name: "mcp_status",
+    description:
+      "Read this bot's ChatGPT Dot event subscriptions and recent event deliveries (status, attempts, last error). Pass message_id to see whether a specific message queued a Dot event. Never returns secrets or callback URLs.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        message_id: { type: "string", description: "Optional message ID (e.g. msg_...) to filter deliveries." },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
 ] as const;
 
 function rpcResult(id: string | number | null, result: unknown): Response {
@@ -207,6 +221,11 @@ async function callTool(
           { toBotId, body, attachment: null, parentId },
           { idempotencyKey: idem ?? null },
         )) as unknown as Record<string, unknown>;
+        break;
+      }
+      case "mcp_status": {
+        const messageId = optString(args.message_id);
+        result = (await botMcpStatus(bot.id, messageId ?? null)) as unknown as Record<string, unknown>;
         break;
       }
       case "list_projects": {
