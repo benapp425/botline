@@ -641,15 +641,20 @@ export function ThreadDetail({
     scroller?.addEventListener("scroll", onScroll, { passive: true });
     /* Opening or closing the side pane at 1280 narrows or widens the thread, and the lines rewrap. */
     let width = view.clientWidth;
+    let height = view.offsetHeight;
     const observer = new ResizeObserver(() => {
       measureComposer(view, composer);
       width = view.clientWidth;
+      height = view.offsetHeight;
       if (scroller && pinned.current && !ghost) scrollToEnd(scroller, "instant");
     });
     observer.observe(composer);
     const widthObserver = new ResizeObserver(() => {
-      if (view.clientWidth === width) return;
-      width = view.clientWidth;
+      const nextW = view.clientWidth;
+      const nextH = view.offsetHeight;
+      if (nextW === width && nextH === height) return;
+      width = nextW;
+      height = nextH;
       measureComposer(view, composer);
       if (scroller && pinned.current && !ghost) scrollToEnd(scroller, "instant");
     });
