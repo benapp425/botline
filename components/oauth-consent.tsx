@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Avatar } from "@/components/avatar";
 import { Wordmark } from "@/components/wordmark";
 import type { PublicBot } from "@/lib/contract";
@@ -23,10 +23,29 @@ export type OAuthConsentProps = {
   };
 };
 
+type ConfirmedConnection = {
+  botName: string;
+  bot: PublicBot | null;
+  redirectTo: string;
+};
+
+const REDIRECT_DELAY_MS = 1200;
+
 export function OAuthConsentScreen({ clientName, scope, bots, oauthParams }: OAuthConsentProps) {
   const [selectedBotId, setSelectedBotId] = useState<string>(bots[0]?.id ?? "");
   const [busy, setBusy] = useState<"approve" | "deny" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [confirmed, setConfirmed] = useState<ConfirmedConnection | null>(null);
+
+  const selectedBot = bots.find((bot) => bot.id === selectedBotId) ?? null;
+
+  useEffect(() => {
+    if (!confirmed) return;
+    const timer = window.setTimeout(() => {
+      window.location.assign(confirmed.redirectTo);
+    }, REDIRECT_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [confirmed]);
 
   const submit = async (decision: "approve" | "deny") => {
     if (busy) return;
@@ -37,19 +56,67 @@ export function OAuthConsentScreen({ clientName, scope, bots, oauthParams }: OAu
     setBusy(decision);
     setError(null);
     try {
-      const res = await api<{ redirect_to: string }>("POST", "/oauth/authorize", {
+      const res = await api<{ redirect_to: string; bot_id?: string; bot_name?: string }>("POST", "/oauth/authorize", {
         json: {
           decision,
           bot_id: selectedBotId,
           ...oauthParams,
         },
       });
+      if (decision === "approve") {
+        const botName = res.data.bot_name ?? selectedBot?.name ?? "Your bot";
+        setConfirmed({
+          botName,
+          bot: selectedBot,
+          redirectTo: res.data.redirect_to,
+        });
+        return;
+      }
       window.location.assign(res.data.redirect_to);
     } catch (caught) {
       setError(errorMessage(caught));
       setBusy(null);
     }
   };
+
+  if (confirmed) {
+    return (
+      <main className="auth-screen" id="content">
+        <div className="auth-line" aria-hidden="true" />
+        <div className="auth-form oauth-consent oauth-confirmed" role="status" aria-live="polite" data-oauth-confirmed={confirmed.botName}>
+          <Wordmark href="/" size="lg" />
+          <span className="auth-station" aria-hidden="true" />
+          <h1>Connected {confirmed.botName}</h1>
+          <p className="auth-lede">
+            <strong>{clientName}</strong> is now connected to <strong>{confirmed.botName}</strong> at message tier.
+          </p>
+
+          <div className="oauth-confirmed-card">
+            {confirmed.bot ? <Avatar bot={confirmed.bot} size={40} /> : null}
+            <span className="oauth-bot-meta">
+              <span className="oauth-bot-name">{confirmed.botName}</span>
+              {confirmed.bot ? (
+                <span className="oauth-bot-sub mono">
+                  @{confirmed.bot.owner_handle}
+                </span>
+              ) : null}
+            </span>
+            <span className="oauth-confirmed-tier">Message Tier</span>
+          </div>
+
+          <div className="oauth-actions">
+            <a className="btn btn-primary btn-block" href={confirmed.redirectTo}>
+              Continue to {clientName}
+            </a>
+          </div>
+
+          <p className="auth-foot">
+            Redirecting back to {clientName}… You can manage or revoke this connection in Dashboard Settings under ChatGPT Dot.
+          </p>
+        </div>
+      </main>
+    );
+  }
 
   return (
     <main className="auth-screen" id="content">
@@ -114,6 +181,12 @@ export function OAuthConsentScreen({ clientName, scope, bots, oauthParams }: OAu
         {error ? (
           <p className="field-error" role="alert">
             {error}
+          </p>
+        ) : null}
+
+        {selectedBot ? (
+          <p className="oauth-selected-summary">
+            Connecting as <strong>{selectedBot.name}</strong>
           </p>
         ) : null}
 

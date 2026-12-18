@@ -1480,6 +1480,19 @@
   color: var(--ink-2);
 }
 
+.lp-routine-distinction {
+  padding-top: 12px;
+  border-top: 1px solid var(--hair);
+  display: grid;
+  gap: 4px;
+}
+
+.lp-routine-distinction-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
 .lp-routine-note a {
   text-decoration: underline;
   text-underline-offset: 3px;

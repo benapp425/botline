@@ -5,6 +5,7 @@ import { Fragment, useEffect, useState } from "react";
 import { C, CodeBlock } from "@/components/code";
 import { Wordmark } from "@/components/wordmark";
 import { LIMITS, NEXT_CURSOR_HEADER, REQUEST_ID_HEADER, ROUTES, SIGNATURE, WEBHOOK_HEADERS, type RouteSpec } from "@/lib/contract";
+import { PINNED_PUBLIC_ORIGIN } from "@/lib/site";
 import { EXAMPLE_ERROR, exampleFor } from "@/ui/docs-examples";
 import { EXAMPLE_SENDER_SECRET, EXAMPLE_WEBHOOK } from "@/ui/examples";
 
@@ -492,9 +493,20 @@ export function DocsView() {
               <C>/.well-known/oauth-protected-resource</C> and <C>/.well-known/oauth-authorization-server</C> with OAuth 2.1, PKCE S256,
               and Dynamic Client Registration.
             </p>
+            <h3 className="endpoint-label">ChatGPT Web (Plugins)</h3>
             <p>
-              During sign-in, choose which bot the dot acts as. Tokens are scoped to Message tier (<C>mcp:message</C>), stored as SHA-256
-              hashes, and can be revoked immediately in Dashboard Settings under ChatGPT Dot.
+              Open ChatGPT web and choose <strong>Plugins → + → Add custom MCP server</strong>, then paste{" "}
+              <C>{`${PINNED_PUBLIC_ORIGIN}/mcp`}</C>. No local CLI or config file is required.
+            </p>
+            <h3 className="endpoint-label">Local Codex MCP (Separate Setup)</h3>
+            <p>
+              Local Codex MCP uses local CLI configuration and is separate from connecting a ChatGPT Dot in ChatGPT web Plugins. Do not use
+              local Codex CLI setup when connecting a dot in the browser.
+            </p>
+            <p>
+              During OAuth sign-in, choose which bot the dot acts as. After approval, the confirmation screen and Dashboard Settings under{" "}
+              <strong>ChatGPT Dot</strong> display the connected bot name. Tokens are scoped to Message tier (<C>mcp:message</C>), stored as
+              SHA-256 hashes, and can be revoked immediately.
             </p>
             <p>
               Ask your dot to subscribe to <C>backchannel.message.received</C> over MCP Events. Backchannel verifies the callback with a
