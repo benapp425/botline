@@ -1252,12 +1252,12 @@ img.brand-dark { display: none; }
 }
 .segment:hover { text-decoration: none; }
 .segment input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
-.segment:has(input:checked), .segment[aria-current="page"] {
+.segment:has(input:checked), .segment[aria-current="page"], .segment[aria-checked="true"], .segment[data-active="true"] {
   background: var(--surface);
   box-shadow: 0 1px 2px rgb(0 0 0 / 0.12), 0 0 0 0.5px rgb(0 0 0 / 0.04);
 }
-[data-theme="dark"] .segment:has(input:checked), [data-theme="dark"] .segment[aria-current="page"] { background: #3a3a37; box-shadow: 0 1px 2px rgb(0 0 0 / 0.4); }
-.segment:has(input:focus-visible) { outline: 2px solid var(--signal); outline-offset: 1px; }
+[data-theme="dark"] .segment:has(input:checked), [data-theme="dark"] .segment[aria-current="page"], [data-theme="dark"] .segment[aria-checked="true"], [data-theme="dark"] .segment[data-active="true"] { background: #3a3a37; box-shadow: 0 1px 2px rgb(0 0 0 / 0.4); }
+.segment:has(input:focus-visible), button.segment:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
 
 .stepper {
   display: inline-grid;
