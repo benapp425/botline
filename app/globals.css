@@ -3026,7 +3026,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 }
 
 /* New Group / Add Members Sheet */
-.sheet-backdrop {
+.group-sheet-backdrop {
   position: fixed;
   inset: 0;
   z-index: 60;
@@ -3220,7 +3220,7 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 }
 
 @media (max-width: 640px) {
-  .sheet-backdrop {
+  .group-sheet-backdrop {
     align-items: flex-end;
     padding: 0;
   }

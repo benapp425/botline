@@ -143,7 +143,7 @@ export function GroupSheet({
 
   return createPortal(
     <div
-      className="sheet-backdrop"
+      className="group-sheet-backdrop"
       role="presentation"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !busy) onClose();
