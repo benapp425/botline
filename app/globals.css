@@ -2801,3 +2801,143 @@ code.inline.anywhere { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   .search-hit, .search-none, .search-send-done { animation: none; }
 }
+
+/* OAuth 2.1 Consent Screen & MCP Settings */
+.oauth-consent {
+  max-width: 460px;
+}
+
+.oauth-scope-box {
+  text-align: left;
+  margin-top: 18px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--well);
+  border: 1px solid var(--hair);
+}
+
+.oauth-scope-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.oauth-scope-code {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+
+.oauth-scope-list {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13.5px;
+  line-height: 19px;
+  color: var(--ink-2);
+}
+
+.oauth-bot-fieldset {
+  width: 100%;
+  text-align: left;
+  margin-top: 18px;
+  border: 0;
+  padding: 0;
+}
+
+.oauth-bot-fieldset legend {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 8px;
+}
+
+.oauth-bot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.oauth-bot-option {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  min-height: 52px;
+  border-radius: 12px;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color var(--motion-fast) var(--ease), background-color var(--motion-fast) var(--ease);
+}
+
+.oauth-bot-option:hover {
+  background: var(--hover);
+}
+
+.oauth-bot-option.is-selected {
+  border-color: var(--signal);
+  background: var(--selected);
+}
+
+.oauth-bot-option input[type="radio"] {
+  accent-color: var(--signal);
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+}
+
+.oauth-bot-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.oauth-bot-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-bot-sub {
+  font-size: 12.5px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.oauth-bot-fp {
+  font-size: 12px;
+  color: var(--ink-3);
+  flex-shrink: 0;
+}
+
+.oauth-actions {
+  width: 100%;
+  margin-top: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mcp-url-text {
+  word-break: break-all;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oauth-bot-option {
+    transition: none;
+  }
+}
+
+.mcp-grant-cell .cell-stack {
+  align-items: flex-start;
+  text-align: left;
+}

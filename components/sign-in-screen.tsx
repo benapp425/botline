@@ -38,7 +38,7 @@ async function exchange(ownerKey: string): Promise<SignInState | "ok"> {
   }
 }
 
-export function SignInScreen({ initialState = "idle" }: { initialState?: SignInState }) {
+export function SignInScreen({ initialState = "idle", nextPath }: { initialState?: SignInState; nextPath?: string }) {
   const router = useRouter();
   const [value, setValue] = useState(initialState === "idle" ? "" : WRONG_EXAMPLE);
   const [shown, setShown] = useState(false);
@@ -67,7 +67,7 @@ export function SignInScreen({ initialState = "idle" }: { initialState?: SignInS
       setState("pending");
       void exchange(key).then((result) => {
         if (result === "ok") {
-          window.location.assign("/dashboard");
+          window.location.assign(nextPath ?? "/dashboard");
           return;
         }
         setState(result);
@@ -78,7 +78,7 @@ export function SignInScreen({ initialState = "idle" }: { initialState?: SignInS
     setState("pending");
     timer.current = window.setTimeout(() => {
       if (isExampleOwnerKey(value)) {
-        router.push("/dashboard");
+        router.push(nextPath ?? "/dashboard");
         return;
       }
       setState("invalid");

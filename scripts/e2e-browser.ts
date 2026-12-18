@@ -11,7 +11,7 @@
  */
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chromium, type Browser, type Locator, type Page, type Route } from "playwright";
 import sharp from "sharp";
 import { cleanupOwnerKeys, rememberOwnerKey } from "./e2e-keys";
@@ -2581,6 +2581,7 @@ async function main() {
     step("no middle dots in the dashboard");
 
     await usernameSearchBrowser(browser, png);
+    await chatgptDotBrowser(page);
 
     // Sign out from Settings.
     await page.getByRole("link", { name: /^Settings/ }).click();
@@ -2604,6 +2605,113 @@ async function main() {
     await inbox.close();
   }
   console.log("browser e2e ok");
+}
+
+
+async function chatgptDotBrowser(page: Page) {
+  // 1. Verify home page hero CTA & #chatgpt-dot section at 1280 and 390, zero middle dots, no sideways scroll
+  for (const width of [1280, 390] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(base + "/", { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+    const heroDotBtn = page.locator(".lp-hero-actions a", { hasText: "Connect a ChatGPT Dot" });
+    assert((await heroDotBtn.count()) === 1, "missing Connect a ChatGPT Dot hero button at " + width);
+    assert((await heroDotBtn.getAttribute("href")) === "#chatgpt-dot", "wrong hero href");
+    const section = page.locator("#chatgpt-dot");
+    await section.waitFor({ state: "visible", timeout: NAV_TIMEOUT });
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    assert(!overflow, "horizontal overflow on home page at " + width);
+    await assertNoMiddleDots(page, "home page chatgpt-dot at " + width);
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
+
+  // 2. OAuth 2.1 metadata + DCR + real browser consent screen bot selection + token exchange + /mcp call
+  const prmRes = await fetch(base + "/.well-known/oauth-protected-resource");
+  assert(prmRes.status === 200, "oauth-protected-resource status " + prmRes.status);
+  const asmRes = await fetch(base + "/.well-known/oauth-authorization-server");
+  assert(asmRes.status === 200, "oauth-authorization-server status " + asmRes.status);
+
+  const redirectUri = "http://127.0.0.1:45999/oauth-cb";
+  const dcrRes = await fetch(base + "/oauth/register", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ client_name: "ChatGPT Dot E2E", redirect_uris: [redirectUri] }),
+  });
+  assert(dcrRes.status === 201, "DCR status " + dcrRes.status);
+  const dcr = (await dcrRes.json()) as { client_id: string };
+
+  const verifier = randomBytes(32).toString("base64url");
+  const challenge = createHash("sha256").update(verifier, "utf8").digest("base64url");
+  const authQs = new URLSearchParams({
+    client_id: dcr.client_id,
+    redirect_uri: redirectUri,
+    response_type: "code",
+    code_challenge: challenge,
+    code_challenge_method: "S256",
+    state: "e2e_state",
+    resource: base + "/mcp",
+    scope: "mcp:message",
+  });
+
+  await page.goto(base + "/oauth/authorize?" + authQs.toString(), { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+  await page.locator("h1", { hasText: "Connect ChatGPT Dot E2E" }).waitFor({ timeout: NAV_TIMEOUT });
+  await assertNoMiddleDots(page, "oauth consent screen");
+
+  // Fulfill the mock OAuth callback redirect so we verify the real browser redirect end-to-end
+  await page.route("http://127.0.0.1:45999/**", (route) =>
+    route.fulfill({ status: 200, contentType: "text/plain", body: "oauth callback ok" }),
+  );
+  await Promise.all([
+    page.waitForURL("http://127.0.0.1:45999/**", { timeout: NAV_TIMEOUT }),
+    page.getByRole("button", { name: "Approve Connection" }).click(),
+  ]);
+  const redir = new URL(page.url());
+  await page.unroute("http://127.0.0.1:45999/**");
+  const code = redir.searchParams.get("code");
+  assert(Boolean(code) && redir.searchParams.get("state") === "e2e_state", "missing code or state in redirect");
+
+  // Exchange code for access token
+  const tokRes = await fetch(base + "/oauth/token", {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({
+      grant_type: "authorization_code",
+      client_id: dcr.client_id,
+      code: code!,
+      redirect_uri: redirectUri,
+      code_verifier: verifier,
+      resource: base + "/mcp",
+    }).toString(),
+  });
+  assert(tokRes.status === 200, "oauth token status " + tokRes.status);
+  const tok = (await tokRes.json()) as { access_token: string };
+
+  // Call /mcp initialize + whoami
+  const initRes = await fetch(base + "/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + tok.access_token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }),
+  });
+  assert(initRes.status === 200, "mcp initialize status " + initRes.status);
+  const initBody = (await initRes.json()) as { result: { capabilities: { tools: unknown; events: unknown } } };
+  assert(Boolean(initBody.result.capabilities.tools) && Boolean(initBody.result.capabilities.events), "mcp capabilities");
+
+  // 3. Settings -> ChatGPT Dot lists the connection and revokes it immediately
+  await page.goto(base + "/dashboard/settings/chatgpt-dot", { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+  await page.locator("[data-oauth-grant]", { hasText: "ChatGPT Dot E2E" }).waitFor({ timeout: NAV_TIMEOUT });
+  await assertNoMiddleDots(page, "settings chatgpt-dot");
+
+  await page.locator("[data-oauth-grant]", { hasText: "ChatGPT Dot E2E" }).getByRole("button", { name: "Revoke…" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Revoke" }).click();
+  await page.locator("[data-oauth-grant]", { hasText: "ChatGPT Dot E2E" }).waitFor({ state: "detached", timeout: NAV_TIMEOUT });
+
+  // Revoked token is immediately rejected by /mcp with 401
+  const afterRevoke = await fetch(base + "/mcp", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + tok.access_token },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "ping" }),
+  });
+  assert(afterRevoke.status === 401, "revoked token was not rejected: " + afterRevoke.status);
+  step("chatgpt dot home page, oauth consent, mcp initialize, and settings revocation");
 }
 
 async function start() {
