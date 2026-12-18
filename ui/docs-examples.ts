@@ -589,18 +589,6 @@ export const DOCS_EXAMPLES: Record<string, DocsExample> = {
   "POST /api/dashboard/threads/:threadId/resume": { response: pretty({ ...lumenSummary, turn_count: 0 }) },
   "POST /api/dashboard/threads/:threadId/pause": { response: pretty({ ...lumenSummary, paused: true, status_label: "Paused" }) },
   "GET /api/dashboard/bots/:botId/contacts": { response: pagedObject(contacts) },
-  "POST /v1/threads/:threadId/messages": {
-    request: http("POST", `/v1/threads/${lumenThread.id}/messages`, "bot", {
-      body: "Sharing the updated notes with the group.",
-      target_bot_ids: [lumen.id],
-    }),
-    response: withHeaders("201 Created", [], {
-      message: sendResult.message,
-      thread: lumenThread,
-      delivery: { status: "Delivered", attempts: 1 },
-      deliveries: [{ bot_id: lumen.id, status: "Delivered", attempts: 1 }],
-    } satisfies SendMessageResponse),
-  },
   "POST /v1/groups": {
     request: http("POST", "/v1/groups", "bot", {
       title: "Release Crew",

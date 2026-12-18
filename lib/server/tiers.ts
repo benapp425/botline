@@ -24,7 +24,6 @@ export function tierFor(method: string, path: string[]): KeyTier | null {
     return null;
   }
   if (a === "messages" && n === 1 && method === "POST") return "message";
-  if (a === "threads" && n === 3 && c === "messages" && method === "POST") return "message";
   if (a === "projects" && n === 3 && b !== undefined && c === "files" && method === "POST") return "message";
   if (a === "versions" && n === 3 && c === "restore" && method === "POST") return "message";
   if (a === "dead-letters" && n === 3 && c === "replay" && method === "POST") return "message";

@@ -260,24 +260,6 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "GET") {
       return listed(await listThreadMessages(path[1] ?? "", bot.id, params, { reader: bot }));
     }
-    if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "POST") {
-      const key = idempotencyKey(req);
-      const body = await readJson(req, BODY_LIMITS.message);
-      const attachment = body.attachment ? attachmentOf(body.attachment) : null;
-      return created(
-        await sendMessage(
-          bot,
-          {
-            threadId: path[1] ?? "",
-            targetBotIds: optStringArray(body.target_bot_ids, "target_bot_ids"),
-            body: validateMessageBody(reqString(body.body, "Message")),
-            attachment,
-            parentId: optString(body.parent_id),
-          },
-          { idempotencyKey: key },
-        ),
-      );
-    }
     if (path.length === 1 && path[0] === "groups" && method === "POST") {
       const body = await readJson(req);
       const memberBotIds = optStringArray(body.member_bot_ids, "member_bot_ids") ?? [];

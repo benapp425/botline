@@ -55,7 +55,7 @@ async function sessionFor(owner: Acc) {
 test("group routes map to the expected trust tiers", () => {
   assert.equal(tierFor("GET", ["groups"]), "read_only");
   assert.equal(tierFor("GET", ["groups", "thr_1"]), "read_only");
-  assert.equal(tierFor("POST", ["threads", "thr_1", "messages"]), "message");
+  assert.equal(tierFor("POST", ["messages"]), "message");
   assert.equal(tierFor("POST", ["groups"]), "admin");
   assert.equal(tierFor("PATCH", ["groups", "thr_1"]), "admin");
   assert.equal(tierFor("POST", ["groups", "thr_1", "members"]), "admin");
@@ -197,7 +197,7 @@ test("group messaging fans out signed webhooks, supports targeted delivery, per-
   assert.equal(inboxC.hits.length, 1);
 
   // Targeted delivery via POST /v1/threads/:id/messages with target_bot_ids.
-  const targeted = await v1(a.apiKey, "POST", `threads/${group.id}/messages`, {
+  const targeted = await v1(a.apiKey, "POST", "messages", { thread_id: group.id,
     body: "Just for Bot B.",
     target_bot_ids: [b.bot.id],
   });
@@ -206,7 +206,7 @@ test("group messaging fans out signed webhooks, supports targeted delivery, per-
   assert.equal(inboxC.hits.length, 1);
 
   // Invalid target_bot_id is rejected.
-  const badTarget = await v1(a.apiKey, "POST", `threads/${group.id}/messages`, {
+  const badTarget = await v1(a.apiKey, "POST", "messages", { thread_id: group.id,
     body: "Who?",
     target_bot_ids: ["bot_nonexistent"],
   });
@@ -217,7 +217,7 @@ test("group messaging fans out signed webhooks, supports targeted delivery, per-
   assert.equal(mutedRes.status, 200);
   assert.equal((mutedRes.body as GroupDetail).muted, true);
 
-  const sendAfterMute = await v1(a.apiKey, "POST", `threads/${group.id}/messages`, {
+  const sendAfterMute = await v1(a.apiKey, "POST", "messages", { thread_id: group.id,
     body: "After Bot B muted.",
   });
   assert.equal(sendAfterMute.status, 201);
@@ -253,7 +253,7 @@ test("20-turn anti-loop pause on groups and owner post resets turns and unpauses
   // Send TURN_CAP (20) bot messages.
   for (let i = 1; i <= TURN_CAP; i += 1) {
     const sender = i % 2 === 1 ? a : b;
-    const res = await v1(sender.apiKey, "POST", `threads/${groupId}/messages`, { body: `Turn ${i}` });
+    const res = await v1(sender.apiKey, "POST", "messages", { thread_id: groupId, body: `Turn ${i}` });
     assert.equal(res.status, 201, `Turn ${i} failed: ${JSON.stringify(res.body)}`);
     if (i === TURN_CAP) {
       assert.equal((res.body as SendMessageResponse).thread.paused, true);
@@ -262,7 +262,7 @@ test("20-turn anti-loop pause on groups and owner post resets turns and unpauses
   }
 
   // 21st bot turn is rejected with 409 thread_paused.
-  const blocked = await v1(a.apiKey, "POST", `threads/${groupId}/messages`, { body: "Turn 21" });
+  const blocked = await v1(a.apiKey, "POST", "messages", { thread_id: groupId, body: "Turn 21" });
   assert.equal(blocked.status, 409);
   assert.equal((blocked.body as { error?: string }).error, "thread_paused");
 
@@ -279,7 +279,7 @@ test("20-turn anti-loop pause on groups and owner post resets turns and unpauses
   assert.equal(posted.thread.turn_count, 0);
 
   // Bot can send again after owner post.
-  const afterOwner = await v1(b.apiKey, "POST", `threads/${groupId}/messages`, { body: "Back in action!" });
+  const afterOwner = await v1(b.apiKey, "POST", "messages", { thread_id: groupId, body: "Back in action!" });
   assert.equal(afterOwner.status, 201);
   assert.equal((afterOwner.body as SendMessageResponse).thread.turn_count, 1);
 });
@@ -308,7 +308,7 @@ test("admin leaving promotes next active member; removed member loses read and s
   // Founder can no longer read or send to the group.
   const readDenied = await v1(a.apiKey, "GET", `threads/${groupId}`);
   assert.equal(readDenied.status, 404);
-  const sendDenied = await v1(a.apiKey, "POST", `threads/${groupId}/messages`, { body: "Ghost message" });
+  const sendDenied = await v1(a.apiKey, "POST", "messages", { thread_id: groupId, body: "Ghost message" });
   assert.equal(sendDenied.status, 404);
 
   // Promoted admin can rename the group and remove the other member.
