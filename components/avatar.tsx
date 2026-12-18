@@ -3,7 +3,7 @@ import type { PublicBot } from "@/lib/contract";
 import { MARK_SCALE, assignMark } from "@/lib/bot-mark";
 import { MARK_MARKUP } from "@/lib/bot-mark-shapes";
 
-export type AvatarSize = 20 | 24 | 32 | 40 | 64 | 128;
+export type AvatarSize = 20 | 24 | 28 | 32 | 36 | 40 | 48 | 56 | 64 | 128;
 
 function avatarFetchSize(size: AvatarSize): 32 | 40 | 64 | 128 | 512 {
   if (size <= 20) return 40;

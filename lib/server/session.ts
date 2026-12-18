@@ -3,7 +3,7 @@ import { CSRF_COOKIE, readCookie, SESSION_COOKIE, sessionClearCookies, sessionSe
 import { COPY } from "../contract";
 import { hashEquals, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
-import { assertUnderLimit, AUTH_FAIL_LIMITS, countAuthFailure, limitsFor, rateLimit, SIGN_IN_LIMITS } from "./accounts";
+import { assertUnderLimit, AUTH_FAIL_LIMITS, countAuthFailure, limitsFor, rateLimit, REGISTER_LIMITS, registerBot, SIGN_IN_LIMITS } from "./accounts";
 import { BODY_LIMITS, readForm } from "./body";
 import { db } from "./db";
 import { applyHostedOrigin, clientIp } from "./http";
@@ -142,6 +142,71 @@ export async function signInWithOwnerKey(req: Request, ownerKey: string): Promis
     `;
   });
   return jsonWithCookies({ ok: true }, 200, sessionSetCookies(sessionId, csrf));
+}
+
+
+/**
+ * First-time owner + bot creation from the OAuth authorization screen.
+ * Creates the owner account and first bot, establishes an owner session
+ * (with session + CSRF cookies), and returns the one-time owner_key.
+ */
+export async function registerOwnerAndSignIn(
+  req: Request,
+  input: { handle: string; botName: string },
+): Promise<Response> {
+  if (!originAllowed(req)) throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
+  const ip = clientIp(req);
+  await assertUnderLimit(`auth-fail:${ip}`, limitsFor(ip, AUTH_FAIL_LIMITS));
+  await rateLimit(`register:${ip}`, limitsFor(ip, REGISTER_LIMITS));
+
+  let created;
+  try {
+    created = await registerBot({
+      name: input.botName,
+      ownerHandle: input.handle,
+      avatar: null,
+      ownerKey: null,
+      ip,
+    });
+  } catch (error) {
+    if (error instanceof HttpError && error.status === 401) {
+      throw new HttpError(409, "conflict", "That handle is already taken. Sign in with your owner key instead.");
+    }
+    throw error;
+  }
+
+  if (!created.owner_key) {
+    throw new HttpError(409, "conflict", "That handle is already taken. Sign in with your owner key instead.");
+  }
+
+  const [owner] = await db()<{ id: string; handle: string }[]>`
+    select id, handle from owners where handle = ${created.bot.owner_handle}
+  `;
+  if (!owner) throw new HttpError(500, "internal", "Something went wrong.");
+
+  const sessionId = randomBytes(32).toString("base64url");
+  const csrf = randomBytes(32).toString("base64url");
+  const expires = new Date(Date.now() + SESSION_MS).toISOString();
+  const previous = readCookie(req.headers.get("cookie"), SESSION_COOKIE);
+  await db().begin(async (tx) => {
+    if (previous) await tx`delete from owner_sessions where id_hash = ${sha256Hex(previous)}`;
+    await tx`delete from owner_sessions where owner_id = ${owner.id} and expires_at <= now()`;
+    await tx`
+      insert into owner_sessions (id_hash, owner_id, csrf_hash, expires_at)
+      values (${sha256Hex(sessionId)}, ${owner.id}, ${sha256Hex(csrf)}, ${expires})
+    `;
+  });
+
+  return jsonWithCookies(
+    {
+      ok: true,
+      owner: { id: owner.id, handle: owner.handle },
+      bot: created.bot,
+      owner_key: created.owner_key,
+    },
+    201,
+    sessionSetCookies(sessionId, csrf),
+  );
 }
 
 export async function signOut(req: Request): Promise<Response> {

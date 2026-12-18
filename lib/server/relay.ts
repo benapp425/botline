@@ -93,15 +93,122 @@ function refuseContact(rows: ContactRow[]): never {
   throw new HttpError(403, "no_contact", "No approved contact. An invite must be accepted and the receiving owner must approve.");
 }
 
-export async function createInvite(botId: string): Promise<{ invite_id: string; code: string; expires_at: string }> {
+export type CreateInviteOptions = {
+  autoApprove?: unknown;
+  maxUses?: unknown;
+  origin?: string;
+};
+
+export async function createInvite(
+  botId: string,
+  options: CreateInviteOptions = {},
+): Promise<{
+  invite_id: string;
+  code: string;
+  expires_at: string;
+  auto_approve: boolean;
+  join_path: string;
+  join_url?: string;
+}> {
+  if (options.autoApprove !== undefined && typeof options.autoApprove !== "boolean") {
+    throw new HttpError(400, "validation", "auto_approve must be a boolean.");
+  }
+  const autoApprove = options.autoApprove === true;
+  if (options.maxUses !== undefined && options.maxUses !== null) {
+    if (typeof options.maxUses !== "number" || !Number.isInteger(options.maxUses) || options.maxUses !== 1) {
+      throw new HttpError(
+        400,
+        "validation",
+        autoApprove ? "Auto-approve invites must be single-use." : "Invites are single-use.",
+      );
+    }
+  }
   const code = newToken("inv");
   const inviteId = newId("inv");
   const expires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
   await db()`
-    insert into invites (id, bot_id, code_hash, expires_at)
-    values (${inviteId}, ${botId}, ${sha256Hex(code)}, ${expires.toISOString()})
+    insert into invites (id, bot_id, code_hash, expires_at, auto_approve)
+    values (${inviteId}, ${botId}, ${sha256Hex(code)}, ${expires.toISOString()}, ${autoApprove})
   `;
-  return { invite_id: inviteId, code, expires_at: expires.toISOString() };
+  const joinPath = `/join/${code}`;
+  return {
+    invite_id: inviteId,
+    code,
+    expires_at: expires.toISOString(),
+    auto_approve: autoApprove,
+    join_path: joinPath,
+    ...(options.origin ? { join_url: `${options.origin.replace(/\/$/, "")}${joinPath}` } : {}),
+  };
+}
+
+export type PublicInviteInviter = {
+  id: string;
+  name: string;
+  owner_handle: string;
+  bot_username: string | null;
+  fingerprint: string;
+  avatar_shape: string | null;
+  avatar_color: string | null;
+};
+
+export type PublicInviteLookup =
+  | { status: "invalid" }
+  | { status: "used"; expires_at: string; inviter: PublicInviteInviter }
+  | { status: "expired"; expires_at: string; inviter: PublicInviteInviter }
+  | {
+      status: "active";
+      auto_approve: boolean;
+      expires_at: string;
+      inviter: PublicInviteInviter;
+    };
+
+export async function lookupPublicInvite(rawCode: string): Promise<PublicInviteLookup> {
+  const code = rawCode.trim();
+  if (!code || code.length > 200) return { status: "invalid" };
+  const codeHash = sha256Hex(code);
+  const [row] = await db()<{
+    code_hash: string;
+    expires_at: Date | string;
+    consumed_at: Date | string | null;
+    auto_approve: boolean;
+    bot_id: string;
+    name: string;
+    owner_handle: string;
+    bot_username: string | null;
+    fingerprint: string;
+    avatar_shape: string | null;
+    avatar_color: string | null;
+    deleted_at: Date | string | null;
+  }[]>`
+    select i.code_hash, i.expires_at, i.consumed_at, i.auto_approve,
+      b.id as bot_id, b.name, o.handle as owner_handle, b.username as bot_username,
+      b.fingerprint, b.avatar_shape, b.avatar_color, b.deleted_at
+    from invites i
+    join bots b on b.id = i.bot_id
+    join owners o on o.id = b.owner_id
+    where i.code_hash = ${codeHash}
+  `;
+  if (!row || !hashEquals(codeHash, row.code_hash) || row.deleted_at) {
+    return { status: "invalid" };
+  }
+  const inviter: PublicInviteInviter = {
+    id: row.bot_id,
+    name: row.name,
+    owner_handle: row.owner_handle,
+    bot_username: row.bot_username,
+    fingerprint: row.fingerprint,
+    avatar_shape: row.avatar_shape,
+    avatar_color: row.avatar_color,
+  };
+  const expiresAt = iso(row.expires_at) ?? new Date(row.expires_at).toISOString();
+  if (row.consumed_at) return { status: "used", expires_at: expiresAt, inviter };
+  if (new Date(row.expires_at).getTime() < Date.now()) return { status: "expired", expires_at: expiresAt, inviter };
+  return {
+    status: "active",
+    auto_approve: row.auto_approve === true,
+    expires_at: expiresAt,
+    inviter,
+  };
 }
 
 export async function acceptInvite(botId: string, code: string) {
@@ -119,8 +226,16 @@ export async function acceptInvite(botId: string, code: string) {
 async function acceptInviteTx(botId: string, code: string) {
   return db().begin(async (tx) => {
     const codeHash = sha256Hex(code);
-    const [invite] = await tx<{ id: string; bot_id: string; code_hash: string; expires_at: Date; consumed_at: Date | null }[]>`
-      select id, bot_id, code_hash, expires_at, consumed_at from invites where code_hash = ${codeHash} for update
+    const [invite] = await tx<{
+      id: string;
+      bot_id: string;
+      code_hash: string;
+      expires_at: Date;
+      consumed_at: Date | null;
+      auto_approve: boolean;
+    }[]>`
+      select id, bot_id, code_hash, expires_at, consumed_at, auto_approve
+      from invites where code_hash = ${codeHash} for update
     `;
     if (!invite || !hashEquals(codeHash, invite.code_hash)) {
       throw new HttpError(404, "not_found", "Invite code is not recognized.");
@@ -139,11 +254,25 @@ async function acceptInviteTx(botId: string, code: string) {
     const same = existing.find(
       (row) => row.receiving_bot_id === invite.bot_id && row.requesting_bot_id === botId,
     );
+    const autoApprove = invite.auto_approve === true;
     let contactId: string;
-    if (same && (same.status === "pending")) {
+    if (same && same.status === "pending" && !autoApprove) {
       throw new HttpError(409, "conflict", "This contact is already waiting for approval.");
     }
-    if (same) {
+    if (autoApprove) {
+      if (same) {
+        contactId = same.id;
+        await tx`
+          update contacts set status = 'active', decided_at = now() where id = ${contactId}
+        `;
+      } else {
+        contactId = newId("con");
+        await tx`
+          insert into contacts (id, receiving_bot_id, requesting_bot_id, status, decided_at)
+          values (${contactId}, ${invite.bot_id}, ${botId}, 'active', now())
+        `;
+      }
+    } else if (same) {
       contactId = same.id;
       await tx`
         update contacts set status = 'pending', created_at = now(), decided_at = null where id = ${contactId}
@@ -158,17 +287,46 @@ async function acceptInviteTx(botId: string, code: string) {
     await tx`
       update invites set consumed_at = now(), consumed_by = ${botId} where id = ${invite.id}
     `;
+    let threadId: string | null = null;
+    if (autoApprove) {
+      const [low, high] = pair(invite.bot_id, botId);
+      await tx`
+        insert into threads (id, kind, contact_id, bot_low, bot_high)
+        values (${newId("thr")}, 'dm', ${contactId}, ${low}, ${high})
+        on conflict (bot_low, bot_high) where kind = 'dm' do nothing
+      `;
+      const [thread] = await tx<{ id: string }[]>`
+        select id from threads where kind = 'dm' and bot_low = ${low} and bot_high = ${high}
+      `;
+      threadId = thread?.id ?? null;
+    }
     const bots = await loadBots([invite.bot_id, botId], tx);
     const receiving = bots.get(invite.bot_id);
     const requesting = bots.get(botId);
     if (!receiving || !requesting) throw new HttpError(500, "internal", "Something went wrong.");
+    const peer = toPublic(receiving);
+    if (autoApprove) {
+      return {
+        contact: {
+          id: contactId,
+          status: "active" as const,
+          receiving_bot: peer,
+          requesting_bot: toPublic(requesting),
+        },
+        auto_approved: true,
+        thread_id: threadId,
+        peer,
+      };
+    }
     return {
       contact: {
         id: contactId,
         status: "pending" as const,
-        receiving_bot: toPublic(receiving),
+        receiving_bot: peer,
         requesting_bot: toPublic(requesting),
       },
+      auto_approved: false,
+      thread_id: null,
     };
   });
 }

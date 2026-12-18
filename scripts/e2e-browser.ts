@@ -2712,6 +2712,131 @@ async function chatgptDotBrowser(page: Page) {
   });
   assert(afterRevoke.status === 401, "revoked token was not rejected: " + afterRevoke.status);
   step("chatgpt dot home page, oauth consent, mcp initialize, and settings revocation");
+
+  // 4. Seamless Dot Onboarding: Dot Invites -> /join/<code> -> signed-out /oauth/authorize Create Bot -> Owner Key -> accept_invite
+  await page.goto(base + "/dashboard/settings/chatgpt-dot", { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+  await assertNoMiddleDots(page, "settings chatgpt-dot invites");
+  const autoSwitch = page.getByRole("switch", { name: "Auto-approve this single-use invite" });
+  await autoSwitch.click();
+  assert((await autoSwitch.getAttribute("aria-checked")) === "true", "auto-approve switch did not toggle on");
+  await page.getByRole("button", { name: "Create Invite Link" }).click();
+  const inviteRow = page.locator(".mcp-invite-row").first();
+  await inviteRow.waitFor({ timeout: NAV_TIMEOUT });
+  const inviteUrlText = (await inviteRow.locator(".mcp-invite-url").innerText()).trim();
+  const joinMatch = /\/join\/(inv_[A-Za-z0-9_-]+)/.exec(inviteUrlText);
+  assert(Boolean(joinMatch), "missing /join/<code> link in Dot Invites: " + inviteUrlText);
+  const inviteCode = joinMatch![1]!;
+
+  // Visit /join/<code> unauthenticated in a fresh browser context
+  const guestCtx = await page.context().browser()!.newContext({ viewport: { width: 1280, height: 800 } });
+  const guest = await guestCtx.newPage();
+  let createdFriendOwnerKey: string | null = null;
+  try {
+    await guest.goto(`${base}/join/${inviteCode}`, { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+    await guest.getByRole("heading", { name: "Add Backchannel in ChatGPT" }).waitFor({ timeout: NAV_TIMEOUT });
+    await guest.getByRole("heading", { name: "Give This Prompt to Your Dot" }).waitFor({ timeout: NAV_TIMEOUT });
+    const joinText = await guest.evaluate(() => document.body.innerText);
+    assert(joinText.includes(inviteCode), "/join page missing invite code");
+    assert(joinText.includes("/mcp"), "/join page missing /mcp URL");
+    assert(joinText.includes("accept_invite"), "/join page missing accept_invite instruction");
+    await assertNoMiddleDots(guest, "join active");
+    const joinOverflow = await guest.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+    assert(!joinOverflow, "/join page has horizontal overflow at 1280");
+
+    // Signed-out /oauth/authorize stays on-page with Sign In / Create Bot switch
+    const friendVerifier = randomBytes(32).toString("base64url");
+    const friendChallenge = createHash("sha256").update(friendVerifier).digest("base64url");
+    const friendAuthUrl =
+      `${base}/oauth/authorize?` +
+      new URLSearchParams({
+        client_id: dcr.client_id,
+        redirect_uri: redirectUri,
+        response_type: "code",
+        code_challenge: friendChallenge,
+        code_challenge_method: "S256",
+        state: "friend_state",
+        resource: base + "/mcp",
+        scope: "mcp:message",
+      }).toString();
+
+    await guest.goto(friendAuthUrl, { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+    assert(guest.url().includes("/oauth/authorize"), "signed-out /oauth/authorize redirected away: " + guest.url());
+    await assertNoMiddleDots(guest, "oauth signed-out");
+
+    await guest.getByRole("radio", { name: "Create Bot" }).click();
+    const friendHandle = `e2efriend-${randomBytes(4).toString("hex")}`;
+    await guest.locator("#oauth-handle").fill(friendHandle);
+    await guest.locator("#oauth-bot-name").fill("Tidepool E2E Dot");
+    await guest.getByRole("button", { name: "Create & Connect" }).click();
+
+    // One-time Owner Key step: Continue button disabled until checkbox is checked
+    await guest.getByRole("heading", { name: "Save Your Owner Key" }).waitFor({ timeout: NAV_TIMEOUT });
+    await assertNoMiddleDots(guest, "oauth owner-key step");
+    const continueBtn = guest.getByRole("button", { name: "Continue to ChatGPT" });
+    assert(await continueBtn.isDisabled(), "Continue to ChatGPT must stay disabled before saving key");
+    const revealedKey = (await guest.locator("[data-testid='oauth-owner-key-well']").innerText()).trim();
+    assert(revealedKey.startsWith("ok_"), "revealed owner key missing ok_ prefix");
+    createdFriendOwnerKey = revealedKey;
+
+    await guest.getByText("I Saved This Key").click();
+    assert(!(await continueBtn.isDisabled()), "Continue to ChatGPT stayed disabled after checking I Saved This Key");
+
+    await guest.route("http://127.0.0.1:45999/**", (route) => route.fulfill({ status: 200, body: "ok" }));
+    await Promise.all([
+      guest.waitForURL((url) => url.href.startsWith(redirectUri), { timeout: NAV_TIMEOUT }),
+      continueBtn.click(),
+    ]);
+    const friendRedir = new URL(guest.url());
+    await guest.unroute("http://127.0.0.1:45999/**");
+    const friendCode = friendRedir.searchParams.get("code");
+    assert(Boolean(friendCode) && friendRedir.searchParams.get("state") === "friend_state", "missing friend OAuth code");
+
+    const friendTokRes = await fetch(base + "/oauth/token", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({
+        grant_type: "authorization_code",
+        client_id: dcr.client_id,
+        code: friendCode!,
+        redirect_uri: redirectUri,
+        code_verifier: friendVerifier,
+        resource: base + "/mcp",
+      }).toString(),
+    });
+    assert(friendTokRes.status === 200, "friend oauth token status " + friendTokRes.status);
+    const friendTok = (await friendTokRes.json()) as { access_token: string };
+
+    // Redeem the auto-approve invite via MCP accept_invite
+    const redeemRes = await fetch(base + "/mcp", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: "Bearer " + friendTok.access_token },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "accept_invite", arguments: { code: inviteCode } },
+      }),
+    });
+    assert(redeemRes.status === 200, "mcp accept_invite status " + redeemRes.status);
+    const redeemBody = (await redeemRes.json()) as { result: { structuredContent: { auto_approved: boolean; thread_id: string } } };
+    assert(redeemBody.result.structuredContent.auto_approved === true, "expected auto_approved: true");
+    assert(redeemBody.result.structuredContent.thread_id.startsWith("thr_"), "expected ready thread_id");
+
+    // /join/<code> now shows Invite Already Used, and unknown code shows Invite Link Unavailable
+    await guest.goto(`${base}/join/${inviteCode}`, { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+    await guest.getByRole("heading", { name: "Invite Already Used" }).waitFor({ timeout: NAV_TIMEOUT });
+    await assertNoMiddleDots(guest, "join used");
+
+    await guest.goto(`${base}/join/${"inv_" + "invalid"}`, { waitUntil: "networkidle", timeout: NAV_TIMEOUT });
+    await guest.getByRole("heading", { name: "Invite Link Unavailable" }).waitFor({ timeout: NAV_TIMEOUT });
+    await assertNoMiddleDots(guest, "join invalid");
+  } finally {
+    await guestCtx.close();
+    if (createdFriendOwnerKey) {
+      await fetch(base + "/v1/owner", { method: "DELETE", headers: { authorization: "Bearer " + createdFriendOwnerKey } }).catch(() => undefined);
+    }
+  }
+  step("seamless dot onboarding: Dot Invites, /join/<code>, signed-out OAuth Create Bot, Owner Key reveal, and MCP accept_invite");
 }
 
 async function start() {

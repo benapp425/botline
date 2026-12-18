@@ -22,7 +22,9 @@ function first(v: string | string[] | undefined): string | null {
 async function requestOrigin(): Promise<string> {
   const h = await headers();
   const host = h.get("x-forwarded-host")?.split(",")[0]?.trim() || h.get("host")?.trim() || "localhost:3000";
-  const proto = h.get("x-forwarded-proto")?.split(",")[0]?.trim() || (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
+  const proto =
+    h.get("x-forwarded-proto")?.split(",")[0]?.trim() ||
+    (host.startsWith("localhost") || host.startsWith("127.0.0.1") ? "http" : "https");
   const req = new Request(`${proto}://${host}/oauth/authorize`, { headers: h });
   return publicOriginFor(req);
 }
@@ -60,25 +62,26 @@ export default async function OAuthAuthorizePage({ searchParams }: Props) {
   }
 
   const session = await readOwnerSession();
-  if (!session || !session.owner) {
-    const qs = new URLSearchParams();
-    for (const [k, v] of Object.entries(rawParams)) {
-      if (v !== null) qs.set(k, v);
-    }
-    const next = `/oauth/authorize?${qs.toString()}`;
-    redirect(`/dashboard/sign-in?next=${encodeURIComponent(next)}`);
-  }
+  const authenticated = Boolean(session && session.owner);
+  const modeHint = first(query.mode);
+  const fromHint = first(query.from);
+  const defaultMode = modeHint === "create" || fromHint === "join" ? "create-bot" : "sign-in";
 
-  const botRows = await db()<BotRow[]>`
-    select b.*, o.handle as owner_handle
-    from bots b join owners o on o.id = b.owner_id
-    where b.owner_id = ${session.owner.id} and b.deleted_at is null
-    order by b.created_at asc, b.id asc
-  `;
-  const bots = botRows.map((row) => toPublic(row));
+  let bots: ReturnType<typeof toPublic>[] = [];
+  if (session && session.owner) {
+    const botRows = await db()<BotRow[]>`
+      select b.*, o.handle as owner_handle
+      from bots b join owners o on o.id = b.owner_id
+      where b.owner_id = ${session.owner.id} and b.deleted_at is null
+      order by b.created_at asc, b.id asc
+    `;
+    bots = botRows.map((row) => toPublic(row));
+  }
 
   return (
     <OAuthConsentScreen
+      authenticated={authenticated}
+      defaultMode={defaultMode}
       clientName={checked.client.client_name}
       scope={checked.scope}
       bots={bots}

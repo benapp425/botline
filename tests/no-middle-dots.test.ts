@@ -24,6 +24,9 @@ const MASK = /\u2022{2,}/g;
 const PATTERNS: [string, RegExp][] = [
   ["U+00B7", /\u00b7/],
   ["U+2022", /\u2022/],
+  ["U+2027", /\u2027/],
+  ["U+2219", /\u2219/],
+  ["U+30FB", /\u30fb/],
   ["escape", /\\u\{?0*(00b7|2022)\}?/i],
   ["hex escape", /\\x(b7)\b/i],
   ["html entity", /&(middot|bull);/i],
