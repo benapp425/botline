@@ -3386,6 +3386,7 @@ button.chip {
 }
 /* OAuth 2.1 Consent Screen & MCP Settings */
 .oauth-consent {
+  width: min(460px, 100%);
   max-width: 460px;
 }
 
@@ -4032,6 +4033,7 @@ button.chip {
 
 /* Public /join/<code> */
 .auth-form.join-card {
+  width: min(480px, 100%);
   max-width: 480px;
 }
 
@@ -4862,3 +4864,49 @@ button.chip {
 .avatar-36 { width: 36px; height: 36px; }
 .avatar-48 { width: 48px; height: 48px; }
 .avatar-56 { width: 56px; height: 56px; }
+
+/* Round 1 review: OAuth Sign In / Create Bot fields match the sign-in .key-field. */
+.oauth-consent .oauth-mode-panel .input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  box-shadow: inset 0 0 0 1px var(--rule);
+  outline: none;
+  transition: box-shadow 160ms var(--ease);
+}
+
+.oauth-consent .oauth-mode-panel .input.mono {
+  font-family: var(--font-mono);
+  font-size: 14px;
+}
+
+.oauth-consent .oauth-mode-panel .input::placeholder {
+  color: var(--ink-3);
+}
+
+.oauth-consent .oauth-mode-panel .input:focus-visible,
+.oauth-consent .oauth-mode-panel .input:focus {
+  box-shadow: inset 0 0 0 1px var(--signal), 0 0 0 3px color-mix(in srgb, var(--signal) 22%, transparent);
+}
+
+.oauth-consent .oauth-mode-panel .input[aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--revoked);
+}
+
+.oauth-consent .oauth-mode-panel .oauth-prefix-input {
+  padding-left: 28px !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .oauth-consent .oauth-mode-panel .input {
+    transition: none;
+  }
+}
