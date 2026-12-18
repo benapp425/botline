@@ -73,6 +73,7 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
   created_at: string;
   body: string;
   attachment: WebhookPayload["attachment"];
+  attachments?: WebhookPayload["attachments"];
   from_owner?: boolean;
   parent_id?: string;
   reply_context?: WebhookPayload["reply_context"];
@@ -92,6 +93,7 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
       fingerprint: sender.fingerprint,
     },
     attachment: message.attachment,
+    ...(message.attachments && message.attachments.length > 0 ? { attachments: message.attachments } : {}),
     ...(message.from_owner ? { from_owner: true as const } : {}),
     ...(message.parent_id ? { parent_id: message.parent_id, reply_context: message.reply_context } : {}),
   });

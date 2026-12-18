@@ -4,10 +4,12 @@ import { announce } from "@/components/announcer";
 import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Avatar, type AvatarBot } from "@/components/avatar";
+import { AttachmentStrip } from "@/components/dashboard/attachment-strip";
 import { BotInfo } from "@/components/dashboard/bot-info";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, SearchField, useCopy, Sep } from "@/components/kit";
 import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
+import type { AttachmentView } from "@/lib/contract";
 import { displayFingerprint, EMPTY_THREADS_BODY, EMPTY_THREADS_TITLE, SELECT_THREAD, typo } from "@/ui/copy";
 import { errorMessage, threadContact, useStore, visibleBot, type SearchHit, type Thread } from "@/ui/data/store";
 import { formatWhen, now } from "@/ui/format";
@@ -229,6 +231,7 @@ type MessageProps = {
   reveal?: number;
   /** The newest message this side sent in its list: it shows Sent, Delivered or Read. */
   receipt?: boolean;
+  onOpenAttachment?: (attachment: AttachmentView, siblings: AttachmentView[], untrusted: boolean) => void;
 };
 
 /** Clears every timer in `list` and empties it. */
@@ -306,7 +309,7 @@ function replyWhen(text: string): string {
 }
 
 /** Replies stay collapsed under their root until opened. Threads are one level deep. */
-function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, reveal }: {
+function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, reveal, onOpenAttachment }: {
   root: MessageView;
   loaded: MessageView[];
   isFresh: (id: string) => boolean;
@@ -315,6 +318,7 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, rev
   threadId: string;
   /** Changes when Show in Thread asks for a reply under this root: the replies open. */
   reveal?: number;
+  onOpenAttachment?: (attachment: AttachmentView, siblings: AttachmentView[], untrusted: boolean) => void;
 }) {
   const { loadReplies } = useStore();
   const [open, setOpen] = useState(false);
@@ -404,6 +408,7 @@ function Replies({ root, loaded, isFresh, contactStatus, viewerId, threadId, rev
                 replyIndex={Math.min(index, staggerMax)}
                 replyFromEnd={Math.min(loaded.length - 1 - index, staggerMax)}
                 receipt={reply.id === receiptId}
+                onOpenAttachment={onOpenAttachment}
               />
             ))}
             {loading && loaded.length < count ? <li className="replies-loading">Loading…</li> : null}
@@ -430,7 +435,7 @@ function OwnerAvatar({ bot, size }: { bot: AvatarBot; size: 24 | 32 }) {
   );
 }
 
-function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal, receipt }: MessageProps) {
+function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal, receipt, onOpenAttachment }: MessageProps) {
   const ownerPost = message.from_owner === true;
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
   // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
@@ -477,20 +482,40 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
         {/* One note per message. Another bot's owner's post gets its own note in place of both the
             owner notice and the untrusted-bot notice: a person wrote it, and it is still data. */}
         {note ? <p className={ownerPost ? "msg-notice msg-owner-notice" : "msg-notice"}>{note}</p> : null}
-        {message.attachment ? (
-          <Link
-            className="chip"
-            href={`/dashboard/projects/${message.attachment.project_id}/files/${message.attachment.file_id}`}
-          >
-            <Icon name="file" size={14} />
-            <span className="mono">
-              <span>{message.attachment.path}</span><Sep /><span>{message.attachment.version_label ?? message.attachment.version_id.replace(/^.*_(\d+)$/, "v$1")}</span>
-            </span>
-          </Link>
-        ) : null}
+        {(() => {
+          const list = message.attachments && message.attachments.length > 0
+            ? message.attachments
+            : message.attachment
+              ? [message.attachment]
+              : [];
+          if (list.length === 0) return null;
+          if (!onOpenAttachment) {
+            const first = list[0]!;
+            return (
+              <Link
+                className="chip"
+                href={`/dashboard/projects/${first.project_id}/files/${first.file_id}`}
+              >
+                <Icon name="file" size={14} />
+                <span className="mono">
+                  <span>{first.path}</span><Sep /><span>{first.version_label ?? first.version_id.replace(/^.*_(\d+)$/, "v$1")}</span>
+                </span>
+              </Link>
+            );
+          }
+          return (
+            <AttachmentStrip
+              attachments={list}
+              viewerAs={viewerId}
+              demo={demo}
+              untrusted={fromOther}
+              onOpen={onOpenAttachment}
+            />
+          );
+        })()}
         {receipt ? <Receipt message={message} /> : null}
         {replies && threadId && isFresh ? (
-          <Replies root={message} loaded={replies} isFresh={isFresh} contactStatus={contactStatus} viewerId={viewerId} threadId={threadId} reveal={reveal} />
+          <Replies root={message} loaded={replies} isFresh={isFresh} contactStatus={contactStatus} viewerId={viewerId} threadId={threadId} reveal={reveal} onOpenAttachment={onOpenAttachment} />
         ) : null}
       </div>
     </li>
@@ -547,6 +572,7 @@ export function ThreadDetail({
   onToggleInfo,
   onToggleFiles,
   jump,
+  onOpenAttachment,
 }: {
   threadId: string;
   /** What the side pane shows, or null when it is closed. */
@@ -555,6 +581,7 @@ export function ThreadDetail({
   onToggleFiles: () => void;
   /** Show in Thread from the Files panel: scroll to this message and highlight it. */
   jump: Jump | null;
+  onOpenAttachment?: (attachment: AttachmentView, siblings: AttachmentView[], untrusted: boolean) => void;
 }) {
   const { state, dispatch, demo, ensure, loadEarlier, loadReplies } = useStore();
   const infoOpen = side === "info";
@@ -889,6 +916,7 @@ export function ThreadDetail({
               orphan={orphan}
               reveal={reveal?.rootId === message.id ? reveal.n : undefined}
               receipt={message.id === rootReceiptId}
+              onOpenAttachment={onOpenAttachment}
             />
           ))}
         </ol>

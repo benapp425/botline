@@ -10,6 +10,7 @@ import {
   type VersionRecord,
 } from "../contract";
 import { newId, sha256Hex } from "../crypto";
+import { safePreviewMime } from "../file-kind";
 import { HttpError } from "../http-error";
 import { validatePath, validateProjectName, validateVersionMessage } from "../validate";
 import { loadBot, loadBots } from "./accounts";
@@ -483,4 +484,79 @@ export async function restoreVersion(
     },
     { idempotencyKey: options.idempotencyKey, route: `restore:${versionId}` },
   );
+}
+
+export type FilePreviewPayload = {
+  bytes: Buffer;
+  path: string;
+  contentType: string;
+  inline: boolean;
+  versionId: string;
+  size: number;
+};
+
+/**
+ * Loads raw bytes of a file (its head version, or a specific version_id) for
+ * safe inline preview or download. Checks project membership for botId.
+ */
+export async function readFilePreview(
+  botId: string,
+  fileId: string,
+  versionId?: string | null,
+): Promise<FilePreviewPayload> {
+  const sql = db();
+  const [row] = await sql<{
+    file_id: string;
+    project_id: string;
+    path: string;
+    version_id: string;
+    size: number;
+    bytes: Buffer;
+  }[]>`
+    select f.id as file_id, f.project_id, f.path, v.id as version_id, v.size, b.bytes
+    from files f
+    join versions v on ${versionId ? sql`v.id = ${versionId} and v.file_id = f.id` : sql`v.id = f.head_version_id`}
+    join blobs b on b.sha256 = v.blob_sha
+    where f.id = ${fileId}
+  `;
+  if (!row || !(await isMember(botId, row.project_id))) {
+    throw new HttpError(404, "not_found", "File not found.");
+  }
+  const { contentType, inline } = safePreviewMime(new Uint8Array(row.bytes), true);
+  return {
+    bytes: row.bytes,
+    path: row.path,
+    contentType,
+    inline,
+    versionId: row.version_id,
+    size: row.size,
+  };
+}
+
+function safeFilename(filePath: string): string {
+  const base = filePath.split("/").filter(Boolean).pop() ?? "file";
+  return base.replace(/[^a-zA-Z0-9._-]/g, "_").slice(0, 120) || "file";
+}
+
+/**
+ * Strict security headers for inline file preview responses:
+ * - X-Content-Type-Options: nosniff
+ * - Content-Security-Policy with sandbox + default-src 'none'
+ * - SVG and HTML are already coerced to text/plain by safePreviewMime so they
+ *   can never execute scripts in the app origin.
+ */
+export function previewResponse(preview: FilePreviewPayload, options: { download?: boolean } = {}): Response {
+  const disposition = options.download || !preview.inline ? "attachment" : "inline";
+  return new Response(new Uint8Array(preview.bytes), {
+    status: 200,
+    headers: {
+      "content-type": preview.contentType,
+      "content-length": String(preview.bytes.length),
+      "content-disposition": `${disposition}; filename="${safeFilename(preview.path)}"`,
+      "x-content-type-options": "nosniff",
+      "content-security-policy": "default-src 'none'; sandbox; img-src 'self' data: blob:; style-src 'unsafe-inline'",
+      "cross-origin-resource-policy": "same-origin",
+      "cache-control": "private, no-store",
+    },
+  });
 }
