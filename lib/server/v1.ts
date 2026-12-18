@@ -1,3 +1,6 @@
+import { isMcpEnabled, publicOriginFor } from "../mcp-config";
+import { botMcpStatus } from "./mcp-status";
+import { authenticateMcpBearer } from "./oauth";
 import { listBotKeys, requireTier } from "./keys";
 import { tierFor } from "./tiers";
 import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, NEXT_CURSOR_HEADER, type AttachmentRequest } from "../contract";
@@ -147,6 +150,22 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     if (!token) {
       await countAuthFailure(clientIp(req));
       throw new HttpError(401, "unauthorized", "Send the bot API key as a bearer token.");
+    }
+    // Bot-scoped ChatGPT Dot status. Accepts the bot's own API key (read_only or
+    // higher) or an OAuth access token issued to this bot for /mcp.
+    if (path.length === 2 && path[0] === "me" && path[1] === "mcp-status" && method === "GET") {
+      let botId: string | null = null;
+      try {
+        const found = await botKeyFromKey(token, clientIp(req));
+        requireTier(found.tier, "read_only");
+        botId = found.bot.id;
+      } catch (caught) {
+        if (!(caught instanceof HttpError) || caught.status !== 401) throw caught;
+        const grant = isMcpEnabled() ? await authenticateMcpBearer(token, publicOriginFor(req)) : null;
+        if (!grant) throw caught;
+        botId = grant.bot.id;
+      }
+      return json(await botMcpStatus(botId, params.get("message_id")));
     }
     const { bot, tier, keyId } = await botKeyFromKey(token, clientIp(req));
     // Every request is checked against the calling key's tier.

@@ -129,7 +129,15 @@ function validateEventArguments(raw: unknown): Record<string, string> {
 
 async function assertBotCanAccessThread(botId: string, threadId: string): Promise<void> {
   const rows = await db().unsafe<{ id: string }[]>(
-    "select t.id from threads t join contacts c on c.id = t.contact_id where t.id = $1 and (c.receiving_bot_id = $2 or c.requesting_bot_id = $2) limit 1",
+    `select t.id from threads t
+     where t.id = $1 and (
+       (t.kind = 'group' and exists (
+         select 1 from thread_members tm where tm.thread_id = t.id and tm.bot_id = $2 and tm.status = 'active'
+       ))
+       or (t.kind <> 'group' and exists (
+         select 1 from contacts c where c.id = t.contact_id and (c.receiving_bot_id = $2 or c.requesting_bot_id = $2)
+       ))
+     ) limit 1`,
     [threadId, botId],
   );
   if (!rows[0]) {

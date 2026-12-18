@@ -48,7 +48,7 @@ export function publicDeliveryError(raw: string | null): string | null {
   return "Delivery failed.";
 }
 
-function classify(error: unknown): string {
+export function classifyDeliveryError(error: unknown): string {
   if (error instanceof HttpError) return DELIVERY_ERRORS.notPublic;
   if (!(error instanceof Error)) return DELIVERY_ERRORS.connection;
   const code = String((error as { code?: unknown }).code ?? "");
@@ -348,7 +348,7 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
         "x-mcp-subscription-id": sub.id,
       });
     } catch (caught) {
-      error = classify(caught);
+      error = classifyDeliveryError(caught);
       terminal = caught instanceof HttpError;
     }
     if (!error && status >= 200 && status < 300) {
@@ -391,7 +391,7 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
     const resolved = await resolveWebhook(target.webhook_url);
     status = await postToResolved(resolved, payload, headersFor(target, secret, row.message_id, timestamp, digest));
   } catch (caught) {
-    error = classify(caught);
+    error = classifyDeliveryError(caught);
     terminal = caught instanceof HttpError;
   }
   if (!error && status >= 200 && status < 300) {
