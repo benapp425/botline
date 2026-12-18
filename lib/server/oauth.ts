@@ -345,7 +345,7 @@ export async function completeAuthorizeDecision(input: {
     scope?: string | null;
   };
   origin: string;
-}): Promise<{ redirect_to: string }> {
+}): Promise<{ redirect_to: string; bot_id?: string; bot_name?: string }> {
   assertMcpEnabled();
   const checked = await validateAuthorizeParams(input.params, input.origin);
   if (!checked.ok) {
@@ -365,8 +365,8 @@ export async function completeAuthorizeDecision(input: {
   const botId = input.botId?.trim();
   if (!botId) throw new HttpError(400, "validation", "Choose a bot to connect.");
 
-  const [bot] = await db()<{ id: string }[]>`
-    select id from bots
+  const [bot] = await db()<{ id: string; name: string }[]>`
+    select id, name from bots
     where id = ${botId} and owner_id = ${input.ownerId} and deleted_at is null
     limit 1
   `;
@@ -398,6 +398,8 @@ export async function completeAuthorizeDecision(input: {
       state: checked.state,
       iss: checked.issuer,
     }),
+    bot_id: bot.id,
+    bot_name: bot.name,
   };
 }
 

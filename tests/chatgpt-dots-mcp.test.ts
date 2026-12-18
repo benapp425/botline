@@ -287,6 +287,8 @@ test("OAuth 2.1 metadata, DCR, PKCE S256, token hashing, code replay revocation,
   assert.ok(code);
   assert.equal(okUrl.searchParams.get("iss"), ORIGIN);
   assert.equal(okUrl.searchParams.get("state"), "st_ok");
+  assert.equal(approved.bot_id, botRow.id);
+  assert.equal(approved.bot_name, botRow.name);
 
   // Wrong PKCE verifier is rejected
   const badVerify = await handleOAuthToken(

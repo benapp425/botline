@@ -3501,12 +3501,56 @@ button.chip {
   flex-shrink: 0;
 }
 
+.oauth-selected-summary {
+  margin-top: 16px;
+  font-size: 13.5px;
+  color: var(--ink-2);
+  text-align: center;
+}
+
+.oauth-selected-summary strong {
+  color: var(--ink);
+}
+
+.oauth-confirmed-card {
+  width: 100%;
+  margin-top: 18px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--signal);
+  background: var(--selected);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+}
+
+.oauth-confirmed-tier {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
+  flex-shrink: 0;
+}
+
 .oauth-actions {
   width: 100%;
   margin-top: 20px;
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+.mcp-grant-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+}
+
+.mcp-grant-tier {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--ink-2);
 }
 
 .mcp-url-text {

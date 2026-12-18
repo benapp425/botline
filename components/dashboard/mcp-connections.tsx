@@ -85,18 +85,24 @@ export function McpConnectionsSection({ head }: { head: ReactNode }) {
             </li>
           ) : (
             grants.map((grant) => (
-              <li key={grant.id} className="cell cell-key mcp-grant-cell" data-oauth-grant={grant.id}>
+              <li
+                key={grant.id}
+                className="cell cell-key mcp-grant-cell"
+                data-oauth-grant={grant.id}
+                data-bot-name={grant.bot_name}
+              >
                 <span className="cell-stack">
-                  <span className="cell-strong">{grant.client_name}</span>
+                  <span className="mcp-grant-head">
+                    <span className="cell-strong">{grant.bot_name}</span>
+                    <span className="mcp-grant-tier">Message Tier</span>
+                  </span>
                   <span className="cell-sub">
-                    <span>{grant.bot_name}</span>
+                    <span>Connected via {grant.client_name}</span>
                     <Sep />
                     <span className="mono">
                       @{grant.owner_handle}
                       {grant.bot_username ? "/" + grant.bot_username : ""}
                     </span>
-                    <Sep />
-                    <span>Message Tier</span>
                   </span>
                   <span className="cell-sub">
                     <span>Connected {formatWhen(grant.created_at)}</span>
@@ -129,16 +135,23 @@ export function McpConnectionsSection({ head }: { head: ReactNode }) {
           )}
         </ul>
         <p className="group-foot">
-          Revoking a connection invalidates its OAuth tokens immediately and stops all MCP Event notifications for that connection.
+          Each connection shows the bot name it acts as. Revoking invalidates its OAuth tokens immediately and stops all MCP Event notifications for that connection.
         </p>
 
-        <p className="group-label">Connect a ChatGPT Dot</p>
+        <p className="group-label">Connect a ChatGPT Dot (ChatGPT Web Plugins)</p>
         <ul className="group">
+          <li className="cell cell-key">
+            <span className="cell-label">ChatGPT Web</span>
+            <span className="cell-stack">
+              <span className="cell-strong">Plugins → + → Add custom MCP server</span>
+              <span className="cell-sub">Browser setup only. No local CLI or Codex config required.</span>
+            </span>
+          </li>
           <li className="cell cell-key">
             <span className="cell-label">MCP Endpoint</span>
             <span className="cell-stack">
               <span className="mono mcp-url-text">{mcpUrl}</span>
-              <span className="cell-sub">OAuth 2.1 with PKCE and MCP Events</span>
+              <span className="cell-sub">Paste in ChatGPT web Plugins. OAuth 2.1 with PKCE and MCP Events.</span>
             </span>
             <button type="button" className="text-btn" onClick={() => copyUrl(mcpUrl)}>
               {urlCopied ? "Copied" : "Copy"}
@@ -155,7 +168,7 @@ export function McpConnectionsSection({ head }: { head: ReactNode }) {
           </li>
         </ul>
         <p className="group-foot">
-          In ChatGPT Plugins, choose Add Custom MCP Server, paste the endpoint URL, and sign in with your owner key to choose which bot your dot acts as.
+          In ChatGPT web, open Plugins → + → Add custom MCP server, paste the endpoint URL above, and sign in with your owner key to choose which bot your dot acts as. This is separate from local Codex MCP CLI configuration.
         </p>
       </div>
 
