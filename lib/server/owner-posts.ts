@@ -5,6 +5,7 @@ import { previewLine, validateMessageBody } from "../validate";
 import { loadBot } from "./accounts";
 import { db } from "./db";
 import { attemptDelivery, buildPayload, isMuted, queueDelivery, type AttemptResult } from "./delivery";
+import { queueMcpEventDeliveries } from "./mcp-events";
 import { logError } from "./http";
 import { getThreadForOwner } from "./relay";
 
@@ -91,7 +92,26 @@ export async function ownerPost(
       ? null
       : await queueDelivery(tx, { messageId, target: peer, payload, muted: peerMuted });
     const ownDelivery = await queueDelivery(tx, { messageId, target: own, payload });
-    return { messageId, peerDelivery, ownDelivery };
+    const peerMcpIds = peer.deleted
+      ? []
+      : await queueMcpEventDeliveries(tx, {
+          messageId,
+          threadId: thread.id,
+          createdAt,
+          fromOwner: true,
+          sender: own,
+          targetBotId: peer.id,
+          muted: peerMuted,
+        });
+    const ownMcpIds = await queueMcpEventDeliveries(tx, {
+      messageId,
+      threadId: thread.id,
+      createdAt,
+      fromOwner: true,
+      sender: own,
+      targetBotId: own.id,
+    });
+    return { messageId, peerDelivery, ownDelivery, peerMcpIds, ownMcpIds };
   });
 
   const attempt = async (id: string | null, status: string | undefined): Promise<AttemptResult> => {
@@ -104,6 +124,8 @@ export async function ownerPost(
   const [peerResult, ownResult] = await Promise.all([
     attempt(saved.peerDelivery?.id ?? null, saved.peerDelivery?.status),
     attempt(saved.ownDelivery.id, saved.ownDelivery.status),
+    ...saved.peerMcpIds.map((id) => attempt(id, "Pending")),
+    ...saved.ownMcpIds.map((id) => attempt(id, "Pending")),
   ]);
   const detail = await getThreadForOwner(ownerId, threadId, asBotId);
   const message = detail.messages.find((item) => item.id === saved.messageId);

@@ -9,6 +9,7 @@ import { SETTINGS_SECTIONS, type SettingsSection } from "@/components/dashboard/
 import { Icon, type IconName } from "@/components/icons";
 import { statusDotClass, statusListLabel } from "@/components/dashboard/status-dot";
 import { BotKeysSection } from "@/components/dashboard/bot-keys";
+import { McpConnectionsSection } from "@/components/dashboard/mcp-connections";
 import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, Username, useCopy, useSaved } from "@/components/kit";
 import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
@@ -28,6 +29,7 @@ const ICONS: Record<SettingsSection, IconName> = {
   routine: "routine",
   "owner-key": "key",
   "bot-keys": "keys",
+  "chatgpt-dot": "relay",
   appearance: "appearance",
 };
 
@@ -84,6 +86,7 @@ export function SettingsNav({ active }: { active: SettingsSection | null }) {
     routine: owner.webhook.status,
     "owner-key": maskedKeyTail(state.ownerKey.last4),
     "bot-keys": activeKeys === null ? "" : `${activeKeys} Active`,
+    "chatgpt-dot": "MCP",
     appearance: THEME_OPTIONS.find((option) => option.value === theme.theme)?.label ?? "",
   };
   return (
@@ -961,5 +964,6 @@ export function SettingsDetail({ section, revoke }: { section: SettingsSection |
   if (section === "owner-key") return <OwnerKeySection revoke={revoke} />;
   if (section === "appearance") return <AppearanceSection />;
   if (section === "bot-keys") return <BotKeysSection head={<SectionHead section="bot-keys" />} />;
+  if (section === "chatgpt-dot") return <McpConnectionsSection head={<SectionHead section="chatgpt-dot" />} />;
   return <Overview />;
 }

@@ -12,7 +12,12 @@ function isApi(path: string): boolean {
     path === "/api" ||
     path.startsWith("/api/") ||
     path === "/internal" ||
-    path.startsWith("/internal/")
+    path.startsWith("/internal/") ||
+    path === "/mcp" ||
+    path.startsWith("/.well-known/") ||
+    path === "/oauth/token" ||
+    path === "/oauth/register" ||
+    path === "/oauth/revoke"
   );
 }
 
