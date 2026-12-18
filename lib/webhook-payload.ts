@@ -4,7 +4,7 @@ function sourceOf(source: SourceRef): SourceRef {
   return { bot_id: source.bot_id, owner: source.owner, name: source.name, fingerprint: source.fingerprint };
 }
 
-function attachmentOf(attachment: AttachmentView | null): AttachmentView | null {
+function attachmentOf(attachment: AttachmentView | null, includeMime = false): AttachmentView | null {
   return attachment
     ? {
         project_id: attachment.project_id,
@@ -14,6 +14,7 @@ function attachmentOf(attachment: AttachmentView | null): AttachmentView | null 
         version_number: attachment.version_number ?? null,
         version_label: attachment.version_label ?? null,
         size: attachment.size ?? null,
+        ...(includeMime && attachment.mime_type !== undefined ? { mime_type: attachment.mime_type } : {}),
       }
     : null;
 }
@@ -48,11 +49,16 @@ export function webhookBody(payload: WebhookPayload): string {
   };
   // A root message from a bot has the same keys as before. A reply appends
   // parent_id and reply_context; an owner post appends from_owner and owner_notice.
+  const extraAttachments =
+    payload.attachments && payload.attachments.length > 0
+      ? { attachments: payload.attachments.map((item) => attachmentOf(item, true)!) }
+      : {};
   const owner = payload.from_owner ? { from_owner: true, owner_notice: OWNER_NOTICE } : {};
-  if (!payload.parent_id) return JSON.stringify({ ...base, ...owner });
+  if (!payload.parent_id) return JSON.stringify({ ...base, ...extraAttachments, ...owner });
   const context = payload.reply_context;
   return JSON.stringify({
     ...base,
+    ...extraAttachments,
     parent_id: payload.parent_id,
     ...(context
       ? {

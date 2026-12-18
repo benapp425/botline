@@ -6,7 +6,9 @@ import { Avatar } from "@/components/avatar";
 import { PaneError, PaneLoading } from "@/components/dashboard/states";
 import { DiffView } from "@/components/diff-view";
 import { Icon } from "@/components/icons";
+import { SafeMarkdownView, type ViewerEntry } from "@/components/dashboard/file-viewer";
 import { DoneButton, EmptyState, PaneHead, Segmented } from "@/components/kit";
+import { isMarkdownPath } from "@/lib/safe-markdown";
 import type { PublicBot, ThreadFile, ThreadFileShare, VersionContent, VersionRecord } from "@/lib/contract";
 import { errorMessage, threadContact, useStore, visibleBot } from "@/ui/data/store";
 import { signatureOf } from "@/lib/file-kind";
@@ -108,9 +110,9 @@ function useVersionCache(threadId: string): VersionCache {
  * unavailable file, or one whose kind is unknown, gets the page.
  */
 function FileTile({ file, versions }: { file: ThreadFile; versions: VersionCache }) {
-  const latest = file.shares[0];
+  const versionId = file.shares[0]?.version_id ?? file.head_version_id;
   const kind = file.available ? file.kind : null;
-  if (kind === "image" && latest) return <Thumbnail versionId={latest.version_id} versions={versions} />;
+  if (kind === "image" && versionId) return <Thumbnail versionId={versionId} versions={versions} />;
   if (kind === "pdf") {
     return (
       <span className="tile tf-tile" data-kind="pdf" aria-hidden="true">
@@ -189,19 +191,26 @@ function Thumbnail({ versionId, versions }: { versionId: string; versions: Versi
  * preview, its history, the change from the version before, and the messages
  * that shared it.
  */
+export type FileTarget = { fileId: string; versionId?: string | null; n: number };
+
 export function ThreadFiles({
   threadId,
   open,
   initialFileId,
+  target,
   onClose,
   onJump,
+  onOpenViewer,
 }: {
   threadId: string;
   open: boolean;
   /** Opens this file's detail on first load (the `?files=<file id>` link). */
   initialFileId: string | null;
+  /** Programmatic focus on one file/version (e.g. from the full-window viewer's Details button). */
+  target?: FileTarget | null;
   onClose: () => void;
   onJump: (share: ThreadFileShare) => void;
+  onOpenViewer?: (items: ViewerEntry[], index: number) => void;
 }) {
   const { state, threadFiles } = useStore();
   const thread = state.threads.find((item) => item.id === threadId);
@@ -211,6 +220,17 @@ export function ThreadFiles({
   const [status, setStatus] = useState<Status>("loading");
   const [retried, setRetried] = useState(false);
   const [selected, setSelected] = useState<string | null>(initialFileId);
+  const [preferredVersionId, setPreferredVersionId] = useState<string | null>(null);
+  const lastTargetN = useRef<number>(0);
+  useEffect(() => {
+    if (!target || target.n === lastTargetN.current) return;
+    lastTargetN.current = target.n;
+    returnTo.current = target.fileId;
+    setSelected(target.fileId);
+    setPreferredVersionId(target.versionId ?? null);
+    setDir("forward");
+    setStep((n) => n + 1);
+  }, [target]);
   const [dir, setDir] = useState<"forward" | "back" | "none">("none");
   const [step, setStep] = useState(0);
   const root = useRef<HTMLDivElement>(null);
@@ -300,24 +320,73 @@ export function ThreadFiles({
       </>
     );
   } else if (file) {
-    body = <FileDetail key={file.file_id} threadId={threadId} file={file} viewer={viewer} versions={versions} onBack={back} done={done} onJump={onJump} />;
+    const viewerEntries: ViewerEntry[] = (files ?? [])
+      .filter((item) => item.available && (item.shares[0]?.version_id ?? item.head_version_id))
+      .map((item) => {
+        const latestShare = item.shares[0];
+        const verId = item.file_id === file.file_id && preferredVersionId
+          ? preferredVersionId
+          : (latestShare?.version_id ?? item.head_version_id ?? "");
+        const verLabel = latestShare?.version_label ?? item.head_version_label;
+        const author = latestShare?.version_author ?? item.uploaded_by ?? null;
+        return {
+          fileId: item.file_id,
+          versionId: verId,
+          path: item.path,
+          versionLabel: verLabel,
+          size: item.size,
+          untrusted: author !== null && author.id !== viewer.as,
+        };
+      });
+    body = (
+      <FileDetail
+        key={file.file_id}
+        threadId={threadId}
+        file={file}
+        initialVersionId={preferredVersionId}
+        viewer={viewer}
+        versions={versions}
+        onBack={back}
+        done={done}
+        onJump={onJump}
+        onOpenViewer={
+          onOpenViewer
+            ? (activeVersionId, activeVersionLabel, activeSize, activeUntrusted) => {
+                const entries = viewerEntries.map((entry) =>
+                  entry.fileId === file.file_id
+                    ? { ...entry, versionId: activeVersionId, versionLabel: activeVersionLabel, size: activeSize, untrusted: activeUntrusted }
+                    : entry,
+                );
+                const idx = Math.max(0, entries.findIndex((entry) => entry.fileId === file.file_id));
+                onOpenViewer(entries, idx);
+              }
+            : undefined
+        }
+      />
+    );
   } else {
     const list = files ?? [];
+    const hasWorkspace = list.some((item) => item.source === "workspace" || item.in_workspace);
     body = (
       <>
         <PaneHead center title={<span className="pane-title">Files</span>} trailing={done} />
         {list.length === 0 ? (
-          <EmptyState icon="files" title="No Files Yet" body="Files attached to messages in this thread, replies included, appear here." />
+          <EmptyState
+            icon="files"
+            title="No Files Yet"
+            body="Files attached to messages in this thread, replies included, and files added to its workspace appear here."
+          />
         ) : (
           <>
-            <p className="tf-intro">Shared in this thread, newest first.</p>
+            <p className="tf-intro">{hasWorkspace ? "Files in this thread, newest first." : "Shared in this thread, newest first."}</p>
             <ul className="rows tf-rows" aria-label="Shared Files">
               {list.map((item) => {
                 /* Line 2 names who wrote the newest shared version, not who shared it last; an unavailable file says so there instead. */
                 const { version: shown, author, unavailable, spoken } = rowDetail(item);
                 const untrusted = author !== null && author.id !== viewer.as;
-                const count = item.share_count > 1 ? shareCount(item.share_count) : null;
-                /* Untrusted always holds line 2; the share count then moves up beside the time. */
+                const isWorkspaceOnly = item.source === "workspace" || item.share_count === 0;
+                const count = isWorkspaceOnly ? "Workspace" : item.share_count > 1 ? shareCount(item.share_count) : null;
+                /* Untrusted always holds line 2; the share count/workspace tag then moves up beside the time. */
                 const countUp = untrusted && count !== null;
                 const label = [
                   item.path,
@@ -378,6 +447,33 @@ export function ThreadFiles({
 }
 
 function ShareList({ file, viewer, onJump }: { file: ThreadFile; viewer: Viewer; onJump: (share: ThreadFileShare) => void }) {
+  if (file.shares.length === 0) {
+    const uploader = file.uploaded_by;
+    const when = file.uploaded_at ?? file.last_shared_at;
+    return (
+      <section className="tf-section" aria-labelledby={`tf-shares-${file.file_id}`}>
+        <h4 className="list-label tf-label" id={`tf-shares-${file.file_id}`}>
+          Added to the Workspace
+        </h4>
+        <div className="tf-workspace-entry">
+          {uploader ? <Avatar bot={viewer.show(uploader)} size={24} /> : null}
+          <span className="tf-share-text">
+            <span className="tf-share-line">
+              <span className="tf-share-who">{uploader ? uploader.name : "Workspace"}</span>
+              {file.head_version_label ? <span className="mono tf-version">{file.head_version_label}</span> : null}
+              {uploader ? <Untrusted by={uploader} viewer={viewer} /> : null}
+            </span>
+            <span className="tf-share-sub">
+              <span className="tf-share-msg tf-share-where">Uploaded directly to the thread workspace</span>
+              <time className="tf-share-time" dateTime={when}>
+                {formatWhen(when)}
+              </time>
+            </span>
+          </span>
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="tf-section" aria-labelledby={`tf-shares-${file.file_id}`}>
       <h4 className="list-label tf-label" id={`tf-shares-${file.file_id}`}>
@@ -426,19 +522,23 @@ type ContentState = VersionContent | "loading" | "error";
 function FileDetail({
   threadId,
   file,
+  initialVersionId,
   viewer,
   versions: cache,
   onBack,
   done,
   onJump,
+  onOpenViewer,
 }: {
   threadId: string;
   file: ThreadFile;
+  initialVersionId?: string | null;
   viewer: Viewer;
   versions: VersionCache;
   onBack: () => void;
   done: React.ReactNode;
   onJump: (share: ThreadFileShare) => void;
+  onOpenViewer?: (versionId: string, versionLabel: string | null, size: number | null, untrusted: boolean) => void;
 }) {
   const { threadFileHistory } = useStore();
   const pathId = useId();
@@ -446,7 +546,7 @@ function FileDetail({
   const [historyStatus, setHistoryStatus] = useState<Status>(file.available ? "loading" : "ready");
   const [historyTry, setHistoryTry] = useState(0);
   const [contents, setContents] = useState<Record<string, ContentState>>({});
-  const [chosen, setChosen] = useState<string | null>(null);
+  const [chosen, setChosen] = useState<string | null>(initialVersionId ?? null);
   const [mode, setMode] = useState<"preview" | "changes">("preview");
 
   useEffect(() => {
@@ -595,6 +695,22 @@ function FileDetail({
           ]}
           onChange={setMode}
         />
+        {onOpenViewer && version ? (
+          <button
+            type="button"
+            className="text-btn tf-open-viewer"
+            onClick={() =>
+              onOpenViewer(
+                version.id,
+                version.version_label,
+                version.size,
+                version.author.id !== viewer.as,
+              )
+            }
+          >
+            Open Viewer
+          </button>
+        ) : null}
       </div>
       <div className="tf-content" key={`${mode}:${version?.id ?? ""}`}>
         {content}
@@ -669,27 +785,7 @@ function VersionPreview({ content, path }: { content: VersionContent; path: stri
   const label = `${path} ${content.version.version_label}`;
 
   if (preview.kind === "text") {
-    const lines = (content.text ?? "").split("\n");
-    const cut = lines.length > PREVIEW_LINES;
-    return (
-      <>
-        <pre className="doc-body tf-code" data-preview="text" tabIndex={0} aria-label={`${label}, text`}>
-          {(cut ? lines.slice(0, PREVIEW_LINES) : lines).map((line, index) => (
-            <span key={index} className="doc-line">
-              <span className="doc-num" aria-hidden="true">
-                {index + 1}
-              </span>
-              <span>{line || " "}</span>
-            </span>
-          ))}
-        </pre>
-        {cut ? (
-          <p className="tf-note">
-            Showing the first {PREVIEW_LINES.toLocaleString("en-US")} of {lines.length.toLocaleString("en-US")} lines.
-          </p>
-        ) : null}
-      </>
-    );
+    return <TextPreview text={content.text ?? ""} label={label} path={path} bytes={bytes} />;
   }
   if (preview.kind === "image") {
     return (
@@ -726,5 +822,82 @@ function VersionPreview({ content, path }: { content: VersionContent; path: stri
         <span className="tf-size">{formatBytes(content.version.size)}</span> Previews cover text, code, images and PDFs.
       </p>
     </div>
+  );
+}
+
+function TextPreview({ text, label, path, bytes }: { text: string; label: string; path: string; bytes: Uint8Array }) {
+  const [wrap, setWrap] = useState(true);
+  const isMd = isMarkdownPath(path);
+  const [mdMode, setMdMode] = useState<"source" | "rendered">("source");
+  const downloadUrl = useBlobUrl(bytes, "text/plain;charset=utf-8");
+  const lines = text.split("\n");
+  const cut = lines.length > PREVIEW_LINES;
+
+  const copy = () => {
+    navigator.clipboard?.writeText(text).then(
+      () => announce("Copied"),
+      () => announce("Couldn’t copy"),
+    );
+  };
+
+  return (
+    <>
+      <div className="tf-text-bar">
+        {isMd ? (
+          <Segmented
+            label="Markdown view"
+            value={mdMode}
+            onChange={setMdMode}
+            options={[
+              { value: "source", label: "Source" },
+              { value: "rendered", label: "Rendered" },
+            ]}
+          />
+        ) : <span />}
+        <span className="tf-text-actions">
+          {!isMd || mdMode === "source" ? (
+            <button type="button" className="text-btn tf-text-btn" aria-pressed={wrap} onClick={() => setWrap((w) => !w)}>
+              Wrap
+            </button>
+          ) : null}
+          <button type="button" className="text-btn tf-text-btn" onClick={copy}>
+            Copy
+          </button>
+          {downloadUrl ? (
+            <a className="text-btn tf-text-btn" href={downloadUrl} download={basename(path)}>
+              Download
+            </a>
+          ) : null}
+        </span>
+      </div>
+      {isMd && mdMode === "rendered" ? (
+        <div className="tf-md-wrap">
+          <SafeMarkdownView source={text} />
+        </div>
+      ) : (
+        <>
+          <pre
+            className={wrap ? "doc-body tf-code" : "doc-body tf-code tf-code-nowrap"}
+            data-preview="text"
+            tabIndex={0}
+            aria-label={`${label}, text`}
+          >
+            {(cut ? lines.slice(0, PREVIEW_LINES) : lines).map((line, index) => (
+              <span key={index} className="doc-line">
+                <span className="doc-num" aria-hidden="true">
+                  {index + 1}
+                </span>
+                <span>{line || " "}</span>
+              </span>
+            ))}
+          </pre>
+          {cut ? (
+            <p className="tf-note">
+              Showing the first {PREVIEW_LINES.toLocaleString("en-US")} of {lines.length.toLocaleString("en-US")} lines.
+            </p>
+          ) : null}
+        </>
+      )}
+    </>
   );
 }

@@ -54,52 +54,58 @@ type KnownProject = { id: string; name: string; files: KnownFile[] };
 /**
  * Files attached in a thread's loaded messages, replies included, grouped by
  * file, newest share first. Demo builds use this; live builds ask the server,
- * which also sees messages that aren't loaded.
+ * which also sees messages that aren't loaded and silent workspace uploads.
  */
 export function threadFilesFrom(threadId: string, as: string, messages: MessageView[], projects: KnownProject[]): ThreadFilesResponse {
   const ordered = messages
-    .filter((message) => message.attachment)
+    .filter((message) => (message.attachments && message.attachments.length > 0) || Boolean(message.attachment))
     .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id));
   const files = new Map<string, ThreadFile>();
   for (const message of ordered) {
-    const attachment = message.attachment;
-    if (!attachment) continue;
-    const project = projects.find((item) => item.id === attachment.project_id);
-    const file = project?.files.find((item) => item.id === attachment.file_id);
-    const shared = file?.versions?.find((version) => version.id === attachment.version_id);
-    const number = attachment.version_number ?? shared?.version_number ?? null;
-    const share = {
-      message_id: message.id,
-      parent_id: message.parent_id ?? null,
-      version_id: attachment.version_id,
-      version_number: number,
-      version_label: number === null ? null : versionLabel(number),
-      shared_by: message.author,
-      version_author: project && file ? (shared?.author ?? null) : null,
-      shared_at: message.created_at,
-      message_line: messageLine(message.body),
-    };
-    const known = files.get(attachment.file_id);
-    if (known) {
-      known.shares.push(share);
-      known.share_count += 1;
-      continue;
+    const list = message.attachments && message.attachments.length > 0
+      ? message.attachments
+      : message.attachment
+        ? [message.attachment]
+        : [];
+    for (const attachment of list) {
+      const project = projects.find((item) => item.id === attachment.project_id);
+      const file = project?.files.find((item) => item.id === attachment.file_id);
+      const shared = file?.versions?.find((version) => version.id === attachment.version_id);
+      const number = attachment.version_number ?? shared?.version_number ?? null;
+      const share = {
+        message_id: message.id,
+        parent_id: message.parent_id ?? null,
+        version_id: attachment.version_id,
+        version_number: number,
+        version_label: number === null ? null : versionLabel(number),
+        shared_by: message.author,
+        version_author: project && file ? (shared?.author ?? null) : null,
+        shared_at: message.created_at,
+        message_line: messageLine(message.body),
+      };
+      const known = files.get(attachment.file_id);
+      if (known) {
+        known.shares.push(share);
+        known.share_count += 1;
+        continue;
+      }
+      files.set(attachment.file_id, {
+        project_id: attachment.project_id,
+        project_name: project && file ? project.name : null,
+        file_id: attachment.file_id,
+        path: file?.path ?? attachment.path,
+        available: Boolean(project && file),
+        head_version_id: file?.head_version_id ?? null,
+        head_version_number: file?.version_number ?? null,
+        head_version_label: file ? versionLabel(file.version_number) : null,
+        size: file?.size ?? null,
+        share_count: 1,
+        last_shared_at: message.created_at,
+        kind: file ? demoKind(shared) : null,
+        shares: [share],
+        source: "shared",
+      });
     }
-    files.set(attachment.file_id, {
-      project_id: attachment.project_id,
-      project_name: project && file ? project.name : null,
-      file_id: attachment.file_id,
-      path: file?.path ?? attachment.path,
-      available: Boolean(project && file),
-      head_version_id: file?.head_version_id ?? null,
-      head_version_number: file?.version_number ?? null,
-      head_version_label: file ? versionLabel(file.version_number) : null,
-      size: file?.size ?? null,
-      share_count: 1,
-      last_shared_at: message.created_at,
-      kind: file ? demoKind(shared) : null,
-      shares: [share],
-    });
   }
   return { thread_id: threadId, as, files: [...files.values()] };
 }
@@ -116,15 +122,16 @@ export function shareCount(count: number): string {
 }
 
 /**
- * A Files row's line 2: the newest shared version's label, then who wrote it,
- * or "Unavailable" when the bot can no longer read the file ("v1 Unavailable";
- * just "Unavailable" once that version is removed). `spoken` is line 2 for
- * the row's accessible label.
+ * A Files row's line 2: the newest shared version's label (or head version for
+ * workspace-only files), then who wrote it, or "Unavailable" when the bot can
+ * no longer read the file.
  */
 export function rowDetail(file: ThreadFile): { version: string | null; author: PublicBot | null; unavailable: boolean; spoken: string | null } {
   const latest = file.shares[0];
-  const version = latest ? (latest.version_label ?? (latest.version_number !== null ? versionLabel(latest.version_number) : null)) : null;
-  const author = file.available ? (latest?.version_author ?? null) : null;
+  const version = latest
+    ? (latest.version_label ?? (latest.version_number !== null ? versionLabel(latest.version_number) : null))
+    : (file.head_version_label ?? (file.head_version_number !== null ? versionLabel(file.head_version_number) : null));
+  const author = file.available ? (latest?.version_author ?? file.uploaded_by ?? null) : null;
   if (!file.available) return { version, author: null, unavailable: true, spoken: version ? `${version} unavailable` : "unavailable" };
   const spoken = version && author ? `${version} by ${author.name}` : (version ?? author?.name ?? null);
   return { version, author, unavailable: false, spoken };

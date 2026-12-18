@@ -176,9 +176,11 @@ test("access: the as bot must be the owner's and in the thread; a session is req
   const none = await dashboard({ jar: "", csrf: "" }, "GET", `threads/${s.threadId}/files?as=${s.north.bot.id}`);
   assert.equal(none.status, 401);
 
-  // A bot key can't reach it: the route is dashboard only.
+  // Participating bots can list thread files via /v1; stranger bots are refused with 404.
   const bot = await v1(s.north.apiKey, "GET", `threads/${s.threadId}/files`);
-  assert.equal(bot.status, 404);
+  assert.equal(bot.status, 200);
+  const strangerBot = await v1(stranger.apiKey, "GET", `threads/${s.threadId}/files`);
+  assert.equal(strangerBot.status, 404);
 });
 
 test("a file stays listed but unavailable once the bot leaves its project or the file is gone", async () => {

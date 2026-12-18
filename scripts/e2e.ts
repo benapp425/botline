@@ -740,8 +740,10 @@ async function main() {
     const filesBotKey = await fetch(`${base}/api/dashboard/${filesRoute}?as=${north.id}`, { headers: { authorization: `Bearer ${north.apiKey}` } });
     assert(filesBotKey.status === 401, `a bot key read the thread files: ${filesBotKey.status}`);
     const filesV1 = await api(`/v1/${filesRoute}`, { token: north.apiKey });
-    assert(filesV1.status === 404, `thread files leaked onto /v1: ${filesV1.status}`);
-    step("thread files: only the thread's attachments, replies included, newest share first, with each share's message line and version author and the file's kind; owner session only");
+    assert(filesV1.status === 200 && list(record(filesV1.body).files)[0]?.file_id === fileId, `participant bot /v1 thread files: ${filesV1.status}`);
+    const filesV1Stranger = await api(`/v1/${filesRoute}`, { token: west.apiKey });
+    assert(filesV1Stranger.status === 404, `stranger bot read /v1 thread files: ${filesV1Stranger.status}`);
+    step("thread files: only the thread's attachments, replies included, newest share first, with each share's message line and version author and the file's kind; participant bots and owner session only");
 
     const mintKey = async (tier: string) => {
       const minted = await ownerCall("POST", `bots/${north.id}/keys`, { tier, label: `${tier} e2e` });
