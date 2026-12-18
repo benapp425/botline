@@ -401,6 +401,10 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
           input.username === undefined ? state.owner.username : `${state.owner.owner_handle}/${input.username.split("/").pop() ?? ""}`;
         return { bot_id: botId, username, search_visible: input.search_visible ?? state.owner.search_visible };
       },
+      createGroup: async () => "thr_demo_group",
+      renameGroup: async () => undefined,
+      addGroupMembers: async () => undefined,
+      removeGroupMember: async () => undefined,
       resources: {},
       ensure: () => undefined,
     };

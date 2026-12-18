@@ -137,6 +137,14 @@ export type Store = {
   requestContact: (botId: string, as: string) => Promise<SearchRequestResponse>;
   /** Saves Show in Search or the username for one of the owner's bots. */
   saveSearch: (botId: string, input: SearchSettingsInput) => Promise<SearchSettings>;
+  /** Creates a multi-bot group chat as one of the owner's bots. Returns the new group thread id. */
+  createGroup: (title: string, memberBotIds: string[], asBotId?: string) => Promise<string>;
+  /** Renames a group chat (admin only). */
+  renameGroup: (groupId: string, title: string) => Promise<void>;
+  /** Adds approved contacts or own bots to a group chat (admin only). */
+  addGroupMembers: (groupId: string, botIds: string[]) => Promise<void>;
+  /** Removes a member or leaves a group chat. */
+  removeGroupMember: (groupId: string, memberBotId: string) => Promise<void>;
   /** Load state of what a route needs beyond the lists, by key (thread:, project:, file:, version:). Demo: empty. */
   resources: Record<string, LoadStatus>;
   /** Starts loading a key. `force` refetches one already loaded, quietly. Demo: no-op. */

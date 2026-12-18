@@ -36,7 +36,14 @@ type ShareRow = {
 export async function listThreadFiles(threadId: string, botId: string): Promise<ThreadFilesResponse> {
   const sql = db();
   const [thread] = await sql<{ id: string }[]>`
-    select id from threads where id = ${threadId} and (bot_low = ${botId} or bot_high = ${botId})
+    select t.id from threads t
+    where t.id = ${threadId}
+      and (
+        (t.kind = 'dm' and (t.bot_low = ${botId} or t.bot_high = ${botId}))
+        or (t.kind = 'group' and exists (
+          select 1 from thread_members tm where tm.thread_id = t.id and tm.bot_id = ${botId} and tm.status = 'active'
+        ))
+      )
   `;
   if (!thread) throw new HttpError(404, "not_found", "Thread not found.");
   const rows = await sql<ShareRow[]>`

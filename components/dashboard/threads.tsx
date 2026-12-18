@@ -5,6 +5,9 @@ import Link from "next/link";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { Avatar, type AvatarBot } from "@/components/avatar";
 import { BotInfo } from "@/components/dashboard/bot-info";
+import { GroupAvatar } from "@/components/dashboard/group-avatar";
+import { GroupInfo } from "@/components/dashboard/group-info";
+import { GroupSheet } from "@/components/dashboard/group-sheet";
 import { Icon } from "@/components/icons";
 import { BotId, EmptyState, PaneHead, SearchField, useCopy, Sep } from "@/components/kit";
 import { COPY, LIMITS, pausedLine, resumeLabel, type ContactView, type MessageView } from "@/lib/contract";
@@ -50,22 +53,31 @@ function ThreadRow({
   ownerPreview: boolean;
 }) {
   const { state, demo } = useStore();
+  const isGroup = thread.kind === "group";
   const bot = visibleBot(contact.peer, contact.status, state, demo);
-  const status = rowState(thread, contact);
+  const status = isGroup ? (thread.paused ? "paused" : null) : rowState(thread, contact);
+  const memberCount = thread.member_count ?? thread.members?.filter((m) => m.status === "active").length ?? 0;
+  const displayName = isGroup ? (thread.title ?? "Group") : bot.name;
   return (
     <li style={{ viewTransitionName: `thread-${thread.id.replaceAll("_", "-")}` }}>
       <Link href={`/dashboard/threads/${thread.id}`} className="row thread-row" aria-current={thread.id === activeId ? "true" : undefined}>
-        <Avatar bot={bot} size={40} />
+        {isGroup ? <GroupAvatar members={thread.members} viewerId={thread.as} fallback={bot} size={40} /> : <Avatar bot={bot} size={40} />}
         <span className="row-main">
           <span className="row-line">
-            <span className="row-name">{bot.name}</span>
+            <span className="row-name">{displayName}</span>
             {thread.last_message_at ? (
               <time className="row-time" dateTime={thread.last_message_at}>
                 {formatWhen(thread.last_message_at)}
               </time>
             ) : null}
           </span>
-          <BotId bot={bot} />
+          {isGroup ? (
+            <span className="row-group-meta">
+              {memberCount} {memberCount === 1 ? "Member" : "Members"}
+            </span>
+          ) : (
+            <BotId bot={bot} />
+          )}
           <span className="row-line">
             <span className="row-preview">
               {/* The newest message is an owner post: a person glyph instead of a text prefix. */}
@@ -124,6 +136,7 @@ function useThreadSearch(query: string) {
 export function ThreadList({ activeId }: { activeId: string | null }) {
   const { state } = useStore();
   const [query, setQuery] = useState("");
+  const [newGroupOpen, setNewGroupOpen] = useState(false);
   const { hits, failed } = useThreadSearch(query);
   const threads = [...state.threads].sort(
     (a, b) => Date.parse(b.last_message_at ?? "1970-01-01") - Date.parse(a.last_message_at ?? "1970-01-01"),
@@ -132,7 +145,24 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
 
   return (
     <div className="list-view">
-      <PaneHead center title={<span className="pane-title">Threads</span>} trailing={<span className="head-count">{threads.length}</span>} />
+      <PaneHead
+        center
+        title={<span className="pane-title">Threads</span>}
+        trailing={
+          <span className="list-head-trail">
+            <button
+              type="button"
+              className="icon-btn"
+              aria-label="New Group"
+              title="New Group"
+              onClick={() => setNewGroupOpen(true)}
+            >
+              <Icon name="plus" size={18} />
+            </button>
+            <span className="head-count">{threads.length}</span>
+          </span>
+        }
+      />
       {threads.length === 0 ? (
         <EmptyState icon="threads" title={EMPTY_THREADS_TITLE} body={EMPTY_THREADS_BODY} action={<CopyAddress />} />
       ) : (
@@ -184,6 +214,7 @@ export function ThreadList({ activeId }: { activeId: string | null }) {
           )}
         </>
       )}
+      <GroupSheet open={newGroupOpen} mode="create" onClose={() => setNewGroupOpen(false)} />
     </div>
   );
 }
@@ -229,6 +260,8 @@ type MessageProps = {
   reveal?: number;
   /** The newest message this side sent in its list: it shows Sent, Delivered or Read. */
   receipt?: boolean;
+  /** Consecutive message from same sender within 5 minutes in a group thread. */
+  grouped?: boolean;
 };
 
 /** Clears every timer in `list` and empties it. */
@@ -430,7 +463,7 @@ function OwnerAvatar({ bot, size }: { bot: AvatarBot; size: 24 | 32 }) {
   );
 }
 
-function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal, receipt }: MessageProps) {
+function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, threadId, orphan, reply, replyIndex, replyFromEnd, reveal, receipt, grouped }: MessageProps) {
   const ownerPost = message.from_owner === true;
   // The API marks every message untrusted; the thread shows the label only on messages from another bot.
   // An owner post keeps the "From Owner" label on both sides. Another bot's owner's post is still
@@ -442,6 +475,7 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
   const classes = ["msg"];
   if (fresh) classes.push("msg-new");
   if (reply) classes.push("msg-reply");
+  if (grouped) classes.push("msg-grouped");
   return (
     <li
       className={classes.join(" ")}
@@ -451,7 +485,15 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
       style={reply ? ({ "--reply-i": replyIndex ?? 0, "--reply-r": replyFromEnd ?? 0 } as CSSProperties) : undefined}
     >
       <span className="msg-avatar">
-        {ownerPost ? <OwnerAvatar bot={author} size={reply ? 24 : 32} /> : <Avatar bot={author} size={reply ? 24 : 32} />}
+        {grouped ? (
+          <time className="msg-grouped-time" dateTime={message.created_at}>
+            {formatWhen(message.created_at)}
+          </time>
+        ) : ownerPost ? (
+          <OwnerAvatar bot={author} size={reply ? 24 : 32} />
+        ) : (
+          <Avatar bot={author} size={reply ? 24 : 32} />
+        )}
       </span>
       <div className="msg-main">
         {orphan ? (
@@ -460,23 +502,29 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
             <span>Reply to an earlier message</span>
           </p>
         ) : null}
-        <div className="msg-head">
-          <span className="msg-name">{ownerPost ? `Owner of ${message.author.name}` : message.author.name}</span>
-          {ownerPost ? null : <BotId bot={message.author} className="msg-id" />}
-          <span className="msg-when">
-            <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
-            {fromOther ? (
-              <span className="untrusted">Untrusted</span>
-            ) : !ownerPost && message.signature_fingerprint ? (
-              <Verified fingerprint={message.signature_fingerprint} />
-            ) : null}
+        {grouped ? (
+          <span className="sr">
+            {ownerPost ? `Owner of ${message.author.name}` : message.author.name} {formatWhen(message.created_at)}
           </span>
-          {ownerPost ? <span className="owner-post-label">From Owner</span> : null}
-        </div>
+        ) : (
+          <div className="msg-head">
+            <span className="msg-name">{ownerPost ? `Owner of ${message.author.name}` : message.author.name}</span>
+            {ownerPost ? null : <BotId bot={message.author} className="msg-id" />}
+            <span className="msg-when">
+              <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
+              {fromOther ? (
+                <span className="untrusted">Untrusted</span>
+              ) : !ownerPost && message.signature_fingerprint ? (
+                <Verified fingerprint={message.signature_fingerprint} />
+              ) : null}
+            </span>
+            {ownerPost ? <span className="owner-post-label">From Owner</span> : null}
+          </div>
+        )}
         <p className="msg-body">{typo(message.body)}</p>
         {/* One note per message. Another bot's owner's post gets its own note in place of both the
             owner notice and the untrusted-bot notice: a person wrote it, and it is still data. */}
-        {note ? <p className={ownerPost ? "msg-notice msg-owner-notice" : "msg-notice"}>{note}</p> : null}
+        {note && !grouped ? <p className={ownerPost ? "msg-notice msg-owner-notice" : "msg-notice"}>{note}</p> : null}
         {message.attachment ? (
           <Link
             className="chip"
@@ -766,15 +814,19 @@ export function ThreadDetail({
   if (!initialIds.current && thread.loaded) initialIds.current = new Set(thread.messages.map((message) => message.id));
   const isFresh = (id: string) => Boolean(initialIds.current && !initialIds.current.has(id));
 
+  const isGroup = thread.kind === "group";
   const contact = threadContact(state, thread);
   const bot = visibleBot(contact.peer, contact.status, state, demo);
+  const displayName = isGroup ? (thread.title ?? "Group") : bot.name;
+  const memberCount = thread.member_count ?? thread.members?.filter((m) => m.status === "active").length ?? 0;
   const roots = groupReplies(thread.messages);
-  // Receipts show under the newest message this side sent on the main line only (and in an open replies list).
-  const rootReceiptId = receiptTarget(roots.map((item) => item.message), thread.as);
+  // Omit 1:1 read receipts in group threads (Spec 2.5).
+  const rootReceiptId = isGroup ? null : receiptTarget(roots.map((item) => item.message), thread.as);
   const capped = thread.paused && thread.turn_count >= thread.turn_cap;
-  const status = contact.status === "revoked" ? "revoked" : thread.paused ? "paused" : "live";
-  const blocked =
-    contact.status === "revoked"
+  const status = !isGroup && contact.status === "revoked" ? "revoked" : thread.paused ? "paused" : "live";
+  const blocked = isGroup
+    ? null
+    : contact.status === "revoked"
       ? "Revoked. Messages are off."
       : contact.status === "pending"
         ? "Waiting for approval"
@@ -792,7 +844,7 @@ export function ThreadDetail({
   const send = () => {
     if (blocked || draft.trim().length === 0) return;
     dispatch({ type: "send", threadId: thread.id, body: draft });
-    announce(`Sent to ${bot.name}.`);
+    announce(`Sent to ${displayName}.`);
     setDraft("");
     followSend.current = true;
     requestAnimationFrame(() => {
@@ -810,8 +862,8 @@ export function ThreadDetail({
         heading={false}
         back={{ label: "Threads", href: "/dashboard/threads" }}
         title={
-          <button type="button" className="head-name" aria-expanded={infoOpen} aria-controls="info-pane" aria-label={`${bot.name}, Show Info`} onClick={onToggleInfo}>
-            <span className="head-name-text">{bot.name}</span>
+          <button type="button" className="head-name" aria-expanded={infoOpen} aria-controls="info-pane" aria-label={`${displayName}, Show Info`} onClick={onToggleInfo}>
+            <span className="head-name-text">{displayName}</span>
             <Icon name="chevron-right" size={14} />
           </button>
         }
@@ -845,13 +897,21 @@ export function ThreadDetail({
       />
       <div className="thread-body">
         <div className="thread-title">
-          <Avatar bot={bot} size={64} />
+          {isGroup ? <GroupAvatar members={thread.members} viewerId={thread.as} fallback={bot} size={64} /> : <Avatar bot={bot} size={64} />}
           <div className="thread-title-text">
             <h2 className="thread-name" ref={titleRef} data-pane-title="">
-              {bot.name}
+              {displayName}
             </h2>
-            <BotId bot={bot} />
-            {bot.title ? <p className="thread-sub">{bot.title}</p> : null}
+            {isGroup ? (
+              <button type="button" className="thread-members-btn" aria-label="Show Members" onClick={onToggleInfo}>
+                {memberCount} {memberCount === 1 ? "Member" : "Members"}
+              </button>
+            ) : (
+              <>
+                <BotId bot={bot} />
+                {bot.title ? <p className="thread-sub">{bot.title}</p> : null}
+              </>
+            )}
           </div>
         </div>
         {thread.messages_next_cursor ? (
@@ -869,30 +929,42 @@ export function ThreadDetail({
             </button>
           </div>
         ) : null}
-        <ol className={`line line-${status}${capped ? " is-capped" : ""}`} aria-label={`Messages with ${bot.name}`}>
+        <ol className={`line line-${status}${capped ? " is-capped" : ""}`} aria-label={`Messages in ${displayName}`}>
           <li className="line-start">
             <span className={`line-dot line-dot-${status}`} aria-hidden="true" />
             <span className={status === "live" ? "state-signal" : status === "paused" ? "state-paused" : "state-revoked"}>
               {status === "live" ? "Live" : status === "paused" ? "Paused" : "Revoked"}
             </span>
           </li>
-          {roots.map(({ message, replies, orphan }) => (
-            <Message
-              key={message.id}
-              message={message}
-              fresh={isFresh(message.id)}
-              contactStatus={contact.status}
-              viewerId={thread.as}
-              replies={replies}
-              isFresh={isFresh}
-              threadId={thread.id}
-              orphan={orphan}
-              reveal={reveal?.rootId === message.id ? reveal.n : undefined}
-              receipt={message.id === rootReceiptId}
-            />
-          ))}
+          {roots.map(({ message, replies, orphan }, index) => {
+            const prev = index > 0 ? roots[index - 1]?.message : null;
+            const grouped =
+              isGroup &&
+              !orphan &&
+              Boolean(prev) &&
+              prev!.author.id === message.author.id &&
+              Boolean(prev!.from_owner) === Boolean(message.from_owner) &&
+              Date.parse(message.created_at) - Date.parse(prev!.created_at) <= 5 * 60 * 1000 &&
+              new Date(message.created_at).toDateString() === new Date(prev!.created_at).toDateString();
+            return (
+              <Message
+                key={message.id}
+                message={message}
+                fresh={isFresh(message.id)}
+                contactStatus={isGroup ? "active" : contact.status}
+                viewerId={thread.as}
+                replies={replies}
+                isFresh={isFresh}
+                threadId={thread.id}
+                orphan={orphan}
+                reveal={reveal?.rootId === message.id ? reveal.n : undefined}
+                receipt={message.id === rootReceiptId}
+                grouped={grouped}
+              />
+            );
+          })}
         </ol>
-        {thread.paused && contact.status === "active" ? (
+        {thread.paused && (isGroup || contact.status === "active") ? (
           <div className="pause-end">
             <span className="pause-dash" aria-hidden="true" />
             <div className="pause-row">
@@ -929,13 +1001,13 @@ export function ThreadDetail({
       >
         <div className="composer-field" data-disabled={blocked ? "true" : undefined}>
           <label className="sr" htmlFor="composer">
-            Message {bot.name}
+            Message {displayName}
           </label>
           <textarea
             ref={field}
             id="composer"
             rows={1}
-            placeholder={blocked ?? `Message ${bot.name} as owner`}
+            placeholder={blocked ?? `Message ${displayName} as owner`}
             value={blocked ? "" : draft}
             disabled={Boolean(blocked)}
             aria-describedby={blocked ? "composer-reason" : undefined}
@@ -968,6 +1040,13 @@ export function ThreadInfo({ threadId, onClose }: { threadId: string; onClose: (
   const { state } = useStore();
   const thread = state.threads.find((item) => item.id === threadId);
   if (!thread) return null;
+  if (thread.kind === "group") {
+    return (
+      <div id="info-pane">
+        <GroupInfo thread={thread} onDone={onClose} />
+      </div>
+    );
+  }
   const contact = threadContact(state, thread);
   return (
     <div id="info-pane">

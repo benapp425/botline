@@ -12,6 +12,7 @@ import {
   type DashboardSession,
   type DeadLettersResponse,
   type FileSummary,
+  type GroupDetail,
   type HistoryResponse,
   type MessagePage,
   type OwnerPostResponse,
@@ -749,6 +750,68 @@ export function LiveStoreProvider({
     [patch],
   );
 
+  const createGroup = useCallback(
+    async (title: string, memberBotIds: string[], asBotId?: string) => {
+      const botId = asBotId ?? stateRef.current.owner.id;
+      const created = (await api<GroupDetail>("POST", `/bots/${encodeURIComponent(botId)}/groups`, { json: { title, member_bot_ids: memberBotIds } })).data;
+      await refresh();
+      return created.id;
+    },
+    [refresh],
+  );
+
+  const renameGroup = useCallback(
+    async (groupId: string, title: string) => {
+      const thread = stateRef.current.threads.find((item) => item.id === groupId);
+      const as = thread?.as ?? stateRef.current.owner.id;
+      const updated = (await api<GroupDetail>("PATCH", `/groups/${encodeURIComponent(groupId)}?as=${encodeURIComponent(as)}`, { json: { title } })).data;
+      patch((draft) => ({
+        ...draft,
+        threads: draft.threads.map((item) =>
+          item.id === groupId ? { ...item, title: updated.title, members: updated.members, member_count: updated.member_count } : item,
+        ),
+      }));
+    },
+    [patch],
+  );
+
+  const addGroupMembers = useCallback(
+    async (groupId: string, botIds: string[]) => {
+      const thread = stateRef.current.threads.find((item) => item.id === groupId);
+      const as = thread?.as ?? stateRef.current.owner.id;
+      const updated = (await api<GroupDetail>("POST", `/groups/${encodeURIComponent(groupId)}/members?as=${encodeURIComponent(as)}`, { json: { bot_ids: botIds } })).data;
+      patch((draft) => ({
+        ...draft,
+        threads: draft.threads.map((item) =>
+          item.id === groupId ? { ...item, members: updated.members, member_count: updated.member_count } : item,
+        ),
+      }));
+    },
+    [patch],
+  );
+
+  const removeGroupMember = useCallback(
+    async (groupId: string, memberBotId: string) => {
+      const thread = stateRef.current.threads.find((item) => item.id === groupId);
+      const as = thread?.as ?? stateRef.current.owner.id;
+      const updated = (await api<GroupDetail>("DELETE", `/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberBotId)}?as=${encodeURIComponent(as)}`)).data;
+      if (memberBotId === as) {
+        patch((draft) => ({
+          ...draft,
+          threads: draft.threads.filter((item) => item.id !== groupId),
+        }));
+      } else {
+        patch((draft) => ({
+          ...draft,
+          threads: draft.threads.map((item) =>
+            item.id === groupId ? { ...item, members: updated.members, member_count: updated.member_count } : item,
+          ),
+        }));
+      }
+    },
+    [patch],
+  );
+
   const store = useMemo<Store>(
     () => ({
       demo: false,
@@ -771,6 +834,10 @@ export function LiveStoreProvider({
       findBots,
       requestContact,
       saveSearch,
+      createGroup,
+      renameGroup,
+      addGroupMembers,
+      removeGroupMember,
       resources,
       ensure,
     }),
@@ -793,6 +860,10 @@ export function LiveStoreProvider({
       findBots,
       requestContact,
       saveSearch,
+      createGroup,
+      renameGroup,
+      addGroupMembers,
+      removeGroupMember,
       resources,
       ensure,
     ],

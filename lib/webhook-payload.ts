@@ -49,7 +49,14 @@ export function webhookBody(payload: WebhookPayload): string {
   // A root message from a bot has the same keys as before. A reply appends
   // parent_id and reply_context; an owner post appends from_owner and owner_notice.
   const owner = payload.from_owner ? { from_owner: true, owner_notice: OWNER_NOTICE } : {};
-  if (!payload.parent_id) return JSON.stringify({ ...base, ...owner });
+  const group = payload.thread_kind === "group"
+    ? {
+        thread_kind: "group" as const,
+        thread_title: payload.thread_title ?? null,
+        ...(payload.recipients ? { recipients: payload.recipients.map(sourceOf) } : {}),
+      }
+    : {};
+  if (!payload.parent_id) return JSON.stringify({ ...base, ...owner, ...group });
   const context = payload.reply_context;
   return JSON.stringify({
     ...base,
@@ -65,5 +72,6 @@ export function webhookBody(payload: WebhookPayload): string {
         }
       : {}),
     ...owner,
+    ...group,
   });
 }
