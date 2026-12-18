@@ -1,6 +1,7 @@
+import { addGroupMembers, createGroup, getGroup, groupBotForOwner, removeGroupMember, updateGroup } from "./groups";
 import { ACCENTS, COPY, LIMITS, NEXT_CURSOR_HEADER, THEMES, type AccentId, type DashboardSession, type Theme } from "../contract";
 import { HttpError } from "../http-error";
-import { optString, reqString } from "../validate";
+import { optString, optStringArray, reqString } from "../validate";
 import {
   assertOwnerBot,
   avatarBytes,
@@ -226,6 +227,35 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
         ),
       );
     }
+    if (path[0] === "bots" && path[2] === "groups" && path.length === 3 && method === "POST") {
+      const bot = await assertOwnerBot(owner.id, path[1] ?? "");
+      const body = await readJson(req);
+      const memberBotIds = optStringArray(body.member_bot_ids, "member_bot_ids") ?? [];
+      return json(await createGroup(bot.id, { title: reqString(body.title, "Title"), memberBotIds }), 201);
+    }
+    if (path[0] === "groups" && path.length === 2 && method === "GET") {
+      const botId = await groupBotForOwner(owner.id, path[1] ?? "", params.get("as"));
+      return json(await getGroup(path[1] ?? "", botId));
+    }
+    if (path[0] === "groups" && path.length === 2 && method === "PATCH") {
+      const botId = await groupBotForOwner(owner.id, path[1] ?? "", params.get("as"));
+      const body = await readJson(req);
+      const muted = body.muted === undefined ? undefined : Boolean(body.muted);
+      const paused = body.paused === undefined ? undefined : Boolean(body.paused);
+      return json(await updateGroup(path[1] ?? "", botId, { title: optString(body.title), muted, paused }));
+    }
+    if (path[0] === "groups" && path[2] === "members" && path.length === 3 && method === "POST") {
+      const botId = await groupBotForOwner(owner.id, path[1] ?? "", params.get("as"));
+      const body = await readJson(req);
+      const single = optString(body.bot_id);
+      const many = optStringArray(body.bot_ids, "bot_ids");
+      const ids = many ?? (single ? [single] : []);
+      return json(await addGroupMembers(path[1] ?? "", botId, ids));
+    }
+    if (path[0] === "groups" && path[2] === "members" && path.length === 4 && method === "DELETE") {
+      const botId = await groupBotForOwner(owner.id, path[1] ?? "", params.get("as"));
+      return json(await removeGroupMember(path[1] ?? "", botId, path[3] ?? ""));
+    }
     if (path[0] === "bots" && path[2] === "threads" && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");
       const { threads, next_cursor } = await listThreads(path[1] ?? "", {
@@ -411,8 +441,12 @@ async function home(owner: OwnerRow) {
       b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
       b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, b.read_receipts,
       b.username as bot_username, b.search_visible,
-      (select count(*)::int from threads t join contacts c on c.id = t.contact_id
-        where c.receiving_bot_id = b.id or c.requesting_bot_id = b.id) as thread_count,
+      (
+        (select count(*)::int from threads t join contacts c on c.id = t.contact_id
+          where t.kind = 'dm' and (c.receiving_bot_id = b.id or c.requesting_bot_id = b.id))
+        + (select count(*)::int from thread_members tm join threads t on t.id = tm.thread_id
+          where t.kind = 'group' and tm.bot_id = b.id and tm.status = 'active')
+      ) as thread_count,
       (select count(*)::int from contacts c where c.receiving_bot_id = b.id and c.status = 'pending') as request_count,
       (select count(*)::int from project_members pm where pm.bot_id = b.id) as project_count
     from bots b join owners o on o.id = b.owner_id

@@ -141,3 +141,19 @@ export function previewLine(body: string): string {
   if (line.length <= 80) return line;
   return `${line.slice(0, 79)}…`;
 }
+
+export function validateGroupTitle(raw: string): string {
+  const title = raw.trim();
+  if (!title || title.length > LIMITS.groupTitle || /[\u0000-\u001f]/.test(title)) {
+    throw new HttpError(400, "validation", `Group title must be 1–${LIMITS.groupTitle} characters.`);
+  }
+  return title;
+}
+
+export function optStringArray(value: unknown, label: string): string[] | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
+    throw new HttpError(400, "validation", `${label} must be an array of strings.`);
+  }
+  return value.map((item) => item.trim()).filter(Boolean);
+}

@@ -11,6 +11,7 @@ import { depthOf, isRoot, mobilePane, parseDash, sectionOf, SETTINGS_SECTIONS, t
 import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
 import { statusDotClass } from "@/components/dashboard/status-dot";
 import { FileViewer, type ViewerEntry } from "@/components/dashboard/file-viewer";
+import { GroupAvatar } from "@/components/dashboard/group-avatar";
 import { ThreadFiles, type FileTarget, type Jump } from "@/components/dashboard/thread-files";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { UsernameSearchProvider } from "@/components/dashboard/username-search";
@@ -96,10 +97,14 @@ function Sidebar({ section, activeThread }: { section: Section; activeThread: st
               href={`/dashboard/threads/${thread.id}`}
               className="side-item side-bot"
               aria-current={thread.id === activeThread ? "true" : undefined}
-              title={`${thread.peer.name} ${thread.peer.owner_handle}`}
+              title={thread.kind === "group" ? (thread.title ?? "Group") : `${thread.peer.name} ${thread.peer.owner_handle}`}
             >
-              <Avatar bot={thread.peer} size={24} />
-              <span className="side-text">{thread.peer.name}</span>
+              {thread.kind === "group" ? (
+                <GroupAvatar members={thread.members} viewerId={thread.as} fallback={thread.peer} size={24} />
+              ) : (
+                <Avatar bot={thread.peer} size={24} />
+              )}
+              <span className="side-text">{thread.kind === "group" ? (thread.title ?? "Group") : thread.peer.name}</span>
               {thread.paused ? <span className="side-state state-paused">Paused</span> : null}
             </Link>
           ))}

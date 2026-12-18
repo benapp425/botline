@@ -79,6 +79,9 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
   from_owner?: boolean;
   parent_id?: string;
   reply_context?: WebhookPayload["reply_context"];
+  thread_kind?: "group";
+  thread_title?: string | null;
+  recipients?: WebhookPayload["recipients"];
 }): string {
   return webhookBody({
     id: message.id,
@@ -98,6 +101,7 @@ export function buildPayload(sender: Pick<BotRow, "id" | "owner_handle" | "name"
     ...(message.attachments && message.attachments.length > 0 ? { attachments: message.attachments } : {}),
     ...(message.from_owner ? { from_owner: true as const } : {}),
     ...(message.parent_id ? { parent_id: message.parent_id, reply_context: message.reply_context } : {}),
+    ...(message.thread_kind === "group" ? { thread_kind: "group" as const, thread_title: message.thread_title ?? null, ...(message.recipients ? { recipients: message.recipients } : {}) } : {}),
   });
 }
 
@@ -175,6 +179,19 @@ async function contactActive(a: string, b: string): Promise<boolean> {
     limit 1
   `;
   return Boolean(row);
+}
+
+/** Whether a thread is a group thread, and if so whether targetBotId is an active member (and muted state). */
+async function groupMemberDeliveryState(threadId: string, targetBotId: string): Promise<{ isGroup: boolean; active: boolean; muted: boolean }> {
+  const [row] = await db()<{ kind: string; status: string | null; muted: boolean | null }[]> `
+    select t.kind, tm.status, tm.muted
+    from threads t
+    left join thread_members tm on tm.thread_id = t.id and tm.bot_id = ${targetBotId}
+    where t.id = ${threadId}
+    limit 1
+  `;
+  if (!row || row.kind !== "group") return { isGroup: false, active: false, muted: false };
+  return { isGroup: true, active: row.status === "active", muted: row.muted === true };
 }
 
 /** Whether the contact behind a thread is active. */
@@ -294,16 +311,23 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
   };
   const payload = await payloadFor(row);
   if (!payload || !row.author_bot_id) return stop(DELIVERY_ERRORS.payload);
-  // The copy of an owner post sent to the owner's own bot has the same bot as
-  // author and target, so its contact is checked through the thread.
+  const groupState = row.thread_id ? await groupMemberDeliveryState(row.thread_id, row.target_bot_id) : { isGroup: false, active: false, muted: false };
   const ownCopy = row.from_owner === true && row.target_bot_id === row.author_bot_id;
-  const active = ownCopy
-    ? Boolean(row.thread_id) && (await threadContactActive(row.thread_id ?? ""))
-    : await contactActive(row.author_bot_id, row.target_bot_id);
-  if (!active) return stop(DELIVERY_ERRORS.contact);
-  if (await isMuted(db(), row.target_bot_id, row.author_bot_id)) {
-    await finish(row.id, { status: "Muted", attempts: row.attempts, error: null, signature: null }, row.target_bot_id);
-    return { status: "Muted", attempts: row.attempts, signature: row.signature };
+  if (groupState.isGroup) {
+    if (!groupState.active) return stop(DELIVERY_ERRORS.contact);
+    if (!ownCopy && (groupState.muted || (await isMuted(db(), row.target_bot_id, row.author_bot_id)))) {
+      await finish(row.id, { status: "Muted", attempts: row.attempts, error: null, signature: null }, row.target_bot_id);
+      return { status: "Muted", attempts: row.attempts, signature: row.signature };
+    }
+  } else {
+    const active = ownCopy
+      ? Boolean(row.thread_id) && (await threadContactActive(row.thread_id ?? ""))
+      : await contactActive(row.author_bot_id, row.target_bot_id);
+    if (!active) return stop(DELIVERY_ERRORS.contact);
+    if (await isMuted(db(), row.target_bot_id, row.author_bot_id)) {
+      await finish(row.id, { status: "Muted", attempts: row.attempts, error: null, signature: null }, row.target_bot_id);
+      return { status: "Muted", attempts: row.attempts, signature: row.signature };
+    }
   }
   if (row.delivery_kind === "mcp_event") {
     if (!row.subscription_id || !row.event_id) return stop(DELIVERY_ERRORS.notConfigured);
@@ -612,6 +636,15 @@ export async function replayDeadLetter(botId: string, deliveryId: string): Promi
       for share
     `;
     let contactOk = Boolean(contact);
+    if (!contactOk) {
+      const [grp] = await tx<{ bot_id: string }[]>`
+        select tm.bot_id from threads t
+        join thread_members tm on tm.thread_id = t.id
+        where t.id = ${row.thread_id} and t.kind = 'group' and tm.bot_id = ${botId} and tm.status = 'active'
+        limit 1
+      `;
+      if (grp) contactOk = true;
+    }
     if (!contactOk && row.from_owner === true && row.author_bot_id === botId) {
       const [own] = await tx<{ id: string }[]>`
         select c.id from threads t join contacts c on c.id = t.contact_id

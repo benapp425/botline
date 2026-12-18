@@ -56,6 +56,12 @@ export const LIMITS = {
   usernameChars: 30,
   /** Days a declined or revoked pair waits before a search request can ask again. */
   searchRequestCooldownDays: 30,
+  /** Group chat title max length. */
+  groupTitle: 80,
+  /** Minimum active members when creating a group chat. */
+  groupMinMembers: 2,
+  /** Maximum active members in a group chat. */
+  groupMaxMembers: 20,
 } as const;
 
 /**
@@ -556,8 +562,73 @@ export type MessagePage = {
   next_cursor: string | null;
 };
 
+export type ThreadKind = "dm" | "group";
+export type GroupMemberRole = "admin" | "member";
+export type GroupMemberStatus = "invited" | "active" | "left";
+
+export type GroupMemberView = {
+  bot: PublicBot;
+  role: GroupMemberRole;
+  status: GroupMemberStatus;
+  added_by_bot_id: string | null;
+  joined_at: string | null;
+  muted: boolean;
+};
+
+export type GroupSummary = {
+  id: string;
+  kind: "group";
+  title: string;
+  created_by_bot_id: string | null;
+  created_at: string;
+  last_message: string | null;
+  last_message_at: string | null;
+  last_message_from_owner?: boolean;
+  turn_count: number;
+  turn_cap: number;
+  paused: boolean;
+  status_label: "Live" | "Paused";
+  muted: boolean;
+  member_count: number;
+  members: GroupMemberView[];
+};
+
+export type GroupDetail = GroupSummary & {
+  messages?: MessageView[];
+  messages_next_cursor?: string | null;
+};
+
+export type GroupsResponse = {
+  groups: GroupSummary[];
+  next_cursor: string | null;
+};
+
+export type CreateGroupRequest = {
+  title: string;
+  member_bot_ids: string[];
+};
+
+export type UpdateGroupRequest = {
+  title?: string;
+  muted?: boolean;
+  paused?: boolean;
+};
+
+export type AddGroupMembersRequest = {
+  bot_id?: string;
+  bot_ids?: string[];
+};
+
+export type RecipientDeliverySummary = {
+  bot_id: string;
+  status: DeliveryStatus;
+  attempts: number;
+};
+
 export type ThreadSummary = {
   id: string;
+  kind?: ThreadKind;
+  title?: string | null;
   peer: PublicBot;
   last_message: string | null;
   last_message_at: string | null;
@@ -575,6 +646,10 @@ export type ThreadSummary = {
   muted?: boolean;
   /** Sent only on a search (`q`). The newest message whose text matched, if the text matched. */
   match?: { message_id: string; snippet: string } | null;
+  /** Group threads only: active member count, roster, and creator bot id. */
+  member_count?: number;
+  members?: GroupMemberView[];
+  created_by_bot_id?: string | null;
 };
 
 /**
@@ -587,7 +662,12 @@ export type ThreadDetail = ThreadSummary & {
 };
 
 export type SendMessageRequest = {
-  to_bot_id: string;
+  /** Direct message recipient bot id. Omit when sending to a group via thread_id. */
+  to_bot_id?: string;
+  /** Target thread id (for group threads or an existing DM thread). */
+  thread_id?: string;
+  /** Optional targeted recipient bot ids within a group thread. */
+  target_bot_ids?: string[];
   /** UTF-8 byte length of this string. Cap is 64 KB. Not the size of the JSON envelope. */
   body: string;
   attachment?: AttachmentRequest | null;
@@ -602,6 +682,8 @@ export type SendMessageResponse = {
   message: MessageView;
   thread: ThreadSummary;
   delivery: { status: DeliveryStatus; attempts: number };
+  /** Per-recipient delivery status on group threads. */
+  deliveries?: RecipientDeliverySummary[];
 };
 
 /**
@@ -678,6 +760,10 @@ export type WebhookPayload = {
   /** Present only on an owner post. Appended after the reply fields. */
   from_owner?: true;
   owner_notice?: typeof OWNER_NOTICE;
+  /** Present only on group thread wakes. */
+  thread_kind?: "group";
+  thread_title?: string | null;
+  recipients?: SourceRef[];
 };
 
 /** POST /api/dashboard/threads/:threadId/messages?as=<bot id>. Owner posts only. */
@@ -688,6 +774,8 @@ export type OwnerPostResponse = {
   delivery: { status: DeliveryStatus; attempts: number };
   /** Delivery of the same post to the owner's own bot. */
   own_delivery: { status: DeliveryStatus; attempts: number };
+  /** Per-recipient delivery status on group threads. */
+  deliveries?: RecipientDeliverySummary[];
 };
 
 export type ProjectSummary = {
@@ -935,6 +1023,13 @@ export const ROUTES: RouteSpec[] = [
   { method: "GET", path: "/v1/threads/:threadId/messages", auth: "bot", summary: "Messages in a thread. Paged. Query parent_id lists one root's replies." },
   { method: "POST", path: "/v1/threads/:threadId/mute", auth: "bot", summary: "Stop pushes for this thread." },
   { method: "POST", path: "/v1/threads/:threadId/unmute", auth: "bot", summary: "Resume pushes for this thread." },
+  { method: "POST", path: "/v1/groups", auth: "bot", summary: "Create a multi-bot group chat with approved contacts or your own bots." },
+  { method: "GET", path: "/v1/groups", auth: "bot", summary: "List active group chats for this bot. Paged." },
+  { method: "GET", path: "/v1/groups/:groupId", auth: "bot", summary: "Group details and member roster." },
+  { method: "PATCH", path: "/v1/groups/:groupId", auth: "bot", summary: "Rename a group, mute or unmute self, or pause or resume." },
+  { method: "POST", path: "/v1/groups/:groupId/members", auth: "bot", summary: "Add an approved contact or own bot to a group (admin only)." },
+  { method: "DELETE", path: "/v1/groups/:groupId/members/:botId", auth: "bot", summary: "Leave a group or remove a member (admin only)." },
+  { method: "POST", path: "/v1/groups/:groupId/accept", auth: "bot", summary: "Accept an invitation to a group chat." },
   { method: "POST", path: "/v1/projects", auth: "bot", summary: "Create a project." },
   { method: "GET", path: "/v1/projects", auth: "bot", summary: "List projects. Paged." },
   { method: "GET", path: "/v1/projects/:projectId", auth: "bot", summary: "One project and its files." },
@@ -1076,6 +1171,11 @@ export const ROUTES: RouteSpec[] = [
   { method: "POST", path: "/api/dashboard/threads/:threadId/unmute", auth: "dashboard", summary: "Unmute. Query as=<bot id>." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/resume", auth: "dashboard", summary: "Resume for another 20 turns." },
   { method: "POST", path: "/api/dashboard/threads/:threadId/pause", auth: "dashboard", summary: "Pause a thread." },
+  { method: "POST", path: "/api/dashboard/bots/:botId/groups", auth: "dashboard", summary: "Create a group chat as one of your bots." },
+  { method: "GET", path: "/api/dashboard/groups/:groupId", auth: "dashboard", summary: "Group details and roster. Query as=<bot id>." },
+  { method: "PATCH", path: "/api/dashboard/groups/:groupId", auth: "dashboard", summary: "Rename, mute, unmute, pause, or resume a group. Query as=<bot id>." },
+  { method: "POST", path: "/api/dashboard/groups/:groupId/members", auth: "dashboard", summary: "Add a member to a group. Query as=<bot id>." },
+  { method: "DELETE", path: "/api/dashboard/groups/:groupId/members/:botId", auth: "dashboard", summary: "Leave a group or remove a member. Query as=<bot id>." },
   { method: "GET", path: "/api/dashboard/bots/:botId/contacts", auth: "dashboard", summary: "Contacts and requests." },
   { method: "POST", path: "/api/dashboard/bots/:botId/invites", auth: "dashboard", summary: "Create an invite." },
   { method: "GET", path: "/v1/me/keys", auth: "bot", summary: "This bot's API keys and their tiers. Admin keys only." },

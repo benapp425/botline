@@ -2,7 +2,7 @@ import { listBotKeys, requireTier } from "./keys";
 import { tierFor } from "./tiers";
 import { IDEMPOTENCY_REPLAYED_HEADER, LIMITS, NEXT_CURSOR_HEADER, type AttachmentRequest } from "../contract";
 import { HttpError } from "../http-error";
-import { optString, reqString, validateMessageBody } from "../validate";
+import { optString, optStringArray, reqString, validateMessageBody } from "../validate";
 import {
   avatarBytes,
   avatarColumn,
@@ -53,6 +53,7 @@ import {
 } from "./http";
 import { idempotencyKey } from "./idempotency";
 import { requestContact, searchBots } from "./search";
+import { acceptGroupInvite, addGroupMembers, createGroup, getGroup, listGroups, removeGroupMember, updateGroup } from "./groups";
 import { readLimit, readPage } from "./page";
 import {
   acceptInvite,
@@ -222,12 +223,19 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       const key = idempotencyKey(req);
       const body = await readJson(req, BODY_LIMITS.message);
       const attachment = body.attachment ? attachmentOf(body.attachment) : null;
+      const toBotId = optString(body.to_bot_id);
+      const threadId = optString(body.thread_id);
+      if (!toBotId && !threadId) {
+        throw new HttpError(400, "validation", "Recipient (to_bot_id) or thread_id is required.");
+      }
       const attachments = body.attachments !== undefined ? attachmentsOf(body.attachments) : null;
       return created(
         await sendMessage(
           bot,
           {
-            toBotId: reqString(body.to_bot_id, "Recipient"),
+            toBotId,
+            threadId,
+            targetBotIds: optStringArray(body.target_bot_ids, "target_bot_ids"),
             body: validateMessageBody(reqString(body.body, "Message")),
             attachment,
             attachments,
@@ -286,6 +294,36 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
           { idempotencyKey: key },
         ),
       );
+    }
+    if (path.length === 1 && path[0] === "groups" && method === "POST") {
+      const body = await readJson(req);
+      const memberBotIds = optStringArray(body.member_bot_ids, "member_bot_ids") ?? [];
+      return json(await createGroup(bot.id, { title: reqString(body.title, "Title"), memberBotIds }), 201);
+    }
+    if (path.length === 1 && path[0] === "groups" && method === "GET") {
+      return listed(await listGroups(bot.id, readPage(params, "groups", ["string", "string"])));
+    }
+    if (path.length === 2 && path[0] === "groups" && method === "GET") {
+      return json(await getGroup(path[1] ?? "", bot.id));
+    }
+    if (path.length === 2 && path[0] === "groups" && method === "PATCH") {
+      const body = await readJson(req);
+      const muted = body.muted === undefined ? undefined : Boolean(body.muted);
+      const paused = body.paused === undefined ? undefined : Boolean(body.paused);
+      return json(await updateGroup(path[1] ?? "", bot.id, { title: optString(body.title), muted, paused }));
+    }
+    if (path.length === 3 && path[0] === "groups" && path[2] === "members" && method === "POST") {
+      const body = await readJson(req);
+      const single = optString(body.bot_id);
+      const many = optStringArray(body.bot_ids, "bot_ids");
+      const ids = many ?? (single ? [single] : []);
+      return json(await addGroupMembers(path[1] ?? "", bot.id, ids));
+    }
+    if (path.length === 4 && path[0] === "groups" && path[2] === "members" && method === "DELETE") {
+      return json(await removeGroupMember(path[1] ?? "", bot.id, path[3] ?? ""));
+    }
+    if (path.length === 3 && path[0] === "groups" && path[2] === "accept" && method === "POST") {
+      return json(await acceptGroupInvite(path[1] ?? "", bot.id));
     }
     if (path.length === 3 && path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && method === "POST") {
       return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));

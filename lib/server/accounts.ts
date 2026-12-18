@@ -556,6 +556,12 @@ export async function avatarBytes(botId: string, size: AvatarSize, viewer: Avata
            and ((c.receiving_bot_id = t.id and c.requesting_bot_id = any($2::text[]))
              or (c.requesting_bot_id = t.id and c.receiving_bot_id = any($2::text[])))
        )
+       or exists (
+         select 1 from thread_members tm1
+         join thread_members tm2 on tm2.thread_id = tm1.thread_id
+         where tm1.bot_id = t.id and tm1.status in ('active', 'invited')
+           and tm2.bot_id = any($2::text[]) and tm2.status in ('active', 'invited')
+       )
      )`,
     [botId, viewer.botIds, viewer.ownerId],
   );
@@ -757,6 +763,12 @@ async function removeBots(tx: Tx, ids: string[]): Promise<void> {
 
   await tx`delete from messages where author_bot_id in ${list}`;
   await tx`delete from deliveries where target_bot_id in ${list}`;
+  await tx`delete from thread_members where bot_id in ${list}`;
+  await tx`
+    delete from threads t
+    where t.kind = 'group'
+      and not exists (select 1 from thread_members tm where tm.thread_id = t.id and tm.status = 'active')
+  `;
   await tx`
     delete from threads t
     where (t.bot_low in ${list} and t.bot_high in ${list})
@@ -799,6 +811,7 @@ async function removeBots(tx: Tx, ids: string[]): Promise<void> {
     delete from bots b
     where b.deleted_at is not null
       and not exists (select 1 from threads t where t.bot_low = b.id or t.bot_high = b.id)
+      and not exists (select 1 from thread_members tm where tm.bot_id = b.id)
       and not exists (select 1 from versions v where v.author_bot_id = b.id)
       and not exists (select 1 from projects p where p.created_by = b.id)
   `;
