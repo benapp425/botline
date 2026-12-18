@@ -19,16 +19,18 @@ import {
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
 import { listBotKeys, mintBotKey, revokeBotKey, setBotKeyTier } from "./keys";
+import { publicOriginFor } from "../mcp-config";
+import { completeAuthorizeDecision, listOwnerOAuthGrants, revokeOwnerOAuthGrant } from "./oauth";
 import { ensureMigrated } from "./migrate";
 import { ownerPost } from "./owner-posts";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
-import { diffVersions, getProject, history, listFiles, listProjects, readVersion, restoreVersion } from "./files";
+import { diffVersions, getProject, history, listFiles, listProjects, previewResponse, readFilePreview, readVersion, restoreVersion } from "./files";
 import { marksFromForm, marksFromJson } from "./marks";
 import { assertSurface, avatarTooLarge, bytesFromImage, clientIp, decodePath, fileField, guard, json, page, readJson } from "./http";
 import { readLimit, readPage } from "./page";
 import { iso, toProfile, type BotRow } from "./rows";
 import { signInRequest } from "./sign-in";
-import { listThreadFiles } from "./thread-files";
+import { listThreadFiles, uploadThreadWorkspaceFile } from "./thread-files";
 import { requestContact, searchBots, setSearchSettings } from "./search";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
 import {
@@ -101,6 +103,34 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       return json({ theme, accent });
     }
     if (method === "GET" && path.length === 0) return json(await home(owner));
+    if (path[0] === "oauth" && path[1] === "grants" && path.length === 2 && method === "GET") {
+      return json({ grants: await listOwnerOAuthGrants(owner.id) });
+    }
+    if (path[0] === "oauth" && path[1] === "grants" && path[3] === "revoke" && path.length === 4 && method === "POST") {
+      await revokeOwnerOAuthGrant(owner.id, path[2]!);
+      return json({ ok: true });
+    }
+    if (path[0] === "oauth" && path[1] === "authorize" && path.length === 2 && method === "POST") {
+      const body = await readJson(req);
+      const decision = body.decision === "deny" ? "deny" : "approve";
+      const result = await completeAuthorizeDecision({
+        ownerId: owner.id,
+        botId: optString(body.bot_id) ?? undefined,
+        decision,
+        params: {
+          client_id: optString(body.client_id),
+          redirect_uri: optString(body.redirect_uri),
+          response_type: optString(body.response_type),
+          code_challenge: optString(body.code_challenge),
+          code_challenge_method: optString(body.code_challenge_method),
+          state: optString(body.state),
+          resource: optString(body.resource),
+          scope: optString(body.scope),
+        },
+        origin: publicOriginFor(req),
+      });
+      return json(result);
+    }
     if (method === "POST" && path.length === 1 && path[0] === "bots") {
       const type = req.headers.get("content-type") ?? "";
       if (type.includes("multipart/form-data")) {
@@ -290,6 +320,29 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       const bot = await asBot();
       return json(await listThreadFiles(path[1] ?? "", bot.id));
     }
+    if (path[0] === "threads" && path[2] === "files" && path.length === 3 && method === "POST") {
+      const bot = await asBot();
+      const body = await readJson(req, BODY_LIMITS.file);
+      const content = optString(body.content);
+      const encoded = optString(body.content_base64);
+      if (Boolean(content) === Boolean(encoded)) {
+        throw new HttpError(400, "validation", "Send content or content_base64.");
+      }
+      const bytes =
+        content !== undefined
+          ? Buffer.from(content, "utf8")
+          : decodeBase64Capped(encoded ?? "", LIMITS.fileBytes, "File exceeds 1 MB.");
+      if (bytes.length > LIMITS.fileBytes) throw new HttpError(413, "payload_too_large", "File exceeds 1 MB.");
+      return json(
+        await uploadThreadWorkspaceFile(bot, path[1] ?? "", {
+          path: reqString(body.path, "Path"),
+          message: optString(body.message),
+          parentVersionId: optString(body.parent_version_id),
+          bytes,
+        }),
+        201,
+      );
+    }
     if (path[0] === "threads" && (path[2] === "mute" || path[2] === "unmute") && path.length === 3 && method === "POST") {
       const bot = await asBot();
       return json(await setThreadMute(bot.id, path[1] ?? "", path[2] === "mute"));
@@ -333,6 +386,11 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (path[0] === "files" && path[2] === "history" && method === "GET") {
       const bot = await asBot();
       return listed(await history(bot.id, path[1] ?? "", readPage(params, "versions", ["number"])));
+    }
+    if (path[0] === "files" && path[2] === "preview" && path.length === 3 && method === "GET") {
+      const bot = await asBot();
+      const preview = await readFilePreview(bot.id, path[1] ?? "", params.get("version_id"));
+      return previewResponse(preview, { download: params.get("download") === "1" });
     }
     if (path[0] === "versions" && path.length === 2 && method === "GET") {
       const botId = new URL(req.url).searchParams.get("as");

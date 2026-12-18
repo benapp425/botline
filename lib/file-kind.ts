@@ -46,3 +46,25 @@ export function kindOf(prefix: Uint8Array, complete: boolean): FileKind {
     return "binary";
   }
 }
+
+/**
+ * Safe Content-Type for inline preview responses, derived strictly from magic
+ * bytes (never the file extension). SVG, HTML, and all UTF-8 text are served
+ * as text/plain so they can never execute scripts in the app origin.
+ */
+export function safePreviewMime(
+  bytes: Uint8Array,
+  complete = true,
+): { contentType: string; inline: boolean; kind: FileKind } {
+  const signature = signatureOf(bytes);
+  if (signature?.kind === "image") return { contentType: signature.mime, inline: true, kind: "image" };
+  if (signature?.kind === "pdf") return { contentType: "application/pdf", inline: true, kind: "pdf" };
+  if (kindOf(bytes, complete) === "text") return { contentType: "text/plain; charset=utf-8", inline: true, kind: "text" };
+  return { contentType: "application/octet-stream", inline: false, kind: "binary" };
+}
+
+/** MIME type stored on message attachments, derived from bytes. */
+export function mimeOf(bytes: Uint8Array, complete = true): string {
+  const { contentType } = safePreviewMime(bytes, complete);
+  return contentType.split(";")[0] ?? "application/octet-stream";
+}

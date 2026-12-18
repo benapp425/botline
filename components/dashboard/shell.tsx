@@ -3,15 +3,16 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type UIEvent } from "react";
-import type { ThreadFileShare } from "@/lib/contract";
+import type { AttachmentView, ThreadFileShare } from "@/lib/contract";
 import { Avatar } from "@/components/avatar";
 import { ContactDetail, ContactList } from "@/components/dashboard/contacts";
 import { FileView, ProjectFiles, ProjectList } from "@/components/dashboard/projects";
 import { depthOf, isRoot, mobilePane, parseDash, sectionOf, SETTINGS_SECTIONS, type DashRoute, type Section } from "@/components/dashboard/route";
 import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
 import { statusDotClass } from "@/components/dashboard/status-dot";
-import { ThreadFiles, type Jump } from "@/components/dashboard/thread-files";
+import { FileViewer, type ViewerEntry } from "@/components/dashboard/file-viewer";
 import { GroupAvatar } from "@/components/dashboard/group-avatar";
+import { ThreadFiles, type FileTarget, type Jump } from "@/components/dashboard/thread-files";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { UsernameSearchProvider } from "@/components/dashboard/username-search";
 import { Icon, type IconName } from "@/components/icons";
@@ -235,7 +236,7 @@ function Frame({
   overlay: "owner-key" | null;
 }) {
   const route = parseDash(path);
-  const { state, error, clearError } = useStore();
+  const { state, error, clearError , threadVersion } = useStore();
   const load = useLoad();
   const shellRef = useRef<HTMLDivElement>(null);
   const infoOpener = useRef<HTMLElement | null>(null);
@@ -251,6 +252,8 @@ function Frame({
   const [shownSide, setShownSide] = useState<Side>(files !== null ? "files" : "info");
   const [sideStep, setSideStep] = useState(0);
   const [jump, setJump] = useState<Jump | null>(null);
+  const [viewer, setViewer] = useState<{ threadId: string; items: ViewerEntry[]; index: number } | null>(null);
+  const [fileTarget, setFileTarget] = useState<FileTarget | null>(null);
   const infoOpen = side !== null;
   /*
    * Closing: for a moment after the pane closes, the shell carries data-closing
@@ -373,6 +376,28 @@ function Frame({
     },
     [setSide],
   );
+  const openAttachment = useCallback(
+    (threadId: string, attachment: AttachmentView, siblings: AttachmentView[], untrusted: boolean) => {
+      const items: ViewerEntry[] = siblings.map((item) => ({
+        fileId: item.file_id,
+        versionId: item.version_id,
+        path: item.path,
+        versionLabel: item.version_label ?? item.version_id.replace(/^.*_(\d+)$/, "v$1"),
+        size: item.size ?? null,
+        untrusted,
+      }));
+      const idx = Math.max(0, siblings.findIndex((item) => item.version_id === attachment.version_id && item.file_id === attachment.file_id));
+      setViewer({ threadId, items, index: idx });
+    },
+    [],
+  );
+  const loadViewerVersion = useCallback(
+    (versionId: string) => {
+      if (!viewer) return Promise.reject(new Error("No active viewer."));
+      return threadVersion(viewer.threadId, versionId);
+    },
+    [threadVersion, viewer],
+  );
 
   useEffect(() => {
     if (!infoOpen) return;
@@ -406,6 +431,7 @@ function Frame({
         onToggleInfo={() => toggleSide("info")}
         onToggleFiles={() => toggleSide("files")}
         jump={jump}
+        onOpenAttachment={(att, siblings, untrusted) => openAttachment(activeThread, att, siblings, untrusted)}
       />
     ) : empty ? null : (
       <ThreadEmptyDetail />
@@ -515,8 +541,10 @@ function Frame({
                 threadId={paneThread}
                 open={side === "files"}
                 initialFileId={files || null}
+                target={fileTarget}
                 onClose={closeInfo}
                 onJump={showShare}
+                onOpenViewer={(items, index) => setViewer({ threadId: paneThread, items, index })}
               />
             ) : (
               <ThreadInfo threadId={paneThread} onClose={closeInfo} />
@@ -525,6 +553,19 @@ function Frame({
         </div>
       </aside>
       <TabBar section={section} />
+      {viewer ? (
+        <FileViewer
+          items={viewer.items}
+          index={viewer.index}
+          loadVersion={loadViewerVersion}
+          onIndexChange={(next) => setViewer((cur) => (cur ? { ...cur, index: next } : null))}
+          onOpenDetails={(entry) => {
+            setFileTarget((cur) => ({ fileId: entry.fileId, versionId: entry.versionId, n: (cur?.n ?? 0) + 1 }));
+            openSide("files");
+          }}
+          onClose={() => setViewer(null)}
+        />
+      ) : null}
       {overlay === "owner-key" ? <OwnerKeyReveal status={load.status} onRetry={load.retry} /> : null}
     </div>
   );

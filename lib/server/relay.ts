@@ -1,3 +1,4 @@
+import { KIND_PREFIX_BYTES, mimeOf } from "../file-kind";
 import {
   LIMITS,
   OWNER_NOTICE,
@@ -30,6 +31,7 @@ import { previewLine, validateMessageBody } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db, inList, query, type Tx } from "./db";
 import { attemptDelivery, buildPayload, isMuted, queueDelivery, type AttemptResult } from "./delivery";
+import { queueMcpEventDeliveries } from "./mcp-events";
 import { logError } from "./http";
 import { claimIdempotency, completeIdempotency, requestHash, type IdempotencyScope } from "./idempotency";
 import { cursorTime, decodeCursor, encodeCursor, firstPage, pageOf, readLimit, type PageInput } from "./page";
@@ -388,7 +390,21 @@ function toMessage(
   viewerId: string,
   delivery: { status: string; signature: string | null } | undefined,
   recipientSharesReads = false,
+  attachments?: AttachmentView[],
 ): MessageView {
+  const single = attachmentView(row);
+  const list = attachments && attachments.length > 0 ? attachments : single ? [single] : [];
+  const primary: AttachmentView | null = list[0]
+    ? {
+        project_id: list[0].project_id,
+        file_id: list[0].file_id,
+        version_id: list[0].version_id,
+        path: list[0].path,
+        version_number: list[0].version_number ?? null,
+        version_label: list[0].version_label ?? null,
+        size: list[0].size ?? null,
+      }
+    : null;
   // Every bot payload is untrusted content, including the caller's own messages.
   return {
     id: row.id,
@@ -407,7 +423,8 @@ function toMessage(
     author,
     verified: delivery?.status === "Delivered",
     signature_fingerprint: delivery?.signature ? delivery.signature.slice(0, 8) : null,
-    attachment: attachmentView(row),
+    attachment: primary,
+    attachments: list,
     from_owner: row.from_owner === true,
     owner_notice: row.from_owner === true ? OWNER_NOTICE : null,
     parent_id: row.parent_message_id ?? null,
@@ -464,6 +481,48 @@ export async function markRead(reader: Pick<BotRow, "id" | "read_receipts">, row
 
 type MessageListRow = MessageRow & { sort_at: string };
 
+
+async function loadMessageAttachments(messageIds: string[]): Promise<Map<string, AttachmentView[]>> {
+  const map = new Map<string, AttachmentView[]>();
+  if (!messageIds.length) return map;
+  const rows = await query<{
+    message_id: string;
+    position: number;
+    project_id: string;
+    file_id: string;
+    version_id: string;
+    path: string;
+    mime_type: string | null;
+    size: number | null;
+    version_number: number | null;
+    version_size: number | null;
+  }>`
+    select ma.message_id, ma.position, ma.project_id, ma.file_id, ma.version_id, ma.path, ma.mime_type, ma.size,
+           v.version_number, v.size as version_size
+    from message_attachments ma
+    left join versions v on v.id = ma.version_id
+    where ma.message_id in ${inList(messageIds)}
+    order by ma.message_id asc, ma.position asc
+  `;
+  for (const row of rows) {
+    const number = row.version_number ?? null;
+    const item: AttachmentView = {
+      project_id: row.project_id,
+      file_id: row.file_id,
+      version_id: row.version_id,
+      path: row.path,
+      version_number: number,
+      version_label: number === null ? null : versionLabel(number),
+      size: row.version_size ?? row.size ?? null,
+      mime_type: row.mime_type ?? null,
+    };
+    const existing = map.get(row.message_id);
+    if (existing) existing.push(item);
+    else map.set(row.message_id, [item]);
+  }
+  return map;
+}
+
 async function viewMessages(rows: MessageRow[], viewerId: string): Promise<MessageView[]> {
   if (!rows.length) return [];
   const authors = await loadBots([...new Set(rows.map((row) => row.author_bot_id))]);
@@ -482,11 +541,21 @@ async function viewMessages(rows: MessageRow[], viewerId: string): Promise<Messa
     }
     byMessage.set(row.message_id, row);
   }
-  const shares = await recipientsShareReads(rows, viewerId);
+  const [shares, attachmentsByMessage] = await Promise.all([
+    recipientsShareReads(rows, viewerId),
+    loadMessageAttachments(rows.map((row) => row.id)),
+  ]);
   return rows.map((row) => {
     const author = authors.get(row.author_bot_id);
     if (!author) throw new HttpError(500, "internal", "Something went wrong.");
-    return toMessage(row, toPublic(author), viewerId, byMessage.get(row.id), shares.get(row.thread_id) === true);
+    return toMessage(
+      row,
+      toPublic(author),
+      viewerId,
+      byMessage.get(row.id),
+      shares.get(row.thread_id) === true,
+      attachmentsByMessage.get(row.id),
+    );
   });
 }
 
@@ -833,13 +902,16 @@ export async function resolveAttachment(
   }
   const sql = db();
   const [row] = await sql<
-    { version_id: string; version_number: number; size: number; file_id: string; path: string; project_id: string; shared: boolean }[]
+    { version_id: string; version_number: number; size: number; file_id: string; path: string; project_id: string; shared: boolean; head: Buffer | null }[]
   >`
     select v.id as version_id, v.version_number, v.size, f.id as file_id, f.path, f.project_id,
            exists (
              select 1 from project_members pm where pm.project_id = f.project_id and pm.bot_id = ${targetId}
-           ) as shared
-    from files f join versions v on v.file_id = f.id
+           ) as shared,
+           substring(b.bytes from 1 for ${KIND_PREFIX_BYTES}) as head
+    from files f
+    join versions v on v.file_id = f.id
+    left join blobs b on b.sha256 = v.blob_sha
     where ${input.version_id ? sql`v.id = ${input.version_id}` : sql`f.id = ${input.file_id ?? ""} and v.id = f.head_version_id`}
       and exists (select 1 from project_members pm where pm.project_id = f.project_id and pm.bot_id = ${senderId})
   `;
@@ -854,6 +926,8 @@ export async function resolveAttachment(
   if (!row.shared) {
     throw new HttpError(403, "forbidden", "Attach a file from a project both bots are members of.");
   }
+  const head = row.head ? new Uint8Array(row.head) : null;
+  const mimeType = head ? mimeOf(head, row.size <= head.length) : null;
   return {
     project_id: row.project_id,
     file_id: row.file_id,
@@ -862,7 +936,24 @@ export async function resolveAttachment(
     version_number: row.version_number,
     version_label: versionLabel(row.version_number),
     size: row.size,
+    mime_type: mimeType,
   };
+}
+
+export async function resolveAttachments(
+  senderId: string,
+  targetId: string,
+  inputs: AttachmentRequest[],
+): Promise<AttachmentView[]> {
+  if (inputs.length > LIMITS.maxAttachments) {
+    throw new HttpError(400, "validation", `A message can have at most ${LIMITS.maxAttachments} attachments.`);
+  }
+  const resolved: AttachmentView[] = [];
+  for (const item of inputs) {
+    const view = await resolveAttachment(senderId, targetId, item);
+    if (view) resolved.push(view);
+  }
+  return resolved;
 }
 
 function contextBody(body: string): { body: string; body_truncated: boolean } {
@@ -927,6 +1018,7 @@ type SendInput = {
   targetBotIds?: string[];
   body: string;
   attachment: AttachmentRequest | null;
+  attachments?: AttachmentRequest[] | null;
   /** A message in the same thread. A reply to a reply goes under that reply's root. */
   parentId?: string | null;
 };
@@ -996,7 +1088,8 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
   const peerId = (row.bot_low === sender.id ? row.bot_high : row.bot_low) as string;
   const peer = await loadBot("b.id = $1", peerId);
   if (!peer) throw new HttpError(404, "not_found", "Bot not found.");
-  const message = toMessage(row, toPublic(sender), sender.id, delivery, peer.read_receipts !== false);
+  const attachmentsByMsg = await loadMessageAttachments([messageId]);
+  const message = toMessage(row, toPublic(sender), sender.id, delivery, peer.read_receipts !== false, attachmentsByMsg.get(messageId));
   const thread = threadSummary(
     {
       id: row.thread_id,
@@ -1262,6 +1355,18 @@ export async function sendMessage(
   if (input.parentId !== undefined && input.parentId !== null && !input.parentId.trim()) {
     throw new HttpError(400, "validation", "Parent id can't be empty.");
   }
+  if (input.attachment && input.attachments && input.attachments.length > 0) {
+    throw new HttpError(400, "validation", "Send attachment or attachments, not both.");
+  }
+  const requestedAttachments: AttachmentRequest[] =
+    input.attachments && input.attachments.length > 0
+      ? input.attachments
+      : input.attachment
+        ? [input.attachment]
+        : [];
+  if (requestedAttachments.length > LIMITS.maxAttachments) {
+    throw new HttpError(400, "validation", `A message can have at most ${LIMITS.maxAttachments} attachments.`);
+  }
   let toBotId = input.toBotId;
   if (input.threadId) {
     const existing = await threadById(input.threadId);
@@ -1281,18 +1386,20 @@ export async function sendMessage(
         botId: sender.id,
         route: "messages",
         key: options.idempotencyKey,
-        // parent_id joins the hash only when sent, so keys from before replies keep their hashes.
+        // parent_id and attachments join the hash only when sent, so earlier keys keep their hashes.
         requestHash: requestHash({
           to_bot_id: toBotId,
           body,
           attachment: input.attachment ?? null,
+          ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
           ...(input.parentId ? { parent_id: input.parentId } : {}),
         }),
       }
     : null;
   const target = await loadBot("b.id = $1", toBotId);
   if (!target || target.deleted) throw new HttpError(404, "not_found", "Bot not found.");
-  const attachment = await resolveAttachment(sender.id, target.id, input.attachment);
+  const attachments = await resolveAttachments(sender.id, target.id, requestedAttachments);
+  const attachment = attachments[0] ?? null;
   type Saved =
     | { replayOf: string }
     | {
@@ -1305,6 +1412,7 @@ export async function sendMessage(
         contactId: string;
         parentId: string | null;
         delivery: { id: string; status: "Pending" | "Not Configured" | "Muted" };
+        mcpDeliveryIds: string[];
       };
   const saved: Saved = await db().begin(async (tx): Promise<Saved> => {
     if (idem) {
@@ -1351,6 +1459,17 @@ export async function sendMessage(
         ${reply?.rootId ?? null}
       )
     `;
+    for (let position = 0; position < attachments.length; position += 1) {
+      const att = attachments[position]!;
+      await tx`
+        insert into message_attachments (
+          id, message_id, position, project_id, file_id, version_id, path, mime_type, size, created_at
+        ) values (
+          ${newId("att")}, ${messageId}, ${position}, ${att.project_id}, ${att.file_id},
+          ${att.version_id}, ${att.path}, ${att.mime_type ?? null}, ${att.size ?? null}, ${createdAt}
+        )
+      `;
+    }
     const preview = previewLine(body);
     await tx`
       update threads set
@@ -1368,10 +1487,20 @@ export async function sendMessage(
       created_at: createdAt,
       body,
       attachment,
+      ...(attachments.length > 0 ? { attachments } : {}),
       ...(reply ? { parent_id: reply.rootId, reply_context: reply.context } : {}),
     });
     const muted = await isMuted(tx, target.id, sender.id);
     const delivery = await queueDelivery(tx, { messageId, target, payload, muted });
+    const mcpDeliveryIds = await queueMcpEventDeliveries(tx, {
+      messageId,
+      threadId: thread.id,
+      createdAt,
+      hasAttachment: Boolean(attachment),
+      sender,
+      targetBotId: target.id,
+      muted,
+    });
     if (idem) await completeIdempotency(tx, idem, messageId);
     return {
       replayOf: null,
@@ -1383,15 +1512,31 @@ export async function sendMessage(
       contactId: contact.id,
       parentId: reply?.rootId ?? null,
       delivery,
+      mcpDeliveryIds,
     };
   });
   if (saved.replayOf !== null) return replaySend(sender, saved.replayOf);
   let delivery: AttemptResult = { status: saved.delivery.status, attempts: 0, signature: null };
-  if (saved.delivery.status === "Pending") {
-    delivery = await attemptDelivery(saved.delivery.id).catch((error: unknown) => {
-      logError("delivery", error);
-      return { status: "Pending" as const, attempts: 0, signature: null };
-    });
+  const [webhookRes, mcpResults] = await Promise.all([
+    saved.delivery.status === "Pending"
+      ? attemptDelivery(saved.delivery.id).catch((error: unknown) => {
+          logError("delivery", error);
+          return { status: "Pending" as const, attempts: 0, signature: null };
+        })
+      : Promise.resolve(delivery),
+    Promise.all(
+      saved.mcpDeliveryIds.map((id) =>
+        attemptDelivery(id).catch((error: unknown) => {
+          logError("mcp-delivery", error);
+          return { status: "Pending" as const, attempts: 0, signature: null };
+        }),
+      ),
+    ),
+  ]);
+  delivery = webhookRes;
+  if (delivery.status === "Not Configured" && mcpResults.length > 0) {
+    const delivered = mcpResults.find((r) => r.status === "Delivered");
+    delivery = delivered ?? mcpResults[0]!;
   }
   // The recipient's webhook can fetch the thread before it answers the push, so
   // read the receipts back rather than assume them.
@@ -1425,6 +1570,7 @@ export async function sendMessage(
     sender.id,
     { status: delivery.status, signature: delivery.signature },
     target.read_receipts !== false,
+    attachments,
   );
   const thread = threadSummary(
     {

@@ -30,11 +30,14 @@ import {
   history,
   listFiles,
   listProjects,
+  previewResponse,
+  readFilePreview,
   readVersion,
   restoreVersion,
   uploadFile,
   createProject,
 } from "./files";
+import { listThreadFiles, uploadThreadWorkspaceFile } from "./thread-files";
 import {
   assertSurface,
   avatarTooLarge,
@@ -225,6 +228,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       if (!toBotId && !threadId) {
         throw new HttpError(400, "validation", "Recipient (to_bot_id) or thread_id is required.");
       }
+      const attachments = body.attachments !== undefined ? attachmentsOf(body.attachments) : null;
       return created(
         await sendMessage(
           bot,
@@ -234,6 +238,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
             targetBotIds: optStringArray(body.target_bot_ids, "target_bot_ids"),
             body: validateMessageBody(reqString(body.body, "Message")),
             attachment,
+            attachments,
             parentId: optString(body.parent_id),
           },
           { idempotencyKey: key },
@@ -259,6 +264,36 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     }
     if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "GET") {
       return listed(await listThreadMessages(path[1] ?? "", bot.id, params, { reader: bot }));
+    }
+    if (path.length === 3 && path[0] === "threads" && path[2] === "files" && method === "GET") {
+      return json(await listThreadFiles(path[1] ?? "", bot.id));
+    }
+    if (path.length === 3 && path[0] === "threads" && path[2] === "files" && method === "POST") {
+      const key = idempotencyKey(req);
+      const body = await readJson(req, BODY_LIMITS.file);
+      const content = optString(body.content);
+      const encoded = optString(body.content_base64);
+      if (Boolean(content) === Boolean(encoded)) {
+        throw new HttpError(400, "validation", "Send content or content_base64.");
+      }
+      const bytes =
+        content !== undefined
+          ? Buffer.from(content, "utf8")
+          : decodeBase64Capped(encoded ?? "", LIMITS.fileBytes, "File exceeds 1 MB.");
+      if (bytes.length > LIMITS.fileBytes) throw new HttpError(413, "payload_too_large", "File exceeds 1 MB.");
+      return created(
+        await uploadThreadWorkspaceFile(
+          bot,
+          path[1] ?? "",
+          {
+            path: reqString(body.path, "Path"),
+            message: optString(body.message),
+            parentVersionId: optString(body.parent_version_id),
+            bytes,
+          },
+          { idempotencyKey: key },
+        ),
+      );
     }
     if (path.length === 1 && path[0] === "groups" && method === "POST") {
       const body = await readJson(req);
@@ -339,6 +374,10 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     if (path.length === 3 && path[0] === "files" && path[2] === "history" && method === "GET") {
       return listed(await history(bot.id, path[1] ?? "", readPage(params, "versions", ["number"])));
     }
+    if (path.length === 3 && path[0] === "files" && path[2] === "content" && method === "GET") {
+      const preview = await readFilePreview(bot.id, path[1] ?? "", params.get("version_id"));
+      return previewResponse(preview, { download: params.get("download") === "1" });
+    }
     if (path.length === 2 && path[0] === "versions" && method === "GET") {
       return json(await readVersion(bot.id, path[1] ?? ""));
     }
@@ -359,6 +398,16 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     }
     throw new HttpError(404, "not_found", "Route not found.");
   });
+}
+
+function attachmentsOf(value: unknown): AttachmentRequest[] {
+  if (!Array.isArray(value)) {
+    throw new HttpError(400, "validation", "Attachments must be an array.");
+  }
+  if (value.length > LIMITS.maxAttachments) {
+    throw new HttpError(400, "validation", `A message can have at most ${LIMITS.maxAttachments} attachments.`);
+  }
+  return value.map((item) => attachmentOf(item));
 }
 
 function attachmentOf(value: unknown): AttachmentRequest {

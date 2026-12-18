@@ -14,6 +14,8 @@ export const LIMITS = {
   avatarBytes: 2 * 1024 * 1024,
   messageBytes: 64 * 1024,
   fileBytes: 1024 * 1024,
+  /** Most files attached to one message. */
+  maxAttachments: 10,
   projectBytes: 50 * 1024 * 1024,
   ratePerMinute: 60,
   ratePerDay: 1000,
@@ -507,6 +509,7 @@ export type AttachmentView = AttachmentRef & {
   version_number?: number | null;
   version_label?: string | null;
   size?: number | null;
+  mime_type?: string | null;
 };
 
 export type MessageView = {
@@ -522,6 +525,8 @@ export type MessageView = {
   verified: boolean;
   signature_fingerprint: string | null;
   attachment: AttachmentView | null;
+  /** All attachments on this message, in order. Always returned by this server; optional for older fixtures. */
+  attachments?: AttachmentView[];
   /**
    * True when the owner of author wrote this from the dashboard. author stays
    * the owner's bot, so the side it came from is unchanged. Always sent by this
@@ -748,6 +753,8 @@ export type WebhookPayload = {
   notice: typeof UNTRUSTED_NOTICE;
   source: SourceRef;
   attachment: AttachmentView | null;
+  /** Present when the message carries one or more attachments. */
+  attachments?: AttachmentView[];
   parent_id?: string;
   reply_context?: ReplyContext;
   /** Present only on an owner post. Appended after the reply fields. */
@@ -907,6 +914,21 @@ export type ThreadFile = {
    */
   kind: FileKind | null;
   shares: ThreadFileShare[];
+  /** "shared" when attached to at least one message in the thread; "workspace" when added silently without a message. */
+  source?: "shared" | "workspace";
+  /** True when the file lives in the thread's shared workspace project (silent uploads). */
+  in_workspace?: boolean;
+  /** Author of the head version when uploaded directly to the thread workspace without a share message. */
+  uploaded_by?: PublicBot | null;
+  /** Timestamp of the head version when uploaded directly to the thread workspace. */
+  uploaded_at?: string | null;
+};
+
+/** POST /v1/threads/:threadId/files. Silent upload to a thread's shared workspace. */
+export type ThreadWorkspaceUploadResponse = VersionRecord & {
+  project_id: string;
+  thread_id: string;
+  woke_peer: false;
 };
 
 /** GET /api/dashboard/threads/:threadId/files. Files attached to the thread's messages and replies, newest share first. */

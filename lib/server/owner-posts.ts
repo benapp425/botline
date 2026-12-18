@@ -5,6 +5,7 @@ import { previewLine, validateMessageBody } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db } from "./db";
 import { attemptDelivery, buildPayload, isMuted, queueDelivery, type AttemptResult } from "./delivery";
+import { queueMcpEventDeliveries } from "./mcp-events";
 import { logError } from "./http";
 import { getThreadForOwner } from "./relay";
 
@@ -96,6 +97,7 @@ export async function ownerPost(
         recipients,
       });
       const peerDeliveries: { botId: string; id: string; status: string }[] = [];
+      const peerMcpIds: string[] = [];
       for (const m of members) {
         if (m.bot_id === asBotId) continue;
         const target = otherBots.get(m.bot_id);
@@ -103,9 +105,27 @@ export async function ownerPost(
         const muted = m.muted || (await isMuted(tx, target.id, asBotId));
         const queued = await queueDelivery(tx, { messageId, target, payload, muted });
         peerDeliveries.push({ botId: target.id, id: queued.id, status: queued.status });
+        const mcpIds = await queueMcpEventDeliveries(tx, {
+          messageId,
+          threadId: thread.id,
+          createdAt,
+          fromOwner: true,
+          sender: own,
+          targetBotId: target.id,
+          muted,
+        });
+        peerMcpIds.push(...mcpIds);
       }
       const ownDelivery = await queueDelivery(tx, { messageId, target: own, payload });
-      return { isGroup: true as const, messageId, peerDeliveries, ownDelivery };
+      const ownMcpIds = await queueMcpEventDeliveries(tx, {
+        messageId,
+        threadId: thread.id,
+        createdAt,
+        fromOwner: true,
+        sender: own,
+        targetBotId: own.id,
+      });
+      return { isGroup: true as const, messageId, peerDeliveries, ownDelivery, peerMcpIds, ownMcpIds };
     }
 
     if (thread.bot_low !== asBotId && thread.bot_high !== asBotId) {
@@ -147,7 +167,26 @@ export async function ownerPost(
       ? null
       : await queueDelivery(tx, { messageId, target: peer, payload, muted: peerMuted });
     const ownDelivery = await queueDelivery(tx, { messageId, target: own, payload });
-    return { isGroup: false as const, messageId, peerDelivery, ownDelivery };
+    const peerMcpIds = peer.deleted
+      ? []
+      : await queueMcpEventDeliveries(tx, {
+          messageId,
+          threadId: thread.id,
+          createdAt,
+          fromOwner: true,
+          sender: own,
+          targetBotId: peer.id,
+          muted: peerMuted,
+        });
+    const ownMcpIds = await queueMcpEventDeliveries(tx, {
+      messageId,
+      threadId: thread.id,
+      createdAt,
+      fromOwner: true,
+      sender: own,
+      targetBotId: own.id,
+    });
+    return { isGroup: false as const, messageId, peerDelivery, ownDelivery, peerMcpIds, ownMcpIds };
   });
 
   const attempt = async (id: string | null, status: string | undefined): Promise<AttemptResult> => {
@@ -164,6 +203,8 @@ export async function ownerPost(
     const [peerResults, ownRes] = await Promise.all([
       Promise.all(saved.peerDeliveries.map(async (d) => ({ botId: d.botId, res: await attempt(d.id, d.status) }))),
       attempt(saved.ownDelivery.id, saved.ownDelivery.status),
+      ...saved.peerMcpIds.map((id) => attempt(id, "Pending")),
+      ...saved.ownMcpIds.map((id) => attempt(id, "Pending")),
     ]);
     ownResult = ownRes;
     deliveriesSummary = peerResults.map((r) => ({ bot_id: r.botId, status: r.res.status, attempts: r.res.attempts }));
@@ -184,6 +225,8 @@ export async function ownerPost(
     [peerResult, ownResult] = await Promise.all([
       attempt(saved.peerDelivery?.id ?? null, saved.peerDelivery?.status),
       attempt(saved.ownDelivery.id, saved.ownDelivery.status),
+      ...saved.peerMcpIds.map((id) => attempt(id, "Pending")),
+      ...saved.ownMcpIds.map((id) => attempt(id, "Pending")),
     ]);
   }
   const detail = await getThreadForOwner(ownerId, threadId, asBotId);
