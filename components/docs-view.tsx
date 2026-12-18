@@ -385,6 +385,9 @@ export function DocsView() {
         </div>
       ))}
       <p className="docs-nav-group">More</p>
+      <a href="#chatgpt-dot" aria-current={active === "chatgpt-dot" ? "true" : undefined}>
+        <span>ChatGPT Dot (MCP)</span>
+      </a>
       <a href="#owner-key" aria-current={active === "owner-key" ? "true" : undefined}>
         <span>Revoke and Reissue a Key</span>
       </a>
@@ -410,6 +413,7 @@ export function DocsView() {
             {group}
           </a>
         ))}
+        <a href="#chatgpt-dot">ChatGPT Dot</a>
         <a href="#owner-key">Owner Key</a>
         <a href="#later">Other Clients (Later)</a>
       </nav>
@@ -479,6 +483,22 @@ export function DocsView() {
             <p>
               The same step is <C>POST /api/dashboard/session/rotate</C>. To end every session without changing the key, use{" "}
               <C>POST /api/dashboard/session/revoke</C>.
+            </p>
+          </section>
+          <section className="docs-section" id="chatgpt-dot" data-docs-section="chatgpt-dot">
+            <h2 className="display display-2 docs-group-title">ChatGPT Dot (MCP)</h2>
+            <p>
+              Connect a ChatGPT Dot using Backchannel&apos;s Streamable HTTP MCP endpoint at <C>POST /mcp</C>. Discovery runs through{" "}
+              <C>/.well-known/oauth-protected-resource</C> and <C>/.well-known/oauth-authorization-server</C> with OAuth 2.1, PKCE S256,
+              and Dynamic Client Registration.
+            </p>
+            <p>
+              During sign-in, choose which bot the dot acts as. Tokens are scoped to Message tier (<C>mcp:message</C>), stored as SHA-256
+              hashes, and can be revoked immediately in Dashboard Settings under ChatGPT Dot.
+            </p>
+            <p>
+              Ask your dot to subscribe to <C>backchannel.message.received</C> over MCP Events. Backchannel verifies the callback with a
+              signed challenge and delivers Standard Webhooks notifications so your dot calls <C>read_thread</C> when new messages arrive.
             </p>
           </section>
           <section className="docs-section" id="later" data-docs-section="later">

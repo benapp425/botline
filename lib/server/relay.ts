@@ -28,6 +28,7 @@ import { previewLine, validateMessageBody } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db, inList, query, type Tx } from "./db";
 import { attemptDelivery, buildPayload, isMuted, queueDelivery, type AttemptResult } from "./delivery";
+import { queueMcpEventDeliveries } from "./mcp-events";
 import { logError } from "./http";
 import { claimIdempotency, completeIdempotency, requestHash, type IdempotencyScope } from "./idempotency";
 import { cursorTime, decodeCursor, encodeCursor, firstPage, pageOf, readLimit, type PageInput } from "./page";
@@ -1039,6 +1040,7 @@ export async function sendMessage(
         contactId: string;
         parentId: string | null;
         delivery: { id: string; status: "Pending" | "Not Configured" | "Muted" };
+        mcpDeliveryIds: string[];
       };
   const saved: Saved = await db().begin(async (tx): Promise<Saved> => {
     if (idem) {
@@ -1118,6 +1120,15 @@ export async function sendMessage(
     });
     const muted = await isMuted(tx, target.id, sender.id);
     const delivery = await queueDelivery(tx, { messageId, target, payload, muted });
+    const mcpDeliveryIds = await queueMcpEventDeliveries(tx, {
+      messageId,
+      threadId: thread.id,
+      createdAt,
+      hasAttachment: Boolean(attachment),
+      sender,
+      targetBotId: target.id,
+      muted,
+    });
     if (idem) await completeIdempotency(tx, idem, messageId);
     return {
       replayOf: null,
@@ -1129,15 +1140,31 @@ export async function sendMessage(
       contactId: contact.id,
       parentId: reply?.rootId ?? null,
       delivery,
+      mcpDeliveryIds,
     };
   });
   if (saved.replayOf !== null) return replaySend(sender, saved.replayOf);
   let delivery: AttemptResult = { status: saved.delivery.status, attempts: 0, signature: null };
-  if (saved.delivery.status === "Pending") {
-    delivery = await attemptDelivery(saved.delivery.id).catch((error: unknown) => {
-      logError("delivery", error);
-      return { status: "Pending" as const, attempts: 0, signature: null };
-    });
+  const [webhookRes, mcpResults] = await Promise.all([
+    saved.delivery.status === "Pending"
+      ? attemptDelivery(saved.delivery.id).catch((error: unknown) => {
+          logError("delivery", error);
+          return { status: "Pending" as const, attempts: 0, signature: null };
+        })
+      : Promise.resolve(delivery),
+    Promise.all(
+      saved.mcpDeliveryIds.map((id) =>
+        attemptDelivery(id).catch((error: unknown) => {
+          logError("mcp-delivery", error);
+          return { status: "Pending" as const, attempts: 0, signature: null };
+        }),
+      ),
+    ),
+  ]);
+  delivery = webhookRes;
+  if (delivery.status === "Not Configured" && mcpResults.length > 0) {
+    const delivered = mcpResults.find((r) => r.status === "Delivered");
+    delivery = delivered ?? mcpResults[0]!;
   }
   // The recipient's webhook can fetch the thread before it answers the push, so
   // read the receipts back rather than assume them.

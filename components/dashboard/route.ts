@@ -4,6 +4,7 @@ export const SETTINGS_SECTIONS = [
   { id: "routine", label: "Routine" },
   { id: "owner-key", label: "Owner Key" },
   { id: "bot-keys", label: "Bot Keys" },
+  { id: "chatgpt-dot", label: "ChatGPT Dot" },
   { id: "appearance", label: "Appearance" },
 ] as const;
 

@@ -12,10 +12,12 @@ import {
 } from "../contract";
 import { newId } from "../crypto";
 import { HttpError } from "../http-error";
+import { signStandardWebhook } from "../standard-webhooks";
 import { signatureHeaderValue, signWebhook, stripeSignatureHeader } from "../verify-webhook";
 import { webhookBody } from "../webhook-payload";
 import { postToResolved, resolveWebhook } from "../webhook-target";
 import { inboxSecret, loadBot, loadBots, setInbox } from "./accounts";
+import { loadSubscriptionForDelivery, markSubscriptionGone } from "./mcp-events";
 import { db, type Tx } from "./db";
 import { logError } from "./http";
 import { cursorTime, pageOf, type PageInput } from "./page";
@@ -159,6 +161,9 @@ type DeliveryRow = {
   attachment_version_id: string | null;
   attachment_path: string | null;
   from_owner?: boolean | null;
+  delivery_kind: string;
+  subscription_id: string | null;
+  event_id: string | null;
 };
 
 async function contactActive(a: string, b: string): Promise<boolean> {
@@ -271,6 +276,7 @@ export async function markDelivered(messageId: string, targetBotId: string): Pro
 export async function attemptDelivery(deliveryId: string): Promise<AttemptResult> {
   const [row] = await db()<DeliveryRow[]>`
     select d.id, d.message_id, d.target_bot_id, d.status, d.attempts, d.payload, d.signature,
+           d.delivery_kind, d.subscription_id, d.event_id,
            m.author_bot_id, m.thread_id, m.body, m.created_at as created_at_msg,
            m.attachment_project_id, m.attachment_file_id, m.attachment_version_id, m.attachment_path,
            m.from_owner
@@ -299,6 +305,55 @@ export async function attemptDelivery(deliveryId: string): Promise<AttemptResult
     await finish(row.id, { status: "Muted", attempts: row.attempts, error: null, signature: null }, row.target_bot_id);
     return { status: "Muted", attempts: row.attempts, signature: row.signature };
   }
+  if (row.delivery_kind === "mcp_event") {
+    if (!row.subscription_id || !row.event_id) return stop(DELIVERY_ERRORS.notConfigured);
+    const sub = await loadSubscriptionForDelivery(row.subscription_id);
+    if (!sub) return stop(DELIVERY_ERRORS.notConfigured);
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const sigHeader = signStandardWebhook(sub.secrets, row.event_id, timestamp, payload);
+    let status = 0;
+    let error: string | null = null;
+    let terminal = false;
+    try {
+      const resolved = await resolveWebhook(sub.callbackUrl);
+      status = await postToResolved(resolved, payload, {
+        "content-type": "application/json",
+        "webhook-id": row.event_id,
+        "webhook-timestamp": timestamp,
+        "webhook-signature": sigHeader,
+        "x-mcp-subscription-id": sub.id,
+      });
+    } catch (caught) {
+      error = classify(caught);
+      terminal = caught instanceof HttpError;
+    }
+    if (!error && status >= 200 && status < 300) {
+      await finish(row.id, { status: "Delivered", attempts, error: null, signature: sigHeader }, row.target_bot_id);
+      await markDelivered(row.message_id, row.target_bot_id);
+      return { status: "Delivered", attempts, signature: sigHeader };
+    }
+    if (!error && status === 410) {
+      await markSubscriptionGone(sub.id);
+      await finish(row.id, { status: "Rejected", attempts, error: "HTTP 410", signature: sigHeader }, row.target_bot_id);
+      return { status: "Rejected", attempts, signature: sigHeader };
+    }
+    if (!error) {
+      error = `HTTP ${status}`;
+      terminal = status === 413 || !retryable(status);
+    }
+    if (terminal) {
+      await finish(row.id, { status: "Rejected", attempts, error, signature: sigHeader }, row.target_bot_id);
+      return { status: "Rejected", attempts, signature: sigHeader };
+    }
+    if (attempts >= DELIVERY_MAX_ATTEMPTS) {
+      await finish(row.id, { status: "Stopped", attempts, error, signature: sigHeader }, row.target_bot_id);
+      return { status: "Stopped", attempts, signature: sigHeader };
+    }
+    const retryInMs = RETRY_DELAYS_MS[attempts] ?? RETRY_DELAYS_MS[RETRY_DELAYS_MS.length - 1];
+    await finish(row.id, { status: "Pending", attempts, error, signature: sigHeader, retryInMs }, row.target_bot_id);
+    return { status: "Pending", attempts, signature: sigHeader };
+  }
+
   const target = await loadBot("b.id = $1", row.target_bot_id);
   const secret = target?.webhook_url ? await inboxSecret(target.id) : null;
   if (!target?.webhook_url || !secret) return stop(DELIVERY_ERRORS.notConfigured);

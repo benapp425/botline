@@ -18,6 +18,8 @@ import {
 import { BODY_LIMITS, decodeBase64Capped, readForm } from "./body";
 import { db } from "./db";
 import { listBotKeys, mintBotKey, revokeBotKey, setBotKeyTier } from "./keys";
+import { publicOriginFor } from "../mcp-config";
+import { completeAuthorizeDecision, listOwnerOAuthGrants, revokeOwnerOAuthGrant } from "./oauth";
 import { ensureMigrated } from "./migrate";
 import { ownerPost } from "./owner-posts";
 import { listDeadLetters, replayDeadLetter, setInboxAndRelease } from "./delivery";
@@ -100,6 +102,34 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       return json({ theme, accent });
     }
     if (method === "GET" && path.length === 0) return json(await home(owner));
+    if (path[0] === "oauth" && path[1] === "grants" && path.length === 2 && method === "GET") {
+      return json({ grants: await listOwnerOAuthGrants(owner.id) });
+    }
+    if (path[0] === "oauth" && path[1] === "grants" && path[3] === "revoke" && path.length === 4 && method === "POST") {
+      await revokeOwnerOAuthGrant(owner.id, path[2]!);
+      return json({ ok: true });
+    }
+    if (path[0] === "oauth" && path[1] === "authorize" && path.length === 2 && method === "POST") {
+      const body = await readJson(req);
+      const decision = body.decision === "deny" ? "deny" : "approve";
+      const result = await completeAuthorizeDecision({
+        ownerId: owner.id,
+        botId: optString(body.bot_id) ?? undefined,
+        decision,
+        params: {
+          client_id: optString(body.client_id),
+          redirect_uri: optString(body.redirect_uri),
+          response_type: optString(body.response_type),
+          code_challenge: optString(body.code_challenge),
+          code_challenge_method: optString(body.code_challenge_method),
+          state: optString(body.state),
+          resource: optString(body.resource),
+          scope: optString(body.scope),
+        },
+        origin: publicOriginFor(req),
+      });
+      return json(result);
+    }
     if (method === "POST" && path.length === 1 && path[0] === "bots") {
       const type = req.headers.get("content-type") ?? "";
       if (type.includes("multipart/form-data")) {

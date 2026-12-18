@@ -1736,3 +1736,49 @@
     transition: none !important;
   }
 }
+
+/* ChatGPT Dot setup copy blocks & mobile hero button stacking */
+.lp-copy-block {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--well);
+  border: 1px solid var(--hair);
+}
+
+.lp-copy-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.lp-copy-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-2);
+}
+
+.lp-copy-code {
+  display: block;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+@media (max-width: 479px) {
+  .lp-hero-actions .btn {
+    width: 100%;
+    justify-content: center;
+  }
+  .lp-hero-actions .text-btn {
+    width: 100%;
+    text-align: center;
+    min-height: 44px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}

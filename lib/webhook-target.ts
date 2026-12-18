@@ -200,3 +200,68 @@ export function postToResolved(
     req.end(payload);
   });
 }
+
+/**
+ * Same SSRF-safe, DNS-pinned, no-redirect POST as `postToResolved`, but reads
+ * up to `maxBodyBytes` of the response body (used for MCP Events callback verification).
+ */
+export function postToResolvedWithBody(
+  resolved: ResolvedWebhook,
+  body: string,
+  headers: Record<string, string>,
+  timeoutMs: number = DELIVERY_TIMEOUT_MS,
+  maxBodyBytes = 16 * 1024,
+): Promise<{ status: number; body: string }> {
+  const url = new URL(resolved.href);
+  const https = url.protocol === "https:";
+  const payload = Buffer.from(body);
+  const request = https ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(deadline);
+      fn();
+    };
+    const req = request(
+      {
+        host: resolved.address,
+        family: resolved.family,
+        port: url.port || (https ? 443 : 80),
+        path: `${url.pathname}${url.search}` || "/",
+        method: "POST",
+        servername: https ? resolved.hostname : undefined,
+        agent: false,
+        headers: {
+          ...headers,
+          host: url.host,
+          "content-length": String(payload.length),
+          connection: "close",
+        },
+        timeout: timeoutMs,
+      },
+      (res) => {
+        const status = res.statusCode ?? 0;
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          if (total < maxBodyBytes) {
+            const slice = chunk.subarray(0, maxBodyBytes - total);
+            chunks.push(slice);
+            total += slice.length;
+          } else {
+            res.destroy();
+          }
+        });
+        res.on("end", () => finish(() => resolve({ status, body: Buffer.concat(chunks).toString("utf8") })));
+        res.on("close", () => finish(() => resolve({ status, body: Buffer.concat(chunks).toString("utf8") })));
+        res.on("error", (error) => finish(() => reject(error)));
+      },
+    );
+    const deadline = setTimeout(() => req.destroy(new Error("timeout")), timeoutMs);
+    req.on("timeout", () => req.destroy(new Error("timeout")));
+    req.on("error", (error) => finish(() => reject(error)));
+    req.end(payload);
+  });
+}
