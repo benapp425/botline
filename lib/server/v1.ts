@@ -217,7 +217,15 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
       );
     }
     if (path.length === 1 && path[0] === "invites" && method === "POST") {
-      return json(await createInvite(bot.id), 201);
+      const body = await readJson(req);
+      return json(
+        await createInvite(bot.id, {
+          autoApprove: body.auto_approve,
+          maxUses: body.max_uses,
+          origin: publicOriginFor(req),
+        }),
+        201,
+      );
     }
     if (path.length === 2 && path[0] === "invites" && path[1] === "accept" && method === "POST") {
       const body = await readJson(req);

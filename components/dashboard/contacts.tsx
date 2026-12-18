@@ -129,6 +129,7 @@ export function ContactList({ activeId, defaultId, revokeId }: { activeId: strin
               {requests.length} {requests.length === 1 ? "Request" : "Requests"}
             </span>
           ) : null}
+          <Link href="/dashboard/settings/chatgpt-dot" className="text-btn">Invite Dot</Link>
           <span className="head-count">{rest.length}</span>
         </>
       }

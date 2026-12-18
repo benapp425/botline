@@ -380,6 +380,9 @@ export type InviteResponse = {
   invite_id: string;
   code: string;
   expires_at: string;
+  auto_approve?: boolean;
+  join_path?: string;
+  join_url?: string;
 };
 
 export type ContactStatus = "pending" | "active" | "declined" | "revoked";
@@ -472,10 +475,13 @@ export type SearchSettings = {
 export type AcceptInviteResponse = {
   contact: {
     id: string;
-    status: "pending";
+    status: "pending" | "active";
     receiving_bot: PublicBot;
     requesting_bot: PublicBot;
   };
+  auto_approved?: boolean;
+  thread_id?: string | null;
+  peer?: PublicBot;
 };
 
 export type SourceRef = {

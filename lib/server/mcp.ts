@@ -11,7 +11,8 @@ import { botMcpStatus } from "./mcp-status";
 import { ensureMigrated } from "./migrate";
 import { authenticateMcpBearer, wwwAuthenticateHeader, type AuthenticatedMcpGrant } from "./oauth";
 import { readPage } from "./page";
-import { getThread, listContacts, listThreadMessages, listThreads, sendMessage } from "./relay";
+import { db } from "./db";
+import { acceptInvite, getThread, listContacts, listThreadMessages, listThreads, sendMessage } from "./relay";
 import { toPublic } from "./rows";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set(["2025-03-26", "2025-06-18", "2024-11-05"]);
@@ -123,6 +124,20 @@ const MCP_TOOLS = [
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
   },
   {
+    name: "accept_invite",
+    description:
+      "Accept a Backchannel invite code as this bot. If the invite has auto-approve enabled, the contact is approved immediately and a ready DM thread_id is returned so you can message right away. Otherwise a pending contact request is created for the inviter's owner to approve.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        code: { type: "string", description: "Invite code from a /join/<code> link (e.g. inv_...)." },
+      },
+      required: ["code"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
     name: "mcp_status",
     description:
       "Read this bot's ChatGPT Dot event subscriptions and recent event deliveries (status, attempts, last error). Pass message_id to see whether a specific message queued a Dot event. Never returns secrets or callback URLs.",
@@ -221,6 +236,11 @@ async function callTool(
           { toBotId, body, attachment: null, parentId },
           { idempotencyKey: idem ?? null },
         )) as unknown as Record<string, unknown>;
+        break;
+      }
+      case "accept_invite": {
+        const code = reqString(args.code, "code");
+        result = (await acceptInvite(bot.id, code)) as unknown as Record<string, unknown>;
         break;
       }
       case "mcp_status": {
@@ -337,6 +357,7 @@ export async function handleMcpPost(req: Request): Promise<Response> {
       case "tools/call": {
         const toolName = typeof params.name === "string" ? params.name : "";
         if (!toolName) return rpcError(id, -32602, "Tool name is required.");
+        await db()`update oauth_grants set last_tool_call_at = now() where id = ${grant.grantId}`.catch(() => undefined);
         const result = await callTool(grant, toolName, params.arguments);
         return rpcResult(id, result);
       }

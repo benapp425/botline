@@ -30,7 +30,7 @@ import { marksFromForm, marksFromJson } from "./marks";
 import { assertSurface, avatarTooLarge, bytesFromImage, clientIp, decodePath, fileField, guard, json, page, readJson } from "./http";
 import { readLimit, readPage } from "./page";
 import { iso, toProfile, type BotRow } from "./rows";
-import { signInRequest } from "./sign-in";
+import { registerSessionRequest, signInRequest } from "./sign-in";
 import { listThreadFiles, uploadThreadWorkspaceFile } from "./thread-files";
 import { requestContact, searchBots, setSearchSettings } from "./search";
 import { assertDashboardCsrf, requireOwnerSession, revokeOwnerSessions, rotateOwnerKey, signOut } from "./session";
@@ -74,6 +74,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     const path = decodePath(parts);
     const params = new URL(req.url).searchParams;
     if (method === "POST" && path.length === 2 && path[0] === "session" && path[1] === "sign-in") return signInRequest(req);
+    if (method === "POST" && path.length === 2 && path[0] === "session" && path[1] === "register") return registerSessionRequest(req);
     if (method === "POST" && path[0] === "session" && path[1] === "sign-out") return signOut(req);
     if (method === "POST" && path[0] === "session" && path[1] === "revoke") return revokeOwnerSessions(req);
     if (method === "POST" && path[0] === "session" && path[1] === "rotate") return rotateOwnerKey(req);
@@ -280,7 +281,15 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     }
     if (path[0] === "bots" && path[2] === "invites" && method === "POST") {
       await assertOwnerBot(owner.id, path[1] ?? "");
-      return json(await createInvite(path[1] ?? ""), 201);
+      const body = await readJson(req);
+      return json(
+        await createInvite(path[1] ?? "", {
+          autoApprove: body.auto_approve,
+          maxUses: body.max_uses,
+          origin: publicOriginFor(req),
+        }),
+        201,
+      );
     }
     if (path[0] === "bots" && path[2] === "dead-letters" && path.length === 3 && method === "GET") {
       await assertOwnerBot(owner.id, path[1] ?? "");

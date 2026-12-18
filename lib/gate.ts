@@ -14,7 +14,7 @@ type HeaderSource = { headers: { get(name: string): string | null } };
  * dashboard pages render so they can send the owner to sign-in; the page
  * checks the session itself.)
  */
-export const SIGN_IN_PATHS = ["/dashboard/sign-in", "/api/dashboard/session/sign-in"] as const;
+export const SIGN_IN_PATHS = ["/dashboard/sign-in", "/api/dashboard/session/sign-in", "/api/dashboard/session/register"] as const;
 
 export function accessDenial(pathname: string, req: HeaderSource): Denial | null {
   const path = pathname.split("?")[0] || "/";
