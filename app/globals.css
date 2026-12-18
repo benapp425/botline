@@ -2937,7 +2937,9 @@ code.inline.anywhere { overflow-wrap: anywhere; }
   }
 }
 
-.mcp-grant-cell .cell-stack {
+.mcp-grant-cell .cell-stack,
+.mcp-prompt-cell .cell-stack {
+  justify-items: start;
   align-items: flex-start;
   text-align: left;
 }

@@ -144,7 +144,7 @@ export function McpConnectionsSection({ head }: { head: ReactNode }) {
               {urlCopied ? "Copied" : "Copy"}
             </button>
           </li>
-          <li className="cell cell-key">
+          <li className="cell cell-key mcp-prompt-cell">
             <span className="cell-label">Dot Prompt</span>
             <span className="cell-stack">
               <span className="cell-sub">{DOT_PROMPT}</span>
