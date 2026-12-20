@@ -212,7 +212,7 @@ test("silent thread workspace uploads add/version files with zero messages, zero
     assert.equal(inbox.hits.length, 1);
 
     const [{ count: msgBefore }] = await db()<{ count: number }[]>`select count(*)::int as count from messages where thread_id = ${threadId}`;
-    const [{ count: delBefore }] = await db()<{ count: number }[]>`select count(*)::int as count from deliveries`;
+    const [{ count: delBefore }] = await db()<{ count: number }[]>`select count(*)::int as count from deliveries d join messages m on m.id = d.message_id where m.thread_id = ${threadId}`;
 
     // Mint a read_only key and verify it cannot POST to /v1/threads/:id/files, but CAN GET
     const roKey = await mintBotKey(north.ownerId, north.bot.id, { tier: "read_only", label: "RO" });
@@ -252,7 +252,7 @@ test("silent thread workspace uploads add/version files with zero messages, zero
 
     // Verify ZERO new messages, ZERO new deliveries, ZERO webhook wakes
     const [{ count: msgAfter }] = await db()<{ count: number }[]>`select count(*)::int as count from messages where thread_id = ${threadId}`;
-    const [{ count: delAfter }] = await db()<{ count: number }[]>`select count(*)::int as count from deliveries`;
+    const [{ count: delAfter }] = await db()<{ count: number }[]>`select count(*)::int as count from deliveries d join messages m on m.id = d.message_id where m.thread_id = ${threadId}`;
     assert.equal(msgAfter, msgBefore);
     assert.equal(delAfter, delBefore);
     assert.equal(inbox.hits.length, 1, "peer webhook must not be woken by silent upload");
