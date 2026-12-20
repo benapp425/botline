@@ -12,6 +12,7 @@ import { SettingsDetail, SettingsNav } from "@/components/dashboard/settings";
 import { statusDotClass } from "@/components/dashboard/status-dot";
 import { FileViewer, type ViewerEntry } from "@/components/dashboard/file-viewer";
 import { GroupAvatar } from "@/components/dashboard/group-avatar";
+import { ThreadScratchpad } from "@/components/dashboard/scratchpad";
 import { ThreadFiles, type FileTarget, type Jump } from "@/components/dashboard/thread-files";
 import { ThreadDetail, ThreadEmptyDetail, ThreadInfo, ThreadList } from "@/components/dashboard/threads";
 import { UsernameSearchProvider } from "@/components/dashboard/username-search";
@@ -216,7 +217,7 @@ function isShown(el: Element | null): boolean {
 }
 
 /** What the right side pane of a thread shows: its Info or its Files. */
-type Side = "info" | "files";
+type Side = "info" | "files" | "scratchpad";
 
 /** How long the shell marks the side pane as closing: Files' 180 ms close, with a little to spare. */
 export const SIDE_CLOSE_MS = 200;
@@ -226,11 +227,13 @@ function Frame({
   revoke,
   info,
   files,
+  scratchpad,
   overlay,
 }: {
   path: string[];
   revoke: string | null;
   info: boolean;
+  scratchpad: boolean;
   /** Null: not asked for. "": the Files list. A file id: that file, opened in the panel. */
   files: string | null;
   overlay: "owner-key" | null;
@@ -243,13 +246,13 @@ function Frame({
   const pathname = usePathname();
   /* The side pane belongs to the route it opened on, so a new route renders it closed from its first frame. */
   const [opened, setOpened] = useState<{ side: Side; path: string } | null>(
-    files !== null ? { side: "files", path: pathname } : info ? { side: "info", path: pathname } : null,
+    scratchpad ? { side: "scratchpad", path: pathname } : files !== null ? { side: "files", path: pathname } : info ? { side: "info", path: pathname } : null,
   );
   const side = opened && opened.path === pathname ? opened.side : null;
   const setSide = useCallback((next: Side | null) => setOpened(next ? { side: next, path: pathname } : null), [pathname]);
   const [lastPaneThread, setLastPaneThread] = useState<string | null>(null);
   /* The last side shown stays in the pane while it slides closed. */
-  const [shownSide, setShownSide] = useState<Side>(files !== null ? "files" : "info");
+  const [shownSide, setShownSide] = useState<Side>(scratchpad ? "scratchpad" : files !== null ? "files" : "info");
   const [sideStep, setSideStep] = useState(0);
   const [jump, setJump] = useState<Jump | null>(null);
   const [viewer, setViewer] = useState<{ threadId: string; items: ViewerEntry[]; index: number } | null>(null);
@@ -341,7 +344,11 @@ function Frame({
       setSide("info");
       setShownSide("info");
     }
-  }, [info, files, setSide]);
+    else if (scratchpad) {
+      setSide("scratchpad");
+      setShownSide("scratchpad");
+    }
+  }, [info, files, scratchpad, setSide]);
 
   const closeInfo = useCallback(() => {
     setSide(null);
@@ -430,6 +437,7 @@ function Frame({
         side={side}
         onToggleInfo={() => toggleSide("info")}
         onToggleFiles={() => toggleSide("files")}
+        onToggleScratchpad={() => toggleSide("scratchpad")}
         jump={jump}
         onOpenAttachment={(att, siblings, untrusted) => openAttachment(activeThread, att, siblings, untrusted)}
       />
@@ -528,14 +536,16 @@ function Frame({
       </main>
       <aside
         className="pane info"
-        aria-label={shownSide === "files" ? "Files" : "Info"}
+        aria-label={shownSide === "files" ? "Files" : shownSide === "scratchpad" ? "Scratchpad" : "Info"}
         aria-hidden={infoOpen ? undefined : true}
         inert={infoOpen ? undefined : true}
         onScroll={markScrolled}
       >
         <div className="info-inner">
           <div className="side-view" key={`${shownSide}-${sideStep}`} data-swap={sideStep > 0 ? "true" : undefined}>
-            {!paneThread ? null : shownSide === "files" ? (
+            {!paneThread ? null : shownSide === "scratchpad" ? (
+              <ThreadScratchpad key={paneThread} threadId={paneThread} onClose={closeInfo} />
+            ) : shownSide === "files" ? (
               <ThreadFiles
                 key={paneThread}
                 threadId={paneThread}
@@ -577,6 +587,7 @@ export function DashboardClient({
   revoke,
   info = false,
   files = null,
+  scratchpad = false,
   overlay = null,
   load = "ready",
 }: {
@@ -585,6 +596,7 @@ export function DashboardClient({
   revoke: string | null;
   info?: boolean;
   files?: string | null;
+  scratchpad?: boolean;
   overlay?: "owner-key" | null;
   load?: LoadStatus;
 }) {
@@ -595,7 +607,7 @@ export function DashboardClient({
    */
   const frame = (
     <UsernameSearchProvider>
-      <Frame path={path} revoke={revoke} info={info} files={files} overlay={overlay} />
+      <Frame path={path} revoke={revoke} info={info} files={files} scratchpad={scratchpad} overlay={overlay} />
     </UsernameSearchProvider>
   );
   if (DEMO) {

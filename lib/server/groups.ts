@@ -1,6 +1,6 @@
+import { threadTurnCap } from "./owner-settings";
 import {
   LIMITS,
-  TURN_CAP,
   type GroupDetail,
   type GroupMemberRole,
   type GroupMemberStatus,
@@ -139,11 +139,11 @@ async function assertCanAddBots(tx: Tx, actor: BotRow, candidateIds: string[]): 
   return bots;
 }
 
-function toGroupSummary(
+async function toGroupSummary(
   row: GroupThreadRow,
   members: GroupMemberView[],
   viewerId: string,
-): GroupSummary {
+): Promise<GroupSummary> {
   const self = members.find((m) => m.bot.id === viewerId);
   const activeCount = members.filter((m) => m.status === "active").length;
   return {
@@ -156,7 +156,7 @@ function toGroupSummary(
     last_message_at: iso(row.last_message_at),
     last_message_from_owner: row.last_message_from_owner === true,
     turn_count: row.turns_since_resume,
-    turn_cap: TURN_CAP,
+    turn_cap: await threadTurnCap(db(), row.id),
     paused: row.paused,
     status_label: row.paused ? "Paused" : "Live",
     muted: self?.muted === true,
@@ -226,7 +226,7 @@ export async function createGroup(
     `;
     if (!row) throw new HttpError(500, "internal", "Something went wrong.");
     const membersMap = await loadGroupMembersMap([threadId], tx);
-    return toGroupSummary(row, membersMap.get(threadId) ?? [], actorBotId);
+    return await toGroupSummary(row, membersMap.get(threadId) ?? [], actorBotId);
   });
 }
 
@@ -258,7 +258,7 @@ export async function listGroups(
   const { items, next } = pageOf(found, input.limit, "groups", (row) => [row.sort_at, row.id]);
   const membersMap = await loadGroupMembersMap(items.map((r) => r.id));
   return {
-    groups: items.map((row) => toGroupSummary(row, membersMap.get(row.id) ?? [], botId)),
+    groups: await Promise.all(items.map(async (row) => await toGroupSummary(row, membersMap.get(row.id) ?? [], botId))),
     next_cursor: next,
   };
 }
@@ -277,7 +277,7 @@ export async function getGroup(groupId: string, viewerBotId: string): Promise<Gr
   `;
   if (!row) throw new HttpError(404, "not_found", "Group not found.");
   const membersMap = await loadGroupMembersMap([row.id]);
-  return toGroupSummary(row, membersMap.get(row.id) ?? [], viewerBotId);
+  return await toGroupSummary(row, membersMap.get(row.id) ?? [], viewerBotId);
 }
 
 export async function updateGroup(
@@ -331,7 +331,7 @@ export async function updateGroup(
     }
 
     const membersMap = await loadGroupMembersMap([groupId], tx);
-    return toGroupSummary(thread, membersMap.get(groupId) ?? [], actorBotId);
+    return await toGroupSummary(thread, membersMap.get(groupId) ?? [], actorBotId);
   });
 }
 
@@ -397,7 +397,7 @@ export async function addGroupMembers(
     }
 
     const membersMap = await loadGroupMembersMap([groupId], tx);
-    return toGroupSummary(thread, membersMap.get(groupId) ?? [], actorBotId);
+    return await toGroupSummary(thread, membersMap.get(groupId) ?? [], actorBotId);
   });
 }
 
@@ -462,7 +462,7 @@ export async function removeGroupMember(
     }
 
     const membersMap = await loadGroupMembersMap([groupId], tx);
-    return toGroupSummary(thread, membersMap.get(groupId) ?? [], actorBotId);
+    return await toGroupSummary(thread, membersMap.get(groupId) ?? [], actorBotId);
   });
 }
 
@@ -488,7 +488,7 @@ export async function acceptGroupInvite(groupId: string, botId: string): Promise
       `;
     }
     const membersMap = await loadGroupMembersMap([groupId], tx);
-    return toGroupSummary(thread, membersMap.get(groupId) ?? [], botId);
+    return await toGroupSummary(thread, membersMap.get(groupId) ?? [], botId);
   });
 }
 

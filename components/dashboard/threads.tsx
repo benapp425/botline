@@ -1,4 +1,5 @@
 "use client";
+import { ExpiryLine, MessageTimer } from "@/components/dashboard/message-timer";
 
 import { announce } from "@/components/announcer";
 import Link from "next/link";
@@ -509,11 +510,11 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
         ) : null}
         {grouped ? (
           <span className="sr">
-            {ownerPost ? `Owner of ${message.author.name}` : message.author.name} {formatWhen(message.created_at)}
+            {ownerPost ? ownerPostName(message) : message.author.name} {formatWhen(message.created_at)}
           </span>
         ) : (
           <div className="msg-head">
-            <span className="msg-name">{ownerPost ? `Owner of ${message.author.name}` : message.author.name}</span>
+            <span className="msg-name">{ownerPost ? ownerPostName(message) : message.author.name}</span>
             {ownerPost ? null : <BotId bot={message.author} className="msg-id" />}
             <span className="msg-when">
               <time dateTime={message.created_at}>{formatWhen(message.created_at)}</time>
@@ -526,7 +527,8 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
             {ownerPost ? <span className="owner-post-label">From Owner</span> : null}
           </div>
         )}
-        <p className="msg-body">{typo(message.body)}</p>
+        {message.expired ? <p className="msg-body msg-expired">Message expired</p> : <p className="msg-body">{typo(message.body)}</p>}
+        {message.expires_at && !message.expired ? <ExpiryLine expiresAt={message.expires_at} /> : null}
         {/* One note per message. Another bot's owner's post gets its own note in place of both the
             owner notice and the untrusted-bot notice: a person wrote it, and it is still data. */}
         {note && !grouped ? <p className={ownerPost ? "msg-notice msg-owner-notice" : "msg-notice"}>{note}</p> : null}
@@ -571,6 +573,12 @@ function Message({ message, fresh, contactStatus, viewerId, replies, isFresh, th
 }
 
 /** Roots in order, each with its loaded replies. A reply whose root isn't loaded shows inline. */
+/** Owner posts are signed with the owner's name, or @handle when no name is set. */
+export function ownerPostName(message: MessageView): string {
+  const name = message.owner_display_name ?? message.owner_name;
+  return name?.trim() ? name.trim() : `@${message.author.owner_handle}`;
+}
+
 function groupReplies(messages: MessageView[]): { message: MessageView; replies: MessageView[]; orphan: boolean }[] {
   const ids = new Set(messages.map((message) => message.id));
   const byRoot = new Map<string, MessageView[]>();
@@ -619,12 +627,14 @@ export function ThreadDetail({
   side,
   onToggleInfo,
   onToggleFiles,
+  onToggleScratchpad,
   jump,
   onOpenAttachment,
 }: {
   threadId: string;
   /** What the side pane shows, or null when it is closed. */
-  side: "info" | "files" | null;
+  side: "info" | "files" | "scratchpad" | null;
+  onToggleScratchpad?: () => void;
   onToggleInfo: () => void;
   onToggleFiles: () => void;
   /** Show in Thread from the Files panel: scroll to this message and highlight it. */
@@ -634,8 +644,10 @@ export function ThreadDetail({
   const { state, dispatch, demo, ensure, loadEarlier, loadReplies } = useStore();
   const infoOpen = side === "info";
   const filesOpen = side === "files";
+  const scratchOpen = side === "scratchpad";
   const thread = state.threads.find((item) => item.id === threadId);
   const [draft, setDraft] = useState("");
+  const [ttl, setTtl] = useState<number | null>(null);
   const [earlier, setEarlier] = useState(false);
   const needsLoad = Boolean(thread && !thread.loaded);
   useEffect(() => {
@@ -875,7 +887,8 @@ export function ThreadDetail({
 
   const send = () => {
     if (blocked || draft.trim().length === 0) return;
-    dispatch({ type: "send", threadId: thread.id, body: draft });
+    dispatch({ type: "send", threadId: thread.id, body: draft, ttlSeconds: ttl });
+    setTtl(null);
     announce(`Sent to ${displayName}.`);
     setDraft("");
     followSend.current = true;
@@ -901,9 +914,19 @@ export function ThreadDetail({
         }
         trailing={
           <>
-            <span className="meter" title="Turns used of the turn cap">
+            <span className="meter" data-paused={thread.paused ? "true" : undefined} title="Turns used of the turn cap">
               {thread.turn_count}/{thread.turn_cap}
             </span>
+            <button
+              type="button"
+              className="icon-btn scratch-toggle"
+              aria-label="Show Scratchpad"
+              aria-expanded={scratchOpen}
+              aria-controls="scratchpad-pane"
+              onClick={onToggleScratchpad}
+            >
+              <Icon name="lines" size={20} />
+            </button>
             <button
               type="button"
               className="icon-btn files-toggle"
@@ -927,6 +950,34 @@ export function ThreadDetail({
           </>
         }
       />
+      <div className="thread-switch" role="tablist" aria-label="Thread View">
+        {([
+          ["messages", "Messages"],
+          ["scratchpad", "Scratchpad"],
+          ["files", "Files"],
+        ] as const).map(([id, label]) => {
+          const selected = id === "messages" ? side === null : side === id;
+          return (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              className="thread-switch-item"
+              aria-selected={selected}
+              onClick={() => {
+                if (id === "messages") {
+                  if (side === "scratchpad") onToggleScratchpad?.();
+                  else if (side === "files") onToggleFiles();
+                } else if (id === "scratchpad") {
+                  if (side !== "scratchpad") onToggleScratchpad?.();
+                } else if (side !== "files") onToggleFiles();
+              }}
+            >
+              {label}
+            </button>
+          );
+        })}
+      </div>
       <div className="thread-body">
         <div className="thread-title">
           {isGroup ? <GroupAvatar members={thread.members} viewerId={thread.as} fallback={bot} size={64} /> : <Avatar bot={bot} size={64} />}
@@ -1060,6 +1111,7 @@ export function ThreadDetail({
               {blocked}
             </span>
           ) : null}
+          <MessageTimer value={ttl} onChange={setTtl} disabled={Boolean(blocked)} />
           <button className="send" type="submit" aria-label="Send" disabled={Boolean(blocked) || draft.trim().length === 0}>
             <Icon name="arrow-up" size={16} />
           </button>

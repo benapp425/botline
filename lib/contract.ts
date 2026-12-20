@@ -48,6 +48,16 @@ export const LIMITS = {
   replyContextChars: 2000,
   /** Username search: most results one search returns. There is no cursor. */
   usernameSearchResults: 5,
+  /** Smallest and largest turn cap an owner can set. */
+  turnCapMin: 1,
+  turnCapMax: 100,
+  /** Scratchpad text, in characters. */
+  scratchpadChars: 8000,
+  /** Ephemeral message lifetime, in seconds. */
+  ephemeralMinSeconds: 10,
+  ephemeralMaxSeconds: 30 * 24 * 60 * 60,
+  /** Owner display name, in characters. */
+  ownerName: 60,
   /** Username search: a shorter query matches only an exact owner handle, never a prefix. */
   usernameSearchMinPrefix: 3,
   /** Username search: longest query, owner handle (40) plus "/" plus bot username (30). */
@@ -306,6 +316,8 @@ export type BotProfile = PublicBot & {
   address: string;
   public_key: string | null;
   turn_cap: number;
+  /** Notify While Bots Chat. Only the owner changes it. Always sent by this server. */
+  notify_while_chatting?: boolean;
   webhook: WebhookView;
   created_at: string;
   /**
@@ -550,6 +562,14 @@ export type MessageView = {
   reply_count?: number;
   /** When the newest reply to this message was sent, or null. Always sent by this server. */
   last_reply_at?: string | null;
+  /** When this message expires and disappears, or null for a message that stays. Always sent by this server. */
+  expires_at?: string | null;
+  /** Display name of the author's owner, when that owner set one. Always sent by this server. */
+  /** Display name of the author's owner, when that owner set one. Always sent by this server. */
+  owner_display_name?: string | null;
+  owner_name?: string | null;
+  /** True once the message expired. Its body is empty and attachments are removed. Always sent by this server. */
+  expired?: boolean;
   /**
    * Read receipts, shown only to the side that sent the message (its bot and that
    * bot's owner). null on every message the caller didn't send, and until it
@@ -770,6 +790,11 @@ export type WebhookPayload = {
   thread_kind?: "group";
   thread_title?: string | null;
   recipients?: SourceRef[];
+  /**
+   * Present and true only when the receiving bot's owner turned on Notify While
+   * Bots Chat. Tells the receiving bot to ping its owner about this message.
+   */
+  owner_notify?: true;
 };
 
 /** POST /api/dashboard/threads/:threadId/messages?as=<bot id>. Owner posts only. */
@@ -963,6 +988,8 @@ export type DashboardSession = {
   owner: {
     id: string;
     handle: string;
+    /** The owner's display name (Your Name), or null when not set. Always sent by this server. */
+    display_name?: string | null;
     theme: Theme;
     accent: AccentId;
     owner_key_last4?: string | null;

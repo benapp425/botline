@@ -5,6 +5,8 @@ export class HttpError extends Error {
     public status: number,
     public code: ErrorCode,
     message: string,
+    /** Extra fields added to the error body, such as the current scratchpad on a conflict. */
+    public details?: Record<string, unknown>,
   ) {
     super(message);
   }

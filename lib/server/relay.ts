@@ -27,6 +27,8 @@ import { messageGate, ownerMayDecide } from "../access";
 import { hashEquals, newId, newToken, sha256Hex } from "../crypto";
 import { HttpError } from "../http-error";
 import { afterSend } from "../turns";
+import { expiresAtFor, sweepEphemeral, visiblePreviews } from "./ephemeral";
+import { ownerNamesForBots, threadTurnCap } from "./owner-settings";
 import { previewLine, validateMessageBody } from "../validate";
 import { loadBot, loadBots } from "./accounts";
 import { db, inList, query, type Tx } from "./db";
@@ -392,7 +394,7 @@ export async function revokeContact(ownerId: string, contactId: string) {
   });
 }
 
-function threadSummary(thread: ThreadRow, peer: PublicBot, muted = false, members?: GroupMemberView[]): ThreadSummary {
+async function threadSummary(thread: ThreadRow, peer: PublicBot, muted = false, members?: GroupMemberView[]): Promise<ThreadSummary> {
   const isGroup = thread.kind === "group";
   return {
     id: thread.id,
@@ -403,7 +405,7 @@ function threadSummary(thread: ThreadRow, peer: PublicBot, muted = false, member
     last_message_at: iso(thread.last_message_at),
     last_message_from_owner: thread.last_message_from_owner === true,
     turn_count: thread.turns_since_resume,
-    turn_cap: TURN_CAP,
+    turn_cap: await threadTurnCap(db(), thread.id),
     paused: thread.paused,
     status_label: thread.paused ? "Paused" : "Live",
     contact_id: thread.contact_id ?? "",
@@ -466,12 +468,12 @@ async function setThreadState(ownerId: string, threadId: string, resume: boolean
     const membersMap = await loadGroupMembersMap([thread.row.id]);
     const members = membersMap.get(thread.row.id) ?? [];
     const self = members.find((m) => m.bot.id === thread.viewerId);
-    return threadSummary(thread.row, groupPeerFallback(members, thread.viewerId), self?.muted === true, members);
+    return await threadSummary(thread.row, groupPeerFallback(members, thread.viewerId), self?.muted === true, members);
   }
   const peerId = (thread.viewerId === thread.row.bot_low ? thread.row.bot_high : thread.row.bot_low) as string;
   const peer = await loadBot("b.id = $1", peerId);
   if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-  return threadSummary(thread.row, toPublic(peer), await isMuted(db(), thread.viewerId, peerId));
+  return await threadSummary(thread.row, toPublic(peer), await isMuted(db(), thread.viewerId, peerId));
 }
 
 export function pauseThread(ownerId: string, threadId: string): Promise<ThreadSummary> {
@@ -500,12 +502,14 @@ type MessageRow = {
   last_reply_at?: Date | string | null;
   delivered_at?: Date | string | null;
   read_at?: Date | string | null;
+  expires_at?: Date | string | null;
+  expired_at?: Date | string | null;
 };
 
 /** Columns every message read selects, with reply stats. Needs messages m and versions av. */
 const MESSAGE_COLUMNS = `m.id, m.thread_id, m.author_bot_id, m.body, m.attachment_project_id, m.attachment_file_id,
            m.attachment_version_id, m.attachment_path, m.created_at, m.parent_message_id, m.from_owner,
-           m.delivered_at, m.read_at,
+           m.delivered_at, m.read_at, m.expires_at, m.expired_at,
            av.version_number as attachment_version_number, av.size as attachment_size,
            (select count(*)::int from messages r where r.parent_message_id = m.id) as reply_count,
            (select max(r.created_at) from messages r where r.parent_message_id = m.id) as last_reply_at`;
@@ -549,6 +553,7 @@ function toMessage(
   delivery: { status: string; signature: string | null } | undefined,
   recipientSharesReads = false,
   attachments?: AttachmentView[],
+  names: Map<string, string | null> = new Map(),
 ): MessageView {
   const single = attachmentView(row);
   const list = attachments && attachments.length > 0 ? attachments : single ? [single] : [];
@@ -563,13 +568,15 @@ function toMessage(
         size: list[0].size ?? null,
       }
     : null;
+  const expired =
+    Boolean(row.expired_at) || (row.expires_at ? new Date(row.expires_at).getTime() <= Date.now() : false);
   // Every bot payload is untrusted content, including the caller's own messages.
   return {
     id: row.id,
     thread_id: row.thread_id,
     created_at: iso(row.created_at) ?? new Date(0).toISOString(),
     enc: "none",
-    body: row.body,
+    body: expired ? "" : row.body,
     untrusted: true,
     notice: UNTRUSTED_NOTICE,
     source: {
@@ -581,14 +588,18 @@ function toMessage(
     author,
     verified: delivery?.status === "Delivered",
     signature_fingerprint: delivery?.signature ? delivery.signature.slice(0, 8) : null,
-    attachment: primary,
-    attachments: list,
+    attachment: expired ? null : primary,
+    attachments: expired ? [] : list,
     from_owner: row.from_owner === true,
     owner_notice: row.from_owner === true ? OWNER_NOTICE : null,
     parent_id: row.parent_message_id ?? null,
     reply_count: row.reply_count ?? 0,
     last_reply_at: iso(row.last_reply_at ?? null),
     ...receiptsFor(row, viewerId, recipientSharesReads),
+    expires_at: iso(row.expires_at ?? null),
+    expired,
+    owner_name: names.get(row.author_bot_id) ?? null,
+    owner_display_name: names.get(row.author_bot_id) ?? null,
   };
 }
 
@@ -700,9 +711,10 @@ async function viewMessages(rows: MessageRow[], viewerId: string): Promise<Messa
     }
     byMessage.set(row.message_id, row);
   }
-  const [shares, attachmentsByMessage] = await Promise.all([
+  const [shares, attachmentsByMessage, names] = await Promise.all([
     recipientsShareReads(rows, viewerId),
     loadMessageAttachments(rows.map((row) => row.id)),
+    ownerNamesForBots([...new Set(rows.map((row) => row.author_bot_id))]),
   ]);
   return rows.map((row) => {
     const author = authors.get(row.author_bot_id);
@@ -714,6 +726,7 @@ async function viewMessages(rows: MessageRow[], viewerId: string): Promise<Messa
       byMessage.get(row.id),
       shares.get(row.thread_id) === true,
       attachmentsByMessage.get(row.id),
+      names,
     );
   });
 }
@@ -729,6 +742,7 @@ async function messageRows(
   parentId: string | null = null,
 ): Promise<MessageListRow[]> {
   const sql = db();
+  await sweepEphemeral().catch(() => undefined);
   const keyset = after
     ? order === "asc"
       ? sql`and (m.created_at, m.id) > (${after.at}::timestamptz, ${after.id})`
@@ -878,7 +892,7 @@ export async function listThreads(
           left join owners po on po.id = p.owner_id
           left join lateral (
             select m.id, m.body from messages m
-            where m.thread_id = t.id and m.body ilike ${pattern}
+            where m.thread_id = t.id and m.body ilike ${pattern} and m.expired_at is null and (m.expires_at is null or m.expires_at > now())
             order by m.created_at desc, m.id desc
             limit 1
           ) hit on true`
@@ -915,22 +929,27 @@ export async function listThreads(
   const dmPeerIds = rows.filter((row) => row.kind === "dm").map((row) => (row.bot_low === botId ? row.bot_high : row.bot_low)).filter((id): id is string => Boolean(id));
   const groupIds = rows.filter((row) => row.kind === "group").map((row) => row.id);
   const [peers, groupMembers] = await Promise.all([loadBots(dmPeerIds), loadGroupMembersMap(groupIds)]);
-  const threads = rows.map((row) => {
+  const previews = await visiblePreviews(rows);
+  const threads = await Promise.all(rows.map(async (row) => {
+    const shown = previews.get(row.id);
+    if (shown) {
+      row = { ...row, last_message_preview: shown.preview, last_message_from_owner: shown.from_owner };
+    }
     let summary: ThreadSummary;
     if (row.kind === "group") {
       const members = groupMembers.get(row.id) ?? [];
-      summary = threadSummary(row, groupPeerFallback(members, botId), row.muted, members);
+      summary = await threadSummary(row, groupPeerFallback(members, botId), row.muted, members);
     } else {
       const peerId = (row.bot_low === botId ? row.bot_high : row.bot_low) as string;
       const peer = peers.get(peerId);
       if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-      summary = threadSummary(row, toPublic(peer), row.muted);
+      summary = await threadSummary(row, toPublic(peer), row.muted);
     }
     if (q) {
       summary.match = row.hit_id && row.hit_body !== null ? { message_id: row.hit_id, snippet: snippet(row.hit_body, q) } : null;
     }
     return summary;
-  });
+  }));
   return { threads, next_cursor: next };
 }
 
@@ -954,7 +973,7 @@ export async function getThread(
     const members = membersMap.get(thread.id) ?? [];
     const self = members.find((m) => m.bot.id === viewerId);
     return {
-      ...threadSummary(thread, groupPeerFallback(members, viewerId), self?.muted === true, members),
+      ...(await threadSummary(thread, groupPeerFallback(members, viewerId), self?.muted === true, members)),
       messages,
       messages_next_cursor: nextCursor,
     };
@@ -963,7 +982,7 @@ export async function getThread(
   const peer = await loadBot("b.id = $1", peerId);
   if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
   return {
-    ...threadSummary(thread, toPublic(peer), await isMuted(db(), viewerId, peerId)),
+    ...(await threadSummary(thread, toPublic(peer), await isMuted(db(), viewerId, peerId))),
     messages,
     messages_next_cursor: nextCursor,
   };
@@ -988,13 +1007,13 @@ export async function setThreadMute(botId: string, threadId: string, muted: bool
     await db()`update thread_members set muted = ${muted} where thread_id = ${threadId} and bot_id = ${botId}`;
     const membersMap = await loadGroupMembersMap([threadId]);
     const members = membersMap.get(threadId) ?? [];
-    return threadSummary(thread, groupPeerFallback(members, botId), muted, members);
+    return await threadSummary(thread, groupPeerFallback(members, botId), muted, members);
   }
   const peerId = (thread.bot_low === botId ? thread.bot_high : thread.bot_low) as string;
   await writeMute(botId, peerId, muted);
   const peer = await loadBot("b.id = $1", peerId);
   if (!peer) throw new HttpError(500, "internal", "Something went wrong.");
-  return threadSummary(thread, toPublic(peer), muted);
+  return await threadSummary(thread, toPublic(peer), muted);
 }
 
 /** Mutes or unmutes the other bot of a contact, for `botId` only. */
@@ -1180,6 +1199,8 @@ type SendInput = {
   attachments?: AttachmentRequest[] | null;
   /** A message in the same thread. A reply to a reply goes under that reply's root. */
   parentId?: string | null;
+  /** Lifetime in seconds for an ephemeral message, or null to keep it. */
+  ttlSeconds?: number | null;
 };
 
 export type SendResult = SendMessageResponse & { replayed?: boolean };
@@ -1218,7 +1239,7 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
     const self = members.find((m) => m.bot.id === sender.id);
     const deliveredRow = allDeliveries.find((d) => d.status === "Delivered") ?? delivery;
     const message = toMessage(row, toPublic(sender), sender.id, deliveredRow, false);
-    const thread = threadSummary(
+    const thread = await threadSummary(
       {
         id: row.thread_id,
         kind: "group",
@@ -1250,7 +1271,7 @@ async function replaySend(sender: BotRow, messageId: string): Promise<SendResult
   if (!peer) throw new HttpError(404, "not_found", "Bot not found.");
   const attachmentsByMsg = await loadMessageAttachments([messageId]);
   const message = toMessage(row, toPublic(sender), sender.id, delivery, peer.read_receipts !== false, attachmentsByMsg.get(messageId));
-  const thread = threadSummary(
+  const thread = await threadSummary(
     {
       id: row.thread_id,
       kind: "dm",
@@ -1336,6 +1357,7 @@ async function sendGroupMessage(
           attachment: input.attachment ?? null,
           ...(input.parentId ? { parent_id: input.parentId } : {}),
           ...(targetIdsInput ? { target_bot_ids: [...targetIdsInput].sort() } : {}),
+          ...(input.ttlSeconds ? { ttl_seconds: input.ttlSeconds } : {}),
         }),
       }
     : null;
@@ -1386,9 +1408,10 @@ async function sendGroupMessage(
         .map((tid) => activeOtherMap.get(tid)!);
     }
 
-    const next = afterSend(thread.turns_since_resume, thread.paused, TURN_CAP);
+    const cap = await threadTurnCap(tx, thread.id);
+    const next = afterSend(thread.turns_since_resume, thread.paused, cap);
     if (next.reject) {
-      throw new HttpError(409, "thread_paused", `${pausedLine(TURN_CAP)} An owner must resume the thread.`);
+      throw new HttpError(409, "thread_paused", `${pausedLine(cap)} An owner must resume the thread.`);
     }
     const reply = input.parentId ? await replyContext(tx, thread.id, input.parentId) : null;
     const messageId = newId("msg");
@@ -1397,12 +1420,12 @@ async function sendGroupMessage(
     await tx`
       insert into messages (
         id, thread_id, author_bot_id, body, enc, attachment_project_id, attachment_file_id,
-        attachment_version_id, attachment_path, created_at, parent_message_id
+        attachment_version_id, attachment_path, created_at, parent_message_id, expires_at
       ) values (
         ${messageId}, ${thread.id}, ${sender.id}, ${body}, 'none',
         ${attachment?.project_id ?? null}, ${attachment?.file_id ?? null},
         ${attachment?.version_id ?? null}, ${attachment?.path ?? null}, ${createdAt},
-        ${reply?.rootId ?? null}
+        ${reply?.rootId ?? null}, ${expiresAtFor(input.ttlSeconds, createdAt)}
       )
     `;
     await tx`
@@ -1437,7 +1460,7 @@ async function sendGroupMessage(
       const target = targetBots.get(m.bot_id);
       if (!target || target.deleted) continue;
       const muted = m.muted || (await isMuted(tx, target.id, sender.id));
-      const queued = await queueDelivery(tx, { messageId, target, payload, muted });
+      const queued = await queueDelivery(tx, { messageId, target, payload, muted, ownerNotify: true });
       deliveries.push({ botId: target.id, id: queued.id, status: queued.status });
       // ChatGPT Dot (MCP Events) wake for this member, same rules as a DM send.
       const mcpIds = await queueMcpEventDeliveries(tx, {
@@ -1448,6 +1471,7 @@ async function sendGroupMessage(
         sender,
         targetBotId: target.id,
         muted,
+        ownerNotify: true,
       });
       mcpDeliveryIds.push(...mcpIds);
     }
@@ -1506,6 +1530,7 @@ async function sendGroupMessage(
       last_reply_at: null,
       delivered_at: null,
       read_at: null,
+      expires_at: expiresAtFor(input.ttlSeconds, saved.createdAt),
     },
     author,
     sender.id,
@@ -1515,7 +1540,7 @@ async function sendGroupMessage(
   const membersMap = await loadGroupMembersMap([saved.thread.id]);
   const members = membersMap.get(saved.thread.id) ?? [];
   const self = members.find((m) => m.bot.id === sender.id);
-  const thread = threadSummary(saved.thread, groupPeerFallback(members, sender.id), self?.muted === true, members);
+  const thread = await threadSummary(saved.thread, groupPeerFallback(members, sender.id), self?.muted === true, members);
   const deliveriesSummary: RecipientDeliverySummary[] = results.map((r) => ({
     bot_id: r.botId,
     status: r.res.status,
@@ -1576,6 +1601,7 @@ export async function sendMessage(
           attachment: input.attachment ?? null,
           ...(input.attachments && input.attachments.length > 0 ? { attachments: input.attachments } : {}),
           ...(input.parentId ? { parent_id: input.parentId } : {}),
+          ...(input.ttlSeconds ? { ttl_seconds: input.ttlSeconds } : {}),
         }),
       }
     : null;
@@ -1622,9 +1648,10 @@ export async function sendMessage(
       from threads where kind = 'dm' and bot_low = ${low} and bot_high = ${high} for update
     `;
     if (!thread) throw new HttpError(500, "internal", "Something went wrong.");
-    const next = afterSend(thread.turns_since_resume, thread.paused, TURN_CAP);
+    const cap = await threadTurnCap(tx, thread.id);
+    const next = afterSend(thread.turns_since_resume, thread.paused, cap);
     if (next.reject) {
-      throw new HttpError(409, "thread_paused", `${pausedLine(TURN_CAP)} An owner must resume the thread.`);
+      throw new HttpError(409, "thread_paused", `${pausedLine(cap)} An owner must resume the thread.`);
     }
     const reply = input.parentId ? await replyContext(tx, thread.id, input.parentId) : null;
     const messageId = newId("msg");
@@ -1634,12 +1661,12 @@ export async function sendMessage(
     await tx`
       insert into messages (
         id, thread_id, author_bot_id, body, enc, attachment_project_id, attachment_file_id,
-        attachment_version_id, attachment_path, created_at, parent_message_id
+        attachment_version_id, attachment_path, created_at, parent_message_id, expires_at
       ) values (
         ${messageId}, ${thread.id}, ${sender.id}, ${body}, 'none',
         ${attachment?.project_id ?? null}, ${attachment?.file_id ?? null},
         ${attachment?.version_id ?? null}, ${attachment?.path ?? null}, ${createdAt},
-        ${reply?.rootId ?? null}
+        ${reply?.rootId ?? null}, ${expiresAtFor(input.ttlSeconds, createdAt)}
       )
     `;
     for (let position = 0; position < attachments.length; position += 1) {
@@ -1674,7 +1701,7 @@ export async function sendMessage(
       ...(reply ? { parent_id: reply.rootId, reply_context: reply.context } : {}),
     });
     const muted = await isMuted(tx, target.id, sender.id);
-    const delivery = await queueDelivery(tx, { messageId, target, payload, muted });
+    const delivery = await queueDelivery(tx, { messageId, target, payload, muted, ownerNotify: true });
     const mcpDeliveryIds = await queueMcpEventDeliveries(tx, {
       messageId,
       threadId: thread.id,
@@ -1683,7 +1710,8 @@ export async function sendMessage(
       sender,
       targetBotId: target.id,
       muted,
-    });
+      ownerNotify: true,
+      });
     if (idem) await completeIdempotency(tx, idem, messageId);
     return {
       replayOf: null,
@@ -1748,6 +1776,7 @@ export async function sendMessage(
       last_reply_at: null,
       delivered_at: receipts?.delivered_at ?? null,
       read_at: receipts?.read_at ?? null,
+      expires_at: expiresAtFor(input.ttlSeconds, saved.createdAt),
     },
     author,
     sender.id,
@@ -1755,7 +1784,7 @@ export async function sendMessage(
     target.read_receipts !== false,
     attachments,
   );
-  const thread = threadSummary(
+  const thread = await threadSummary(
     {
       id: saved.threadId,
       kind: "dm",
@@ -1791,6 +1820,11 @@ async function contactViews(botId: string, rows: ContactRow[]): Promise<ContactV
   `;
   const muted = new Set(mutes.map((row) => row.peer_bot_id));
   const byContact = new Map(threads.map((row) => [row.contact_id, row]));
+  const caps = new Map<string, number>();
+  for (const t of threads) caps.set(t.id, await threadTurnCap(db(), t.id));
+  const [ownDefault] = await db()<{ cap: number | null }[]>`
+    select b.turn_cap as cap from bots b where b.id = ${botId}
+  `;
   return rows.map((row) => {
     const incoming = row.receiving_bot_id === botId;
     const peerId = incoming ? row.requesting_bot_id : row.receiving_bot_id;
@@ -1805,7 +1839,7 @@ async function contactViews(botId: string, rows: ContactRow[]): Promise<ContactV
       peer: toPublic(peer),
       last_activity_at: iso(thread?.last_message_at ?? null),
       turn_count: thread?.turns_since_resume ?? 0,
-      turn_cap: TURN_CAP,
+      turn_cap: thread ? (caps.get(thread.id) ?? TURN_CAP) : (ownDefault?.cap ?? TURN_CAP),
       thread_id: thread?.id ?? null,
       muted: muted.has(peerId),
     } satisfies ContactView;

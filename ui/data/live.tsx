@@ -95,6 +95,7 @@ function initialState(session: DashboardSession): DashState {
     projects: [],
     deadLetters: [],
     ownerKey: { last4: session.owner?.owner_key_last4 ?? null, issued_at: session.owner?.owner_key_issued_at ?? null },
+    account: { handle: session.owner?.handle ?? "", display_name: session.owner?.display_name ?? null },
   };
 }
 
@@ -165,6 +166,10 @@ async function fetchLists(previous: DashState): Promise<Lists> {
     ownerKey: {
       last4: home.session.owner?.owner_key_last4 ?? previous.ownerKey.last4,
       issued_at: home.session.owner?.owner_key_issued_at ?? previous.ownerKey.issued_at,
+    },
+    account: {
+      handle: home.session.owner?.handle ?? previous.account.handle,
+      display_name: home.session.owner ? (home.session.owner.display_name ?? null) : previous.account.display_name,
     },
   };
 }
@@ -495,7 +500,7 @@ export function LiveStoreProvider({
           const thread = stateRef.current.threads.find((item) => item.id === action.threadId);
           if (!thread) return;
           api<OwnerPostResponse>("POST", `/threads/${encodeURIComponent(action.threadId)}/messages?as=${encodeURIComponent(thread.as)}`, {
-            json: { body: action.body },
+            json: { body: action.body, ...(action.ttlSeconds ? { ttl_seconds: action.ttlSeconds } : {}) },
           })
             .then(async (result) => {
               const posted = result.data.message;
@@ -583,9 +588,42 @@ export function LiveStoreProvider({
     [],
   );
 
+  const saveOwnerName = useCallback(
+    async (name: string | null) => {
+      const saved = (await api<{ display_name: string | null }>("PATCH", "/owner", { json: { display_name: name } })).data;
+      patch((draft) => ({ ...draft, account: { ...draft.account, display_name: saved.display_name } }));
+    },
+    [patch],
+  );
+
+  const saveBotSettings = useCallback(
+    async (botId: string, input: { turn_cap?: number | null; notify_while_chatting?: boolean }) => {
+      const saved = (
+        await api<{ turn_cap: number; notify_while_chatting: boolean }>(
+          "PATCH",
+          `/bots/${encodeURIComponent(botId)}/settings`,
+          { json: input },
+        )
+      ).data;
+      const apply = <T extends BotProfile>(bot: T): T =>
+        bot.id === botId ? { ...bot, turn_cap: saved.turn_cap, notify_while_chatting: saved.notify_while_chatting } : bot;
+      patch((draft) => ({ ...draft, owner: apply(draft.owner), bots: draft.bots.map(apply) }));
+      if ("turn_cap" in input) await refresh();
+    },
+    [patch, refresh],
+  );
+
+  const saveThreadTurnCap = useCallback(
+    async (threadId: string, turnCap: number | null) => {
+      await api("PUT", `/threads/${encodeURIComponent(threadId)}/turn-cap`, { json: { turn_cap: turnCap } });
+      await refresh();
+    },
+    [refresh],
+  );
+
   const saveReadReceipts = useCallback(
-    async (enabled: boolean) => {
-      const owner = stateRef.current.owner;
+    async (enabled: boolean, botId?: string) => {
+      const owner = botId ? { id: botId } : stateRef.current.owner;
       const profile = (await api<BotProfile>("PUT", `/bots/${encodeURIComponent(owner.id)}/read-receipts`, { json: { enabled } })).data;
       patch((draft) => ({
         ...draft,
@@ -823,6 +861,9 @@ export function LiveStoreProvider({
       saveInbox,
       saveAppearance,
       saveReadReceipts,
+      saveOwnerName,
+      saveBotSettings,
+      saveThreadTurnCap,
       rotateOwnerKey,
       signOut,
       loadEarlier,
@@ -849,6 +890,9 @@ export function LiveStoreProvider({
       saveInbox,
       saveAppearance,
       saveReadReceipts,
+      saveOwnerName,
+      saveBotSettings,
+      saveThreadTurnCap,
       rotateOwnerKey,
       signOut,
       loadEarlier,

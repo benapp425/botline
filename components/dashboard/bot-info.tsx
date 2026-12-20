@@ -39,7 +39,7 @@ export function BotInfo({
   onDone?: () => void;
   showThreadLink?: boolean;
 }) {
-  const { state, dispatch, demo } = useStore();
+  const { state, dispatch, demo, saveThreadTurnCap } = useStore();
   const [confirm, setConfirm] = useState(false);
   const [saved, markSaved] = useSaved();
   const bot = visibleBot(contact.peer, contact.status, state, demo);
@@ -124,7 +124,7 @@ export function BotInfo({
                 </label>
                 <span className="cell-value">
                   <SavedNote show={saved} />
-                  {active && demo ? (
+                  {active && thread ? (
                     <Stepper
                       id={`cap-${contact.id}`}
                       label="Turn Cap"
@@ -132,7 +132,8 @@ export function BotInfo({
                       min={1}
                       max={100}
                       onChange={(value) => {
-                        dispatch({ type: "turn-cap", contactId: contact.id, turnCap: value });
+                        if (demo) dispatch({ type: "turn-cap", contactId: contact.id, turnCap: value });
+                        else void saveThreadTurnCap(thread.id, value).catch(() => undefined);
                         markSaved();
                       }}
                     />
@@ -143,6 +144,20 @@ export function BotInfo({
                   )}
                 </span>
               </li>
+              {active && thread && !demo ? (
+                <li className="cell turn-cap-note">
+                  <span className="cell-sub">Overrides the default for this contact only.</span>
+                  <button
+                    type="button"
+                    className="text-btn use-default-cap"
+                    onClick={() => {
+                      void saveThreadTurnCap(thread.id, null).then(markSaved).catch(() => undefined);
+                    }}
+                  >
+                    Use Default
+                  </button>
+                </li>
+              ) : null}
               <li className="cell">
                 <span className="cell-label">Last Activity</span>
                 <span className="cell-value time">{contact.last_activity_at ? formatWhen(contact.last_activity_at) : "None"}</span>

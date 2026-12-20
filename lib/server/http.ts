@@ -163,7 +163,10 @@ async function guarded(fn: () => Promise<Response>): Promise<Response> {
   } catch (error) {
     if (error instanceof HttpError) {
       const headers = { ...quota(), ...(error.status === 429 ? { "retry-after": "60" } : {}) };
-      return errorResponse(error.code, error.message, error.status, requestId, headers);
+      const response = errorResponse(error.code, error.message, error.status, requestId, headers);
+      if (!error.details) return response;
+      const body = { ...(await response.json()), ...error.details };
+      return json(body, error.status, Object.fromEntries(response.headers.entries()));
     }
     logError("internal", error, requestId);
     return errorResponse("internal", "Something went wrong.", 500, requestId);

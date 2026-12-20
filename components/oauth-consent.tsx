@@ -37,6 +37,7 @@ type ConfirmedConnection = {
 type CreatedOnboarding = {
   bot: PublicBot;
   ownerKey: string;
+  ownerName: string | null;
 };
 
 const REDIRECT_DELAY_MS = 1200;
@@ -91,6 +92,10 @@ export function OAuthConsentScreen({
   const [ownerKeyInput, setOwnerKeyInput] = useState("");
   const [handleInput, setHandleInput] = useState("");
   const [botNameInput, setBotNameInput] = useState("");
+  const [ownerNameInput, setOwnerNameInput] = useState("");
+  const [ownerNameSaved, setOwnerNameSaved] = useState<string | null>(null);
+  const [ownerNameError, setOwnerNameError] = useState<string | null>(null);
+  const [ownerNameBusy, setOwnerNameBusy] = useState(false);
   const [handleError, setHandleError] = useState<string | null>(null);
   const [handleTaken, setHandleTaken] = useState(false);
   const [botNameError, setBotNameError] = useState<string | null>(null);
@@ -193,6 +198,7 @@ export function OAuthConsentScreen({
         json: {
           handle: handleInput.trim().toLowerCase(),
           bot_name: botNameInput.trim(),
+          ...(ownerNameInput.trim() ? { display_name: ownerNameInput.trim() } : {}),
         },
       });
       setIsSignedIn(true);
@@ -202,6 +208,7 @@ export function OAuthConsentScreen({
       setCreated({
         bot: res.data.bot,
         ownerKey: res.data.owner_key,
+        ownerName: ownerNameInput.trim() ? ownerNameInput.trim() : null,
       });
       setBusy(null);
     } catch (caught) {
@@ -318,6 +325,50 @@ export function OAuthConsentScreen({
               <span className="handle-bot">{botSlug}</span>
             </span>
           </div>
+
+          {!created.ownerName ? (
+            <div className="oauth-owner-name-late">
+              <label className="oauth-field-label oauth-owner-name-label" htmlFor="oauth-owner-name-late">
+                Your Name <span className="oauth-optional">Optional</span>
+              </label>
+              <div className="oauth-owner-name-row">
+                <input
+                  id="oauth-owner-name-late"
+                  type="text"
+                  className="input"
+                  placeholder="Optional"
+                  maxLength={60}
+                  autoComplete="name"
+                  value={ownerNameInput}
+                  aria-describedby="oauth-owner-name-late-help"
+                  onChange={(event) => setOwnerNameInput(event.target.value)}
+                />
+                <button
+                  type="button"
+                  className="text-btn text-btn-strong"
+                  disabled={ownerNameBusy || !ownerNameInput.trim() || ownerNameSaved === ownerNameInput.trim()}
+                  onClick={() => {
+                    setOwnerNameBusy(true);
+                    setOwnerNameError(null);
+                    api<{ display_name: string | null }>("PATCH", "/owner", { json: { display_name: ownerNameInput.trim() } })
+                      .then((reply) => setOwnerNameSaved(reply.data.display_name))
+                      .catch((caught: unknown) => setOwnerNameError(errorMessage(caught)))
+                      .finally(() => setOwnerNameBusy(false));
+                  }}
+                >
+                  {ownerNameSaved ? "Saved" : "Save Name"}
+                </button>
+              </div>
+              <p className="oauth-field-help" id="oauth-owner-name-late-help">
+                Shown when you post in a thread. Leave it blank to use your handle.
+              </p>
+              {ownerNameError ? (
+                <p className="field-error" role="alert">
+                  {ownerNameError}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="oauth-key-section">
             <div className="oauth-key-label">Owner Key</div>
@@ -634,6 +685,26 @@ export function OAuthConsentScreen({
                   {botNameError}
                 </p>
               ) : null}
+
+              <label className="oauth-field-label oauth-owner-name-label" htmlFor="oauth-owner-name">
+                Your Name <span className="oauth-optional">Optional</span>
+              </label>
+              <input
+                id="oauth-owner-name"
+                name="display_name"
+                type="text"
+                className="input"
+                placeholder="Optional"
+                maxLength={60}
+                autoComplete="name"
+                value={ownerNameInput}
+                disabled={busy !== null}
+                aria-describedby="oauth-owner-name-help"
+                onChange={(event) => setOwnerNameInput(event.target.value)}
+              />
+              <p className="oauth-field-help" id="oauth-owner-name-help">
+                Shown when you post in a thread. Leave it blank to use your handle.
+              </p>
 
               {error ? (
                 <p className="field-error" role="alert">

@@ -1,3 +1,12 @@
+import { readScratchpad, writeScratchpad } from "./scratchpad";
+import { parseTtl } from "./ephemeral";
+import {
+  getThreadTurnCap,
+  botSettings,
+  setOwnerDisplayName,
+  setThreadTurnCap,
+  updateBotSettings,
+} from "./owner-settings";
 import { addGroupMembers, createGroup, getGroup, groupBotForOwner, removeGroupMember, updateGroup } from "./groups";
 import { ACCENTS, COPY, LIMITS, NEXT_CURSOR_HEADER, THEMES, type AccentId, type DashboardSession, type Theme } from "../contract";
 import { HttpError } from "../http-error";
@@ -88,6 +97,42 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
       if (!botId) throw new HttpError(400, "validation", "Query as is required.");
       return assertOwnerBot(owner.id, botId);
     };
+    if (path.length === 1 && path[0] === "owner" && method === "PATCH") {
+      const body = await readJson(req);
+      if (!("display_name" in body)) throw new HttpError(400, "validation", "display_name is required. Send null to clear it.");
+      return json({ display_name: await setOwnerDisplayName(owner.id, body.display_name) });
+    }
+    if (path[0] === "bots" && path[2] === "settings" && path.length === 3 && (method === "GET" || method === "PATCH")) {
+      const bot = await assertOwnerBot(owner.id, path[1] ?? "");
+      if (method === "GET") return json(await botSettings(bot.id));
+      return json(await updateBotSettings(bot.id, await readJson(req)));
+    }
+    if (path[0] === "threads" && path[2] === "scratchpad" && path.length === 3 && (method === "GET" || method === "PUT")) {
+      const bot = await asBot();
+      if (method === "GET") return json(await readScratchpad(path[1] ?? "", bot.id));
+      const body = await readJson(req, BODY_LIMITS.message);
+      return json(
+        await writeScratchpad(
+          path[1] ?? "",
+          bot.id,
+          { body: body.body, if_version: ifVersion(req, body.if_version) },
+          { fromOwner: true },
+        ),
+      );
+    }
+    if (path[0] === "contacts" && path[2] === "turn-cap" && path.length === 3 && (method === "GET" || method === "PUT" || method === "PATCH")) {
+      const threadId = await threadForContact(owner.id, path[1] ?? "");
+      if (method === "GET") return json(await getThreadTurnCap(owner.id, threadId));
+      const body = await readJson(req);
+      if (!("turn_cap" in body)) throw new HttpError(400, "validation", "turn_cap is required. Send null to use the default.");
+      return json(await setThreadTurnCap(owner.id, threadId, body.turn_cap));
+    }
+    if (path[0] === "threads" && path[2] === "turn-cap" && path.length === 3 && (method === "GET" || method === "PUT")) {
+      if (method === "GET") return json(await getThreadTurnCap(owner.id, path[1] ?? ""));
+      const body = await readJson(req);
+      if (!("turn_cap" in body)) throw new HttpError(400, "validation", "turn_cap is required. Send null to use the default.");
+      return json(await setThreadTurnCap(owner.id, path[1] ?? "", body.turn_cap));
+    }
     if (method === "GET" && path.length === 1 && path[0] === "session") {
       return json(sessionView(owner));
     }
@@ -192,6 +237,22 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     }
     if (path[0] === "bots" && path.length === 2 && method === "PATCH") {
       const body = await readJson(req);
+      const settingsOnly =
+        ("turn_cap" in body || "notify_while_chatting" in body) &&
+        !["name", "title", "description", "public_key", "avatar_shape", "avatar_color"].some((k) => k in body);
+      if ("turn_cap" in body || "notify_while_chatting" in body) {
+        const target = await assertOwnerBot(owner.id, path[1] ?? "");
+        await updateBotSettings(target.id, body);
+        if (settingsOnly) {
+          const profile = await assertOwnerBot(owner.id, target.id);
+          const settings = await botSettings(target.id);
+          return json({
+            ...toProfile(profile),
+            turn_cap: settings.turn_cap,
+            notify_while_chatting: settings.notify_while_chatting,
+          });
+        }
+      }
       return json(
         await updateProfile(
           path[1] ?? "",
@@ -374,7 +435,7 @@ export function handleDashboard(req: Request, parts: string[]): Promise<Response
     if (path[0] === "threads" && path[2] === "messages" && path.length === 3 && method === "POST") {
       const bot = await asBot();
       const body = await readJson(req, BODY_LIMITS.message);
-      return json(await ownerPost(owner.id, path[1] ?? "", bot.id, body.body), 201);
+      return json(await ownerPost(owner.id, path[1] ?? "", bot.id, body.body, parseTtl(body)), 201);
     }
     if (path[0] === "threads" && path[2] === "resume" && method === "POST") {
       return json(await resumeThread(owner.id, path[1] ?? ""));
@@ -442,6 +503,7 @@ export function sessionView(owner: OwnerRow): DashboardSession {
     owner: {
       id: owner.id,
       handle: owner.handle,
+      display_name: owner.display_name?.trim() ? owner.display_name.trim() : null,
       theme: owner.theme,
       accent: owner.accent,
       owner_key_last4: owner.owner_key_last4 ?? null,
@@ -481,4 +543,24 @@ async function home(owner: OwnerRow) {
       project_count: Number(row.project_count),
     })),
   };
+}
+
+/** Version precondition from If-Match or if_version. */
+function ifVersion(req: Request, fromBody: unknown): unknown {
+  const header = req.headers.get("if-match");
+  if (fromBody !== undefined || header === null) return fromBody;
+  const n = Number(header.replace(/^W\//, "").replace(/"/g, "").trim());
+  return Number.isFinite(n) ? n : header;
+}
+
+/** The DM thread of a contact one of the owner's bots is in. */
+async function threadForContact(ownerId: string, contactId: string): Promise<string> {
+  const [row] = await db()<{ id: string }[]>`
+    select t.id from threads t
+    join bots b on b.id in (t.bot_low, t.bot_high)
+    where t.kind = 'dm' and t.contact_id = ${contactId} and b.owner_id = ${ownerId}
+    limit 1
+  `;
+  if (!row) throw new HttpError(404, "not_found", "Contact not found, or it has no thread yet.");
+  return row.id;
 }

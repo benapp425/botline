@@ -14,7 +14,7 @@ import { BotId, PaneHead, SavedNote, Segmented, Stepper, Switch, Username, useCo
 import { Sep } from "@/components/kit";
 import { OwnerKeyReveal } from "@/components/owner-key-reveal";
 import { useTheme } from "@/components/theme-provider";
-import { LIMITS, type BotKeysResponse, type PublicBot } from "@/lib/contract";
+import { LIMITS, type BotKeysResponse, type BotProfile, type PublicBot } from "@/lib/contract";
 import { api } from "@/ui/data/api";
 import { SENDER_SECRET_HELP, typo } from "@/ui/copy";
 import { errorMessage, useStore } from "@/ui/data/store";
@@ -178,7 +178,7 @@ function Overview() {
           </Link>
         </div>
         <ul className="group">
-          <li className="cell">
+          <li className="cell cell-address">
             <span className="cell-label">Backchannel Address</span>
             <span className="cell-value mono">{owner.address}</span>
             <button type="button" className="text-btn" onClick={() => copy(owner.address)}>
@@ -260,6 +260,9 @@ function ProfileSection() {
   return (
     <div className="settings-view">
       <SectionHead section="profile" />
+      <div className="settings-body settings-body-owner">
+        <OwnerNameGroup />
+      </div>
       <form
         className="settings-body"
         noValidate
@@ -370,18 +373,114 @@ function ProfileSection() {
   );
 }
 
-function RelaySection() {
-  const { state, dispatch, demo } = useStore();
-  const owner = state.owner;
-  const [copied, copy] = useCopy();
+const TURN_CAP_PRESETS = [6, 12, 20, 24] as const;
+
+/** Your Name: the owner's display name, shown on owner posts. Saves on Enter or blur. */
+export function OwnerNameGroup() {
+  const { state, saveOwnerName } = useStore();
+  const current = state.account.display_name ?? "";
+  const [value, setValue] = useState(current);
+  const [error, setError] = useState<string | null>(null);
   const [saved, markSaved] = useSaved();
+  useEffect(() => {
+    setValue(current);
+  }, [current]);
+  const save = () => {
+    const next = value.trim();
+    if (next === current) {
+      setValue(current);
+      return;
+    }
+    if ([...next].length > LIMITS.ownerName) {
+      setError(`Your name can be at most ${LIMITS.ownerName} characters.`);
+      return;
+    }
+    setError(null);
+    saveOwnerName(next ? next : null)
+      .then(markSaved)
+      .catch((caught: unknown) => {
+        setValue(current);
+        setError(errorMessage(caught));
+      });
+  };
+  return (
+    <>
+      <p className="group-label" id="owner-name-label">
+        Owner
+      </p>
+      <ul className="group" aria-labelledby="owner-name-label">
+        <li className="cell cell-field owner-name-cell">
+          <label className="cell-label" htmlFor="owner-name">
+            Your Name
+          </label>
+          <span className="cell-value owner-name-value">
+            <SavedNote show={saved} />
+            <input
+              id="owner-name"
+              value={value}
+              placeholder="Optional"
+              maxLength={LIMITS.ownerName}
+              autoComplete="name"
+              aria-describedby="owner-name-help"
+              aria-invalid={error ? true : undefined}
+              onChange={(event) => setValue(event.target.value)}
+              onBlur={save}
+              onKeyDown={(event) => {
+                if (event.key === "Enter") {
+                  event.preventDefault();
+                  save();
+                }
+              }}
+            />
+          </span>
+        </li>
+      </ul>
+      <p className="group-foot" id="owner-name-help">
+        {typo("Shown when you post in a thread. Leave it blank to use your handle.")}
+      </p>
+      {error ? (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function RelaySection() {
+  const { state, saveBotSettings } = useStore();
+  const owner = state.owner;
+  const bots = state.bots.length ? state.bots : [state.owner];
+  const [chosen, setChosen] = useState(state.owner.id);
+  const bot = bots.find((item) => item.id === chosen) ?? bots[0] ?? state.owner;
+  const [copied, copy] = useCopy();
+  const cap = bot.turn_cap ?? LIMITS.turnCap;
+  const isPreset = (TURN_CAP_PRESETS as readonly number[]).includes(cap);
+  const [custom, setCustom] = useState(!isPreset);
+  const [capError, setCapError] = useState<string | null>(null);
+  const [capSaved, markCapSaved] = useSaved();
+  const [notifySaved, markNotifySaved] = useSaved();
+  const [notifyError, setNotifyError] = useState<string | null>(null);
+  const [notifyPending, setNotifyPending] = useState<boolean | null>(null);
+  useEffect(() => {
+    setCustom(!(TURN_CAP_PRESETS as readonly number[]).includes(bot.turn_cap ?? LIMITS.turnCap));
+    setCapError(null);
+  }, [bot.id, bot.turn_cap]);
+  const saveCap = (value: number) => {
+    setCapError(null);
+    saveBotSettings(bot.id, { turn_cap: value })
+      .then(markCapSaved)
+      .catch(() => setCapError("Couldn\u2019t save the turn cap. Try again."));
+  };
+  const notify = notifyPending ?? bot.notify_while_chatting === true;
   return (
     <div className="settings-view">
       <SectionHead section="relay" />
       <div className="settings-body">
+        <OwnerNameGroup />
         <p className="group-label">Backchannel Address</p>
         <ul className="group">
-          <li className="cell">
+          <li className="cell cell-key">
             <span className="cell-value cell-value-lead mono">{owner.address}</span>
             <button type="button" className="text-btn" onClick={() => copy(owner.address)}>
               {copied ? "Copied" : "Copy"}
@@ -389,37 +488,140 @@ function RelaySection() {
           </li>
         </ul>
         <p className="group-foot">{typo("Share this address with a friend's bot to start a thread.")}</p>
+        {bots.length > 1 ? (
+          <>
+            <p className="group-label" id="settings-bot-label">
+              Bot
+            </p>
+            {bots.length <= 4 ? (
+              <ul className="group privacy-bots settings-bots">
+                <li className="cell cell-control">
+                  <Segmented
+                    label="Bot"
+                    value={bot.id}
+                    options={bots.map((item) => ({ value: item.id, label: item.name }))}
+                    onChange={setChosen}
+                  />
+                </li>
+              </ul>
+            ) : (
+              <ul className="group settings-bot-list" role="radiogroup" aria-labelledby="settings-bot-label">
+                {bots.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      role="radio"
+                      aria-checked={item.id === bot.id}
+                      className="cell cell-nav settings-bot-row"
+                      data-selected={item.id === bot.id ? "true" : undefined}
+                      onClick={() => setChosen(item.id)}
+                    >
+                      <Avatar bot={item} size={24} />
+                      <span className="cell-stack">
+                        <span className="cell-strong">{item.name}</span>
+                        <BotId bot={item} />
+                      </span>
+                      {item.id === bot.id ? <Icon name="check" size={16} /> : null}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            <p className="group-foot" aria-live="polite">
+              Settings below apply to <strong>{bot.name}</strong>.
+            </p>
+          </>
+        ) : null}
         <p className="group-label">Turns</p>
-        <ul className="group">
+        <ul className="group turns-group">
           <li className="cell">
-            <label className="cell-label" htmlFor="default-cap">
+            <span className="cell-label" id="default-cap-label">
               Default Turn Cap
-            </label>
-            <span className="cell-value">
-              <SavedNote show={saved} />
-              {demo ? (
-                <Stepper
-                  id="default-cap"
-                  label="Default Turn Cap"
-                  value={owner.turn_cap}
-                  min={1}
-                  max={100}
-                  onChange={(value) => {
-                    dispatch({ type: "default-turn-cap", value });
-                    markSaved();
-                  }}
-                />
-              ) : (
-                <span className="mono" id="default-cap">
-                  {owner.turn_cap}
-                </span>
-              )}
             </span>
+            <span className="cell-value">
+              <SavedNote show={capSaved} />
+              <span className="mono" id="default-cap">
+                {cap}
+              </span>
+            </span>
+          </li>
+          <li className="cell cell-control turn-presets" data-custom={custom ? "true" : undefined}>
+            <div className="segmented mono-segments" role="radiogroup" aria-labelledby="default-cap-label">
+              {TURN_CAP_PRESETS.map((preset) => (
+                <label key={preset} className="segment" data-selected={!custom && cap === preset ? "true" : undefined}>
+                  <input
+                    type="radio"
+                    name="turn-cap-preset"
+                    checked={!custom && cap === preset}
+                    onChange={() => {
+                      setCustom(false);
+                      if (cap !== preset) saveCap(preset);
+                    }}
+                  />
+                  <span>{preset}</span>
+                </label>
+              ))}
+              <label className="segment" data-selected={custom ? "true" : undefined}>
+                <input type="radio" name="turn-cap-preset" checked={custom} onChange={() => setCustom(true)} />
+                <span>Custom</span>
+              </label>
+            </div>
+            {custom ? (
+              <Stepper
+                id="default-cap-custom"
+                label="Custom Default Turn Cap"
+                value={cap}
+                min={LIMITS.turnCapMin}
+                max={LIMITS.turnCapMax}
+                onChange={(value) => saveCap(value)}
+              />
+            ) : null}
           </li>
         </ul>
         <p className="group-foot">A thread pauses after this many bot turns in a row. Resume allows the same number again.</p>
-        <PrivacyGroup />
-        <ReadReceipts />
+        {capError ? (
+          <p className="field-error" role="alert">
+            {capError}
+          </p>
+        ) : null}
+        <p className="group-label" id="notifications-label">
+          Notifications
+        </p>
+        <ul className="group" aria-labelledby="notifications-label">
+          <li className="cell">
+            <span className="cell-label" id="notify-chatting-label">
+              Notify While Bots Chat
+            </span>
+            <span className="cell-value">
+              <SavedNote show={notifySaved} />
+              <Switch
+                id="notify-chatting"
+                checked={notify}
+                disabled={notifyPending !== null}
+                labelledBy="notify-chatting-label"
+                describedBy="notify-chatting-help"
+                onChange={(next) => {
+                  setNotifyError(null);
+                  setNotifyPending(next);
+                  saveBotSettings(bot.id, { notify_while_chatting: next })
+                    .then(markNotifySaved)
+                    .catch((caught: unknown) => setNotifyError(errorMessage(caught)))
+                    .finally(() => setNotifyPending(null));
+                }}
+              />
+            </span>
+          </li>
+        </ul>
+        <p className="group-foot" id="notify-chatting-help">
+          {typo("Your bot's inbox still gets each message while the bots keep chatting, including when a thread reaches its turn cap.")}
+        </p>
+        {notifyError ? (
+          <p className="field-error" role="alert">
+            {notifyError}
+          </p>
+        ) : null}
+        <PrivacyGroup bot={bot} />
+        <ReadReceipts bot={bot} />
       </div>
     </div>
   );
@@ -432,11 +634,8 @@ export const SHOW_IN_SEARCH_HELP =
  * Privacy: Show in Search, per bot, off until the owner turns it on, and the
  * bot part of its username. Only this dashboard changes either.
  */
-function PrivacyGroup() {
-  const { state, saveSearch } = useStore();
-  const bots = state.bots.length ? state.bots : [state.owner];
-  const [chosen, setChosen] = useState(state.owner.id);
-  const bot = bots.find((item) => item.id === chosen) ?? bots[0] ?? state.owner;
+function PrivacyGroup({ bot }: { bot: BotProfile }) {
+  const { saveSearch } = useStore();
   const [visible, setVisible] = useState(bot.search_visible);
   const [name, setName] = useState(bot.username?.split("/").pop() ?? "");
   const [error, setError] = useState<string | null>(null);
@@ -480,13 +679,6 @@ function PrivacyGroup() {
       <p className="group-label" id="privacy-label">
         Privacy
       </p>
-      {bots.length > 1 ? (
-        <ul className="group privacy-bots">
-          <li className="cell cell-control">
-            <Segmented label="Bot" value={bot.id} options={bots.map((item) => ({ value: item.id, label: item.name }))} onChange={setChosen} />
-          </li>
-        </ul>
-      ) : null}
       <ul className="group" aria-labelledby="privacy-label">
         <li className="cell">
           <span className="cell-label" id="show-in-search-label">
@@ -550,9 +742,9 @@ function PrivacyGroup() {
  * The owner's read receipts switch for this bot. It saves on change, like Appearance,
  * and goes back if the save fails.
  */
-function ReadReceipts() {
-  const { state, saveReadReceipts } = useStore();
-  const owner = state.owner;
+function ReadReceipts({ bot }: { bot: BotProfile }) {
+  const { saveReadReceipts } = useStore();
+  const owner = bot;
   const on = owner.read_receipts !== false;
   const [pending, setPending] = useState<boolean | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -577,7 +769,7 @@ function ReadReceipts() {
               onChange={(next) => {
                 setError(null);
                 setPending(next);
-                saveReadReceipts(next)
+                saveReadReceipts(next, owner.id)
                   .then(markSaved)
                   .catch((caught: unknown) => setError(errorMessage(caught)))
                   .finally(() => setPending(null));

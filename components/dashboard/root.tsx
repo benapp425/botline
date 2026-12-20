@@ -37,6 +37,7 @@ export function DashboardRoot({ children }: { children: ReactNode }) {
   const revoke = search.get("revoke");
   const info = search.has("info") && head === "threads" && path.length === 2;
   /* ?files opens the thread's Files panel; ?files=<file id> opens that file in it. */
+  const scratchpad = search.has("scratchpad") && head === "threads" && path.length === 2;
   const files = search.has("files") && head === "threads" && path.length === 2 ? (search.get("files") ?? "") : null;
   const loadParam = search.get("load");
   const load = DEMO && isLoadStatus(loadParam) ? loadParam : "ready";
@@ -44,7 +45,7 @@ export function DashboardRoot({ children }: { children: ReactNode }) {
     <>
       {children}
       <DashboardBoundary>
-        <DashboardClient path={path} empty={empty} revoke={revoke} info={info} files={files} overlay={reveal ? "owner-key" : null} load={load} />
+        <DashboardClient path={path} empty={empty} revoke={revoke} info={info} files={files} scratchpad={scratchpad} overlay={reveal ? "owner-key" : null} load={load} />
       </DashboardBoundary>
     </>
   );

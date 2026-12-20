@@ -61,7 +61,8 @@ export function webhookBody(payload: WebhookPayload): string {
         ...(payload.recipients ? { recipients: payload.recipients.map(sourceOf) } : {}),
       }
     : {};
-  if (!payload.parent_id) return JSON.stringify({ ...base, ...extraAttachments, ...owner, ...group });
+  const notify = payload.owner_notify ? { owner_notify: true as const } : {};
+  if (!payload.parent_id) return JSON.stringify({ ...base, ...extraAttachments, ...owner, ...group, ...notify });
   const context = payload.reply_context;
   return JSON.stringify({
     ...base,
@@ -79,5 +80,6 @@ export function webhookBody(payload: WebhookPayload): string {
       : {}),
     ...owner,
     ...group,
+    ...notify,
   });
 }

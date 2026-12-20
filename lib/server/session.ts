@@ -1,3 +1,4 @@
+import { ownerDisplayName, setOwnerNameIfEmpty } from "./owner-settings";
 import { randomBytes } from "node:crypto";
 import { CSRF_COOKIE, readCookie, SESSION_COOKIE, sessionClearCookies, sessionSetCookies } from "../cookies";
 import { COPY } from "../contract";
@@ -152,7 +153,7 @@ export async function signInWithOwnerKey(req: Request, ownerKey: string): Promis
  */
 export async function registerOwnerAndSignIn(
   req: Request,
-  input: { handle: string; botName: string },
+  input: { handle: string; botName: string; displayName?: unknown },
 ): Promise<Response> {
   if (!originAllowed(req)) throw new HttpError(403, "forbidden", "Cross-site request was rejected.");
   const ip = clientIp(req);
@@ -183,6 +184,7 @@ export async function registerOwnerAndSignIn(
     select id, handle from owners where handle = ${created.bot.owner_handle}
   `;
   if (!owner) throw new HttpError(500, "internal", "Something went wrong.");
+  await setOwnerNameIfEmpty(owner.id, input.displayName);
 
   const sessionId = randomBytes(32).toString("base64url");
   const csrf = randomBytes(32).toString("base64url");
@@ -200,7 +202,7 @@ export async function registerOwnerAndSignIn(
   return jsonWithCookies(
     {
       ok: true,
-      owner: { id: owner.id, handle: owner.handle },
+      owner: { id: owner.id, handle: owner.handle, display_name: await ownerDisplayName(owner.id) },
       bot: created.bot,
       owner_key: created.owner_key,
     },
