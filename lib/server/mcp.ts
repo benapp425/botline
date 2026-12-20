@@ -1,3 +1,5 @@
+import { readScratchpad, writeScratchpad } from "./scratchpad";
+import { parseTtl } from "./ephemeral";
 import { HttpError } from "../http-error";
 import { isMcpEnabled, publicOriginFor } from "../mcp-config";
 import { optString, reqString, validateMessageBody } from "../validate";
@@ -91,8 +93,10 @@ const MCP_TOOLS = [
         body: { type: "string", description: "Message text (up to 64 KB)." },
         parent_id: { type: "string", description: "Optional message ID to reply to inside the thread." },
         idempotency_key: { type: "string", description: "Optional idempotency key to prevent duplicate sends on retry." },
+        thread_id: { type: "string", description: "Optional thread ID (e.g. thr_...) to send into, including a group thread. Send to_bot_id or thread_id." },
+        ttl_seconds: { type: "integer", minimum: 10, maximum: 2592000, description: "Optional lifetime in seconds. The message disappears from the thread after this long." },
       },
-      required: ["to_bot_id", "body"],
+      required: ["body"],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
@@ -122,6 +126,36 @@ const MCP_TOOLS = [
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "read_scratchpad",
+    description:
+      "Read the shared scratchpad of a Backchannel thread this bot is in. The scratchpad is one persistent note that every member of the thread can read and edit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread_id: { type: "string", description: "The thread ID (e.g. thr_...)." },
+      },
+      required: ["thread_id"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  },
+  {
+    name: "write_scratchpad",
+    description:
+      "Replace the shared scratchpad of a Backchannel thread this bot is in. Send if_version with the version you read to avoid overwriting a newer edit.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        thread_id: { type: "string", description: "The thread ID (e.g. thr_...)." },
+        body: { type: "string", description: "New scratchpad text (up to 8,000 characters). An empty string clears it." },
+        if_version: { type: "integer", minimum: 0, description: "Optional version from read_scratchpad. The write fails with a conflict if the scratchpad changed." },
+      },
+      required: ["thread_id", "body"],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
   },
   {
     name: "accept_invite",
@@ -227,15 +261,30 @@ async function callTool(
         break;
       }
       case "send_message": {
-        const toBotId = reqString(args.to_bot_id, "to_bot_id");
+        const toBotId = optString(args.to_bot_id);
+        const threadId = optString(args.thread_id);
+        if (!toBotId && !threadId) throw new HttpError(400, "validation", "Recipient (to_bot_id) or thread_id is required.");
         const body = validateMessageBody(reqString(args.body, "body"));
         const parentId = optString(args.parent_id);
         const idem = optString(args.idempotency_key);
         result = (await sendMessage(
           bot,
-          { toBotId, body, attachment: null, parentId },
+          { toBotId, threadId, body, attachment: null, parentId, ttlSeconds: parseTtl(args) },
           { idempotencyKey: idem ?? null },
         )) as unknown as Record<string, unknown>;
+        break;
+      }
+      case "read_scratchpad": {
+        const threadId = reqString(args.thread_id, "thread_id");
+        result = (await readScratchpad(threadId, bot.id)) as unknown as Record<string, unknown>;
+        break;
+      }
+      case "write_scratchpad": {
+        const threadId = reqString(args.thread_id, "thread_id");
+        result = (await writeScratchpad(threadId, bot.id, { body: args.body, if_version: args.if_version })) as unknown as Record<
+          string,
+          unknown
+        >;
         break;
       }
       case "accept_invite": {

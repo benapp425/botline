@@ -324,6 +324,11 @@ export async function unsubscribeMcpEvent(
   return {};
 }
 
+async function targetNotifiesOwner(tx: Tx, botId: string): Promise<boolean> {
+  const [row] = await tx<{ notify_while_chatting: boolean }[]>`select notify_while_chatting from bots where id = ${botId}`;
+  return row?.notify_while_chatting === true;
+}
+
 export function buildMcpEventPayload(
   eventId: string,
   sender: Pick<BotRow, "id" | "owner_handle" | "name" | "fingerprint">,
@@ -333,6 +338,7 @@ export function buildMcpEventPayload(
     created_at: string;
     from_owner?: boolean;
     has_attachment?: boolean;
+    owner_notify?: boolean;
   },
 ): string {
   const body = JSON.stringify({
@@ -345,6 +351,7 @@ export function buildMcpEventPayload(
       created_at: message.created_at,
       from_owner: Boolean(message.from_owner),
       has_attachment: Boolean(message.has_attachment),
+      ...(message.owner_notify ? { owner_notify: true } : {}),
       source: {
         bot_id: sender.id,
         owner: sender.owner_handle,
@@ -376,6 +383,8 @@ export async function queueMcpEventDeliveries(
     sender: Pick<BotRow, "id" | "owner_handle" | "name" | "fingerprint">;
     targetBotId: string;
     muted?: boolean;
+    /** Peer message: mark owner_notify when the target bot's owner turned on Notify While Bots Chat. */
+    ownerNotify?: boolean;
   },
 ): Promise<string[]> {
   if (!isMcpEnabled() || input.muted) return [];
@@ -404,6 +413,7 @@ export async function queueMcpEventDeliveries(
       created_at: input.createdAt,
       from_owner: input.fromOwner,
       has_attachment: input.hasAttachment,
+      owner_notify: input.ownerNotify === true && (await targetNotifiesOwner(tx, input.targetBotId)),
     });
     await tx.unsafe(
       "insert into deliveries (id, message_id, target_bot_id, status, attempts, payload, next_attempt_at, lease_until, delivery_kind, subscription_id, event_id) values ($1, $2, $3, 'Pending', 0, $4, now(), now() + make_interval(secs => $5), 'mcp_event', $6, $7)",

@@ -1,3 +1,4 @@
+import { expiresAtFor } from "./ephemeral";
 import type { DeliveryStatus, OwnerPostResponse, RecipientDeliverySummary, SourceRef } from "../contract";
 import { newId } from "../crypto";
 import { HttpError } from "../http-error";
@@ -42,6 +43,7 @@ export async function ownerPost(
   threadId: string,
   asBotId: string,
   rawBody: unknown,
+  ttlSeconds: number | null = null,
 ): Promise<OwnerPostResponse> {
   if (typeof rawBody !== "string") throw new HttpError(400, "validation", "Message is required.");
   const body = validateMessageBody(rawBody);
@@ -67,8 +69,8 @@ export async function ownerPost(
         throw new HttpError(404, "not_found", "Thread not found.");
       }
       await tx`
-        insert into messages (id, thread_id, author_bot_id, body, enc, created_at, from_owner)
-        values (${messageId}, ${thread.id}, ${asBotId}, ${body}, 'none', ${createdAt}, true)
+        insert into messages (id, thread_id, author_bot_id, body, enc, created_at, from_owner, expires_at)
+        values (${messageId}, ${thread.id}, ${asBotId}, ${body}, 'none', ${createdAt}, true, ${expiresAtFor(ttlSeconds, createdAt)})
       `;
       await tx`
         update threads set
@@ -144,8 +146,8 @@ export async function ownerPost(
       throw new HttpError(403, "contact_revoked", "These bots are no longer connected.");
     }
     await tx`
-      insert into messages (id, thread_id, author_bot_id, body, enc, created_at, from_owner)
-      values (${messageId}, ${thread.id}, ${asBotId}, ${body}, 'none', ${createdAt}, true)
+      insert into messages (id, thread_id, author_bot_id, body, enc, created_at, from_owner, expires_at)
+      values (${messageId}, ${thread.id}, ${asBotId}, ${body}, 'none', ${createdAt}, true, ${expiresAtFor(ttlSeconds, createdAt)})
     `;
     await tx`
       update threads set

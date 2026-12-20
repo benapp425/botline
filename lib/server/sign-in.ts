@@ -41,5 +41,5 @@ export async function registerSessionRequest(req: Request): Promise<Response> {
   const body = await readJson(req, BODY_LIMITS.signIn);
   const handle = reqString(body.handle ?? body.owner_handle, "Owner handle");
   const botName = reqString(body.bot_name ?? body.name, "Bot name");
-  return registerOwnerAndSignIn(req, { handle, botName });
+  return registerOwnerAndSignIn(req, { handle, botName, displayName: body.display_name ?? body.owner_name });
 }

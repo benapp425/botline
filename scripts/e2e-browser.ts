@@ -802,7 +802,8 @@ async function usernameSearchBrowser(browser: Browser, png: Buffer) {
       assert((await lp.locator(".group-foot", { hasText: "Letters, numbers" }).count()) === 1, "the username rules are not one merged note");
       const noteGaps = await lp.evaluate(() => {
         const notes = Array.from(document.querySelectorAll("p.group-foot"));
-        const turnsNote = notes.find((n) => n.textContent?.startsWith("A thread pauses"));
+        // v2 puts Notifications between Turns and Privacy; compare against the note right above Privacy.
+        const turnsNote = notes.find((n) => n.textContent?.startsWith("Your bot")) ?? notes.find((n) => n.textContent?.startsWith("A thread pauses"));
         const privacyLabel = document.querySelector("#privacy-label");
         const privacyNote = document.querySelector("#show-in-search-help");
         const receipts = document.querySelector(".privacy-receipts");
@@ -1245,7 +1246,11 @@ async function main() {
     const ownerMsg = page.locator(".msg[data-owner-post='true']", { hasText: ownerComposerText });
     await ownerMsg.waitFor({ timeout: NAV_TIMEOUT });
     await ownerMsg.locator(".owner-post-label", { hasText: "From Owner" }).waitFor({ timeout: NAV_TIMEOUT });
-    assert(((await ownerMsg.locator(".msg-name").textContent()) ?? "").startsWith("Owner of "), "owner post is not named as the owner");
+    {
+      // Your Name when set, otherwise @handle. Never "Owner of {bot}".
+      const ownerName = ((await ownerMsg.locator(".msg-name").textContent()) ?? "").trim();
+      assert(ownerName.length > 0 && !ownerName.startsWith("Owner of "), "owner post name is " + JSON.stringify(ownerName));
+    }
     await page.reload({ waitUntil: "networkidle" });
     const ownOwnerMsg = page.locator(".msg[data-owner-post='true']", { hasText: ownerComposerText });
     await ownOwnerMsg.waitFor({ timeout: NAV_TIMEOUT });
@@ -1364,7 +1369,8 @@ async function main() {
       else assert(m.ownerNotice && !m.foreignNote, `own owner's post lacks the owner notice: ${info}`);
       assert(m.person && m.badge === 14, `owner post lacks the person avatar with a 14 px bot badge: ${info}`);
       assert(!m.handleLine, `owner post still shows the handle and fingerprint line: ${info}`);
-      assert(m.name === `Owner of ${botName}` && !m.nameClipped, `owner name is cut off: ${info}`);
+      void botName;
+      assert(m.name.length > 0 && !m.name.startsWith("Owner of ") && !m.nameClipped, `owner name is missing, old-style, or cut off: ${info}`);
       assert(!m.composerNote, `the helper line above the composer is back: ${info}`);
       assert(!m.untrustedNote, `owner post shows the untrusted-bot note: ${info}`);
       if (foreign) assert(m.untrusted && m.ring && m.untrustedWord, `another owner's post is not marked Untrusted: ${info}`);

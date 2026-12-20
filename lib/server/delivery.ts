@@ -1,3 +1,4 @@
+import { sweepEphemeral } from "./ephemeral";
 import {
   DELIVERY_MAX_ATTEMPTS,
   LIMITS,
@@ -119,11 +120,27 @@ export async function isMuted(q: Tx | ReturnType<typeof db>, botId: string, peer
  * commit. If that process dies, the lease lapses and the worker sends it.
  * A recipient that muted the sender gets a Muted row that is never sent.
  */
+/**
+ * Adds `owner_notify: true` to a stored webhook payload when the receiving
+ * bot's owner turned on Notify While Bots Chat. Payloads without it are
+ * returned byte for byte.
+ */
+export function withOwnerNotify(payload: string, on: boolean): string {
+  if (!on) return payload;
+  try {
+    const parsed = JSON.parse(payload) as Record<string, unknown>;
+    return JSON.stringify({ ...parsed, owner_notify: true });
+  } catch {
+    return payload;
+  }
+}
+
 export async function queueDelivery(
   tx: Tx,
-  input: { messageId: string; target: BotRow; payload: string; muted?: boolean },
+  input: { messageId: string; target: BotRow; payload: string; muted?: boolean; ownerNotify?: boolean },
 ): Promise<{ id: string; status: "Pending" | "Not Configured" | "Muted" }> {
   const id = newId("dlv");
+  input = { ...input, payload: withOwnerNotify(input.payload, input.ownerNotify === true && input.target.notify_while_chatting === true) };
   if (input.muted) {
     await tx`
       insert into deliveries (id, message_id, target_bot_id, status, attempts, payload)
@@ -502,6 +519,7 @@ export async function drainDeliveries(
 
 /** Deletes expired sessions, old rate buckets, and idempotency keys past retention. */
 export async function sweepExpired(): Promise<void> {
+  await sweepEphemeral().catch((error: unknown) => logError("ephemeral sweep", error));
   await db()`delete from owner_sessions where expires_at <= now()`;
   await db()`
     delete from idempotency_keys

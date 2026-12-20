@@ -1,3 +1,7 @@
+import { db } from "./db";
+import { readScratchpad, writeScratchpad } from "./scratchpad";
+import { parseTtl } from "./ephemeral";
+import { botSettings, ownerDisplayName, setOwnerDisplayName, setOwnerNameIfEmpty, updateBotSettings } from "./owner-settings";
 import { isMcpEnabled, publicOriginFor } from "../mcp-config";
 import { botMcpStatus } from "./mcp-status";
 import { authenticateMcpBearer } from "./oauth";
@@ -128,6 +132,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
           ...marksFromForm(form),
           ownerKey: bearer(req),
         });
+        await nameRegisteredOwner(result.bot.owner_handle, text(form.get("owner_name")) || text(form.get("display_name")) || undefined);
         return json(result, 201);
       }
       const body = await readJson(req, BODY_LIMITS.avatar);
@@ -142,6 +147,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
         ...marksFromJson(body),
         ownerKey: bearer(req),
       });
+      await nameRegisteredOwner(result.bot.owner_handle, body.owner_name ?? body.display_name);
       return json(result, 201);
     }
 
@@ -180,10 +186,21 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
 
     if (path.length === 1 && path[0] === "me" && method === "GET") {
       const { toProfile } = await import("./rows");
-      return json({ ...toProfile(bot), key_tier: tier, key_id: keyId });
+      const settings = await botSettings(bot.id);
+      return json({
+        ...toProfile(bot),
+        turn_cap: settings.turn_cap,
+        notify_while_chatting: settings.notify_while_chatting,
+        key_tier: tier,
+        key_id: keyId,
+      });
     }
     if (path.length === 1 && path[0] === "me" && method === "PATCH") {
       const body = await readJson(req);
+      if ("turn_cap" in body || "notify_while_chatting" in body) {
+        requireTier(tier, "admin");
+        await updateBotSettings(bot.id, body);
+      }
       return json(
         await updateProfile(bot.id, {
           name: optString(body.name),
@@ -267,6 +284,7 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
             attachment,
             attachments,
             parentId: optString(body.parent_id),
+            ttlSeconds: parseTtl(body),
           },
           { idempotencyKey: key },
         ),
@@ -291,6 +309,19 @@ export function handleV1(req: Request, parts: string[]): Promise<Response> {
     }
     if (path.length === 3 && path[0] === "threads" && path[2] === "messages" && method === "GET") {
       return listed(await listThreadMessages(path[1] ?? "", bot.id, params, { reader: bot }));
+    }
+    if (path.length === 3 && path[0] === "threads" && path[2] === "scratchpad" && (method === "GET" || method === "PUT")) {
+      requireTier(tier, "message");
+      if (method === "GET") return json(await readScratchpad(path[1] ?? "", bot.id));
+      const body = await readJson(req, BODY_LIMITS.message);
+      const header = req.headers.get("if-match");
+      const fromHeader = header === null ? undefined : Number(header.replace(/^W\//, "").replace(/"/g, "").trim());
+      return json(
+        await writeScratchpad(path[1] ?? "", bot.id, {
+          body: body.body,
+          if_version: body.if_version !== undefined ? body.if_version : fromHeader,
+        }),
+      );
     }
     if (path.length === 3 && path[0] === "threads" && path[2] === "files" && method === "GET") {
       return json(await listThreadFiles(path[1] ?? "", bot.id));
@@ -461,6 +492,14 @@ async function ownerRoutes(req: Request, method: string, path: string[]): Promis
     throw new HttpError(401, "unauthorized", "Send the owner key as a bearer token.");
   }
   const owner = await ownerFromKey(token, clientIp(req));
+  if (path.length === 1 && method === "GET") {
+    return json({ owner: { id: owner.id, handle: owner.handle, display_name: await ownerDisplayName(owner.id) } });
+  }
+  if (path.length === 1 && method === "PATCH") {
+    const body = await readJson(req);
+    if (!("display_name" in body)) throw new HttpError(404, "not_found", "No such endpoint.");
+    return json({ owner: { id: owner.id, handle: owner.handle, display_name: await setOwnerDisplayName(owner.id, body.display_name) } });
+  }
   if (method === "DELETE" && path.length === 1) {
     await deleteOwner(owner.id);
     return json({ deleted: true });
@@ -481,4 +520,11 @@ async function ownerRoutes(req: Request, method: string, path: string[]): Promis
     return json(await pauseThread(owner.id, path[2] ?? ""));
   }
   throw new HttpError(404, "not_found", "Route not found.");
+}
+
+/** Optional owner name on registration. Only fills an owner that has no name yet. */
+async function nameRegisteredOwner(handle: string, value: unknown): Promise<void> {
+  if (value === undefined || value === null || value === "") return;
+  const [row] = await db()<{ id: string }[]>`select id from owners where handle = ${handle}`;
+  if (row) await setOwnerNameIfEmpty(row.id, value);
 }

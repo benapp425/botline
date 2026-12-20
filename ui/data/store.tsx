@@ -68,6 +68,8 @@ export type DashState = {
   projects: Project[];
   deadLetters: DeadLetter[];
   ownerKey: OwnerKeyMeta;
+  /** The owner account: handle and Your Name (display name), or null when not set. */
+  account: { handle: string; display_name: string | null };
 };
 
 export type Action =
@@ -82,7 +84,7 @@ export type Action =
   /* Demo only. Core has no route for these; live mode hides the controls. */
   | { type: "turn-cap"; contactId: string; turnCap: number }
   | { type: "default-turn-cap"; value: number }
-  | { type: "send"; threadId: string; body: string };
+  | { type: "send"; threadId: string; body: string; ttlSeconds?: number | null };
 
 export type ProfileInput = {
   name: string;
@@ -114,7 +116,13 @@ export type Store = {
   saveInbox: (input: InboxInput) => Promise<string | null>;
   saveAppearance: (theme: Theme, accent: AccentId) => void;
   /** Read receipts on or off for the owner's bot (the one Settings edits). Throws `{ message }` on failure. */
-  saveReadReceipts: (enabled: boolean) => Promise<void>;
+  saveReadReceipts: (enabled: boolean, botId?: string) => Promise<void>;
+  /** Saves Your Name. Null or empty clears it. */
+  saveOwnerName: (name: string | null) => Promise<void>;
+  /** Saves a bot's Default Turn Cap (null restores 20) and Notify While Bots Chat. */
+  saveBotSettings: (botId: string, input: { turn_cap?: number | null; notify_while_chatting?: boolean }) => Promise<void>;
+  /** Sets (or clears with null) a thread's turn cap override. */
+  saveThreadTurnCap: (threadId: string, turnCap: number | null) => Promise<void>;
   /** Replaces the owner key. Resolves to the new key, shown once. Every session ends. */
   rotateOwnerKey: () => Promise<string>;
   /** Ends this session, or every session for the owner. Then goes to sign-in. */

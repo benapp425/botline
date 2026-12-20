@@ -34,6 +34,10 @@ export type BotRow = {
   search_visible?: boolean;
   /** The owner's read receipts switch. Missing on rows read before migration 011 counts as on. */
   read_receipts?: boolean | null;
+  /** Default turn cap for this bot (migration 017). Null means the built-in default. */
+  turn_cap?: number | null;
+  /** Notify While Bots Chat (migration 017). */
+  notify_while_chatting?: boolean | null;
 };
 
 export function iso(value: Date | string | null | undefined): string | null {
@@ -86,7 +90,8 @@ export function toProfile(row: BotRow): BotProfile {
     ...toPublic(row),
     address: row.id,
     public_key: row.public_key,
-    turn_cap: TURN_CAP,
+    turn_cap: row.turn_cap ?? TURN_CAP,
+    notify_while_chatting: row.notify_while_chatting === true,
     webhook: webhookView(row),
     created_at: iso(row.created_at) ?? new Date(0).toISOString(),
     username: searchUsername(row),
@@ -107,7 +112,8 @@ export const botColumns = `
   b.webhook_url, b.webhook_secret_last4, b.webhook_auth_mode, b.webhook_signature_header,
   b.webhook_last_success_at, b.webhook_last_failure_at, b.created_at, (b.deleted_at is not null) as deleted,
   b.username as bot_username, b.search_visible,
-  b.read_receipts
+  b.read_receipts,
+  b.turn_cap, b.notify_while_chatting
 `;
 
 /** Joins a bot to its owner. A left join, so a deleted owner's remaining bot still loads. */

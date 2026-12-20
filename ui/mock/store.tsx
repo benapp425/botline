@@ -23,6 +23,8 @@ type State = DashState & { allBots: PublicBot[] };
 
 type DemoAction =
   | Action
+  | { type: "owner-name"; name: string | null }
+  | { type: "bot-settings"; botId: string; input: { turn_cap?: number | null; notify_while_chatting?: boolean } }
   | { type: "profile"; patch: Partial<Pick<BotProfile, "name" | "title" | "description" | "has_avatar" | "avatar_path" | "dashboard_avatar_path" | "read_receipts">> }
   | { type: "webhook"; url: string; rotated: boolean }
   | { type: "search-settings"; input: SearchSettingsInput }
@@ -79,6 +81,7 @@ function cloneState(empty: EmptySection): State {
     projects,
     deadLetters: [],
     ownerKey: { ...OWNER_KEY_META },
+    account: { handle: "maple", display_name: null },
   };
 }
 
@@ -216,6 +219,19 @@ function reducer(state: State, action: DemoAction): State {
           };
         }),
       };
+    case "owner-name":
+      return { ...state, account: { ...state.account, display_name: action.name } };
+    case "bot-settings": {
+      const apply = <T extends { id: string; turn_cap: number; notify_while_chatting?: boolean }>(bot: T): T =>
+        bot.id === action.botId
+          ? {
+              ...bot,
+              ...("turn_cap" in action.input ? { turn_cap: action.input.turn_cap ?? LIMITS.turnCap } : {}),
+              ...("notify_while_chatting" in action.input ? { notify_while_chatting: action.input.notify_while_chatting } : {}),
+            }
+          : bot;
+      return { ...state, owner: apply(state.owner), bots: state.bots.map(apply) };
+    }
     case "profile": {
       const owner = applyProfile(state.owner, action.patch);
       return {
@@ -310,6 +326,13 @@ export function DemoStoreProvider({ empty, load, children }: { empty: EmptySecti
         return null;
       },
       saveAppearance: () => undefined,
+      saveOwnerName: async (name: string | null) => {
+        rawDispatch({ type: "owner-name", name: name?.trim() ? name.trim() : null });
+      },
+      saveBotSettings: async (botId: string, input: { turn_cap?: number | null; notify_while_chatting?: boolean }) => {
+        rawDispatch({ type: "bot-settings", botId, input });
+      },
+      saveThreadTurnCap: async () => undefined,
       saveReadReceipts: async (enabled: boolean) => {
         run({ type: "profile", patch: { read_receipts: enabled } });
       },
