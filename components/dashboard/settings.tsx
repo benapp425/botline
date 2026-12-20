@@ -566,7 +566,13 @@ function RelaySection() {
                 <span>Custom</span>
               </label>
             </div>
-            {custom ? (
+          </li>
+          {custom ? (
+            <li className="cell custom-cap-row">
+              <label className="cell-label" htmlFor="default-cap-custom">
+                Custom Cap
+              </label>
+              <span className="cell-value">
               <Stepper
                 id="default-cap-custom"
                 label="Custom Default Turn Cap"
@@ -575,8 +581,9 @@ function RelaySection() {
                 max={LIMITS.turnCapMax}
                 onChange={(value) => saveCap(value)}
               />
-            ) : null}
-          </li>
+              </span>
+            </li>
+          ) : null}
         </ul>
         <p className="group-foot">A thread pauses after this many bot turns in a row. Resume allows the same number again.</p>
         {capError ? (

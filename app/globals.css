@@ -5033,3 +5033,30 @@ button.scratch-edit { display: inline-flex; width: auto; min-height: 0; flex: no
   .thread-switch { background: var(--fill); box-shadow: 0 0 0 6px var(--paper); }
   .thread-switch { background: color-mix(in srgb, var(--ink) 6%, var(--paper)); }
 }
+
+/* Design review on PR 26 */
+.custom-cap-row { border-top: 0.5px solid var(--hair); }
+.custom-cap-row .stepper { width: 88px; }
+.oauth-consent .oauth-owner-name-late { text-align: left; }
+.oauth-consent .oauth-owner-name-late .oauth-owner-name-label,
+.oauth-consent .oauth-owner-name-late .oauth-field-help { text-align: left; }
+.oauth-consent .oauth-owner-name-late .input {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  height: 44px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 15px;
+  box-shadow: inset 0 0 0 1px var(--rule);
+  outline: none;
+  transition: box-shadow 160ms var(--ease);
+}
+.oauth-consent .oauth-owner-name-late .input::placeholder { color: var(--ink-3); }
+.oauth-consent .oauth-owner-name-late .input:focus-visible,
+.oauth-consent .oauth-owner-name-late .input:focus { box-shadow: inset 0 0 0 2px var(--signal); }
+.oauth-owner-name-row .text-btn { flex: none; white-space: nowrap; }
